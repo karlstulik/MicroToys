@@ -20,20 +20,33 @@ pub const SCREEN_H: f32 = (ROWS * PIECE) as f32;
 /// Angled view: world y is squashed with perspective (far = narrower), and anything with a
 /// height is lifted up the screen.
 pub const WALL_H: f32 = 16.0;
-const VIEW_TOP: f32 = 210.0; // screen y of the far edge of the map
-const VIEW_H: f32 = 500.0; // screen height of the whole map
+const VIEW_CY: f32 = 440.0; // screen y of the middle of the map (the window is 1024 x 880)
+const VIEW_H: f32 = 500.0; // screen height of the whole map before zooming
 const FAR_SCALE: f32 = 0.62; // width of the far edge relative to the near edge
+/// The circuit fills this much of the window; land fills the rest.
+const ZOOM: f32 = 0.85;
+
+/// The land reaches this far beyond the circuit on each side, enough to cover the whole window.
+/// Multiples of 32 so the map picture's tiled patterns stay aligned.
+pub const MARGIN_X: usize = 480;
+pub const MARGIN_TOP: usize = 640;
+pub const MARGIN_BOTTOM: usize = 416;
+/// Size of the land picture and the world position of its top-left corner.
+pub const LAND_W: usize = SCREEN_W as usize + 2 * MARGIN_X;
+pub const LAND_H: usize = SCREEN_H as usize + MARGIN_TOP + MARGIN_BOTTOM;
+pub const LAND_ORIGIN: Vec2 = Vec2::new(-(MARGIN_X as f32), -(MARGIN_TOP as f32));
 
 /// How hard gravity pulls cars along slopes (px/s^2 per unit of slope).
 pub const GRAVITY: f32 = 200.0;
 
 /// World position -> (screen position, scale at that depth). Scale is 1.0 at the near edge.
 pub fn project(p: Vec2) -> (Vec2, f32) {
-    let t = (p.y / SCREEN_H).clamp(-0.2, 1.2);
+    let t = p.y / SCREEN_H;
     let (a, b) = (FAR_SCALE, 1.0 - FAR_SCALE);
-    let scale = a + b * t;
-    let depth = (a * t + b * t * t / 2.0) / (a + b / 2.0);
-    (vec2(512.0 + (p.x - SCREEN_W / 2.0) * scale, VIEW_TOP + VIEW_H * depth), scale)
+    // Beyond the far edge the view stops narrowing, so the land can fill the top of the window.
+    let (scale, depth) = if t < 0.0 { (a, a * t / (a + b / 2.0)) } else { (a + b * t, (a * t + b * t * t / 2.0) / (a + b / 2.0)) };
+    let scale = scale * ZOOM;
+    (vec2(512.0 + (p.x - SCREEN_W / 2.0) * scale, VIEW_CY + VIEW_H * ZOOM * (depth - 0.5)), scale)
 }
 
 /// Screen position of a world point `h` units above the ground.
@@ -139,7 +152,7 @@ pub struct Track {
     pub plain: GMesh,
     /// See-through water, drawn after everything else.
     pub water: GMesh,
-    /// The top-down picture of the whole map (SCREEN_W x SCREEN_H, RGBA).
+    /// The top-down picture of the land (LAND_W x LAND_H, RGBA).
     pub map: Vec<[u8; 4]>,
     road: Road,
     /// Waypoints round the circuit (for the AI and lap counting), starting at the start line.
@@ -540,7 +553,7 @@ impl Land {
         };
         let up = self.hills.iter().map(bump).sum::<f32>().min(340.0);
         let down = self.dips.iter().map(bump).sum::<f32>().min(60.0);
-        (broad + up - down).max(-SLAB_DEPTH * 0.6)
+        (broad + up - down).max(-100.0)
     }
 }
 
@@ -868,11 +881,9 @@ fn build_road(parts: &[Part], land: &Land) -> Road {
 // ---------------------------------------------------------------- land shaped around the road
 
 const GRID: f32 = 16.0; // spacing of the terrain's corner points
-const GCOLS: usize = SCREEN_W as usize / 16;
-const GROWS: usize = SCREEN_H as usize / 16;
+const GCOLS: usize = LAND_W / 16;
+const GROWS: usize = LAND_H / 16;
 const WATER_H: f32 = -8.0; // water surface height
-/// How far down the slab of earth goes, shown in the cross-section along the front edge.
-const SLAB_DEPTH: f32 = 170.0;
 /// The land sits at the road's height out to here (just past the barriers)...
 const ROAD_FLAT: f32 = ROAD_HALF + BARRIER + 8.0;
 /// ...and eases back to its natural height over this much further.
@@ -925,7 +936,7 @@ pub fn depth_z(p: Vec2, h: f32) -> f32 {
 /// and z is the depth used by the depth buffer.
 fn vertex(m: &mut GMesh, v: Vec3, col: Color) -> u32 {
     let s = project3(vec2(v.x, v.y), v.z);
-    m.push([s.x, -s.y, depth_z(vec2(v.x, v.y), v.z)], [v.x / SCREEN_W, v.y / SCREEN_H], col)
+    m.push([s.x, -s.y, depth_z(vec2(v.x, v.y), v.z)], [(v.x - LAND_ORIGIN.x) / LAND_W as f32, (v.y - LAND_ORIGIN.y) / LAND_H as f32], col)
 }
 
 /// Collects polygons into one big mesh so the whole track draws in a handful of calls.
@@ -990,7 +1001,7 @@ fn build_road_meshes(road: &Road, textured: &mut Builder, plain: &mut Builder) {
 /// rolls into hills and sinks into holes. Each triangle is lit flat, which gives the faceted look.
 /// Holes that dip below the water line fill with water. Near the road the land settles onto the
 /// road's own height, so the road lies in the ground rather than floating over it.
-fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Builder, plain: &mut Builder, water: &mut Builder) {
+fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Builder, water: &mut Builder) {
     let in_pit_cell = |p: Vec2| {
         let (cx, cy) = ((p.x / PIECE as f32).floor(), (p.y / PIECE as f32).floor());
         cx >= 0.0 && cy >= 0.0 && (cx as usize) < COLS && (cy as usize) < ROWS && pit[cy as usize][cx as usize]
@@ -999,7 +1010,7 @@ fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Bui
     let mut hgt = vec![vec![0.0f32; GCOLS + 1]; GROWS + 1];
     for vy in 0..=GROWS {
         for vx in 0..=GCOLS {
-            let p = vec2(vx as f32 * GRID, vy as f32 * GRID);
+            let p = LAND_ORIGIN + vec2(vx as f32 * GRID, vy as f32 * GRID);
             hgt[vy][vx] = land_height(p, land, road, in_pit_cell(p));
         }
     }
@@ -1012,7 +1023,7 @@ fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Bui
     const SIDE: f32 = 100.0; // how far to the side a road still counts as "behind"
     for vy in 0..=GROWS {
         for vx in 0..=GCOLS {
-            let p = vec2(vx as f32 * GRID, vy as f32 * GRID);
+            let p = LAND_ORIGIN + vec2(vx as f32 * GRID, vy as f32 * GRID);
             // Right next to the road the land already sits on the road; leave that alone.
             if road.nearest(p).0 < ROAD_FLAT + 20.0 {
                 continue;
@@ -1034,7 +1045,7 @@ fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Bui
 
     for cy in 0..GROWS {
         for cx in 0..GCOLS {
-            let (x0, y0) = (cx as f32 * GRID, cy as f32 * GRID);
+            let (x0, y0) = (LAND_ORIGIN.x + cx as f32 * GRID, LAND_ORIGIN.y + cy as f32 * GRID);
             let (x1, y1) = (x0 + GRID, y0 + GRID);
             let a = vec3(x0, y0, hgt[cy][cx]);
             let b = vec3(x1, y0, hgt[cy][cx + 1]);
@@ -1071,32 +1082,6 @@ fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Bui
             }
         }
     }
-
-    // Cross-section: the map is a slab of earth, and the front edge is cut away to show the soil
-    // layers under the surface, following the shape of the land.
-    let strata = [
-        Color::from_rgba(78, 138, 58, 255),   // grass
-        Color::from_rgba(92, 62, 38, 255),    // topsoil
-        Color::from_rgba(152, 104, 66, 255),  // clay
-        Color::from_rgba(198, 172, 114, 255), // sand
-        Color::from_rgba(108, 108, 120, 255), // rock
-    ];
-    let wave = (rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU));
-    let layers = |x: f32, top: f32| {
-        let mut z = [top, top - 6.0, top - 34.0, -50.0 + 9.0 * (x * 0.012 + wave.0).sin(), -105.0 + 9.0 * (x * 0.017 + wave.1).sin(), -SLAB_DEPTH];
-        for i in 1..z.len() {
-            z[i] = z[i].min(z[i - 1]); // layers never poke above the one over them
-        }
-        z
-    };
-    let y = SCREEN_H;
-    for vx in 0..GCOLS {
-        let (x0, x1) = (vx as f32 * GRID, (vx + 1) as f32 * GRID);
-        let (za, zb) = (layers(x0, hgt[GROWS][vx]), layers(x1, hgt[GROWS][vx + 1]));
-        for (i, col) in strata.iter().enumerate() {
-            plain.poly(&[vec3(x0, y, za[i]), vec3(x1, y, zb[i]), vec3(x1, y, zb[i + 1]), vec3(x0, y, za[i + 1])], *col);
-        }
-    }
 }
 
 /// Small repeatable per-pixel noise in 0..1.
@@ -1119,7 +1104,8 @@ fn mix_px(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
 /// a worn dirt shoulder fading out from the barriers, and pit lanes. The land and the road are
 /// both draped with this one image.
 fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[u8; 4]> {
-    let (w, hgt) = (SCREEN_W as usize, SCREEN_H as usize);
+    let (w, hgt) = (LAND_W, LAND_H);
+    let off = -LAND_ORIGIN; // image pixel = world position + off
     let road_pats: Vec<Vec<Pixels>> = Surface::ALL.iter().map(|&s| (0..3).map(|v| road_pattern(s, v)).collect()).collect();
     let grass: Vec<Pixels> = (0..4).map(grass_pattern).collect();
     let blocks = (w / PAT + 1) * (hgt / PAT + 1);
@@ -1132,12 +1118,12 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
     let n = road.n();
     for i in 0..n {
         let (a, b) = (road.pos[i], road.pos[(i + 1) % n]);
-        let (lo, hi) = (a.min(b) - Vec2::splat(REACH), a.max(b) + Vec2::splat(REACH));
+        let (lo, hi) = (a.min(b) - Vec2::splat(REACH) + off, a.max(b) + Vec2::splat(REACH) + off);
         let (x0, x1) = (lo.x.max(0.0) as usize, (hi.x.ceil() as usize).min(w));
         let (y0, y1) = (lo.y.max(0.0) as usize, (hi.y.ceil() as usize).min(hgt));
         for gy in y0..y1 {
             for gx in x0..x1 {
-                let (d, t) = road.seg_dist(vec2(gx as f32 + 0.5, gy as f32 + 0.5), i);
+                let (d, t) = road.seg_dist(vec2(gx as f32 + 0.5, gy as f32 + 0.5) - off, i);
                 let slot = &mut best[gy * w + gx];
                 if d < slot.0 && d < REACH {
                     *slot = (d, i as u32, t);
@@ -1155,7 +1141,7 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
             let grass_px = grass[if v < 85 { 0 } else { 1 + v % 3 }][py * PAT + px];
             let (d, seg, t) = best[gy * w + gx];
             let seg = seg as usize;
-            let p = vec2(gx as f32 + 0.5, gy as f32 + 0.5);
+            let p = vec2(gx as f32 + 0.5, gy as f32 + 0.5) - off; // world position
 
             let px_col = if d < ROAD_HALF + 2.0 {
                 let (pi, along) = road.part_at(seg, t);
@@ -1204,8 +1190,9 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
                 [50, 42, 34, 255]
             } else {
                 // Pit lane (with garages) beside a pit straight.
-                let (tx, ty) = (gx / PIECE, gy / PIECE);
-                let pit = owner[ty][tx].map(|si| &parts[si]).filter(|part| part.style == Style::Pit).and_then(|part| {
+                let (tx, ty) = ((p.x / PIECE as f32).floor() as i32, (p.y / PIECE as f32).floor() as i32);
+                let cell = if tx >= 0 && ty >= 0 && (tx as usize) < COLS && (ty as usize) < ROWS { owner[ty as usize][tx as usize] } else { None };
+                let pit = cell.map(|si| &parts[si]).filter(|part| part.style == Style::Pit).and_then(|part| {
                     let (_, along, signed) = part.nearest(p);
                     let len = *part.cum.last().unwrap();
                     if along <= 20.0 || along >= len - 20.0 {
@@ -1322,7 +1309,7 @@ impl Track {
         let map = paint_map(&parts, &road, &owner);
 
         let (mut textured, mut plain, mut water) = (Builder::new(), Builder::new(), Builder::new());
-        build_terrain(&land, &road, &pit_cells, &mut textured, &mut plain, &mut water);
+        build_terrain(&land, &road, &pit_cells, &mut textured, &mut water);
         build_road_meshes(&road, &mut textured, &mut plain);
         Track { textured: textured.mesh, plain: plain.mesh, water: water.mesh, map, road, points, half_width: 36.0 }
     }

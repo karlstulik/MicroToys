@@ -13,7 +13,7 @@ use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::render::view::{DebandDither, Tonemapping};
 use car::*;
 use gfx::{rng as rand, Color, GMesh, BLUE, GREEN, LIGHTGRAY, RED, WHITE, YELLOW};
-use track::{Track, SCREEN_H, SCREEN_W};
+use track::{Track, LAND_H, LAND_W};
 
 const PRIZES: [u32; 4] = [1000, 600, 300, 100];
 const RIVALS: [(&str, Color); 3] = [("Madman", RED), ("Hurricane", BLUE), ("Jammin'", YELLOW)];
@@ -240,21 +240,12 @@ impl Game {
 fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>) {
     commands.spawn((
         Camera3d::default(),
-        Camera { clear_color: ClearColorConfig::Custom(Color::from_rgba(30, 62, 30, 255).bevy()), ..default() },
+        Camera { clear_color: ClearColorConfig::Custom(Color::from_rgba(120, 170, 215, 255).bevy()), ..default() },
         Projection::Orthographic(OrthographicProjection { near: 0.0, far: 10.0, viewport_origin: Vec2::new(0.0, 1.0), ..OrthographicProjection::default_3d() }),
         Transform::from_xyz(0.0, 0.0, 5.0),
         Tonemapping::None,
         DebandDither::Disabled,
         Msaa::Off,
-    ));
-
-    // Sky: a band across the top, behind everything.
-    let sky_h = track::project(Vec2::ZERO).0.y;
-    commands.spawn((
-        Mesh3d(meshes.add(Rectangle::new(8192.0, sky_h))),
-        MeshMaterial3d(mats.add(unlit(None, false, 0.0, Color::from_rgba(120, 170, 215, 255)))),
-        Transform::from_xyz(512.0, -sky_h / 2.0, -4.0),
-        NoFrustumCulling,
     ));
 
     // Cars, tracks and dust change every frame, so they live in two meshes that are rewritten.
@@ -314,7 +305,7 @@ fn sync_track(
     let t = &game.track;
     let bytes: Vec<u8> = t.map.iter().flatten().copied().collect();
     let mut map = Image::new(
-        Extent3d { width: SCREEN_W as u32, height: SCREEN_H as u32, depth_or_array_layers: 1 },
+        Extent3d { width: LAND_W as u32, height: LAND_H as u32, depth_or_array_layers: 1 },
         TextureDimension::D2,
         bytes,
         TextureFormat::Rgba8UnormSrgb,
