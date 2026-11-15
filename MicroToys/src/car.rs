@@ -132,6 +132,11 @@ impl Car {
             top *= 0.7; // wading through water
             surf_grip *= 0.6;
         }
+        if !self.air && track.in_mud(self.pos) {
+            top *= 0.6; // wading through thick mud
+            acc *= 0.7;
+            surf_grip *= 0.75;
+        }
         top *= surf_top;
         acc *= surf_acc;
         if !track.on_track(self.pos) {

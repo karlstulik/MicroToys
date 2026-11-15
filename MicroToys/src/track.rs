@@ -86,9 +86,9 @@ impl Surface {
     pub fn handling(self) -> (f32, f32, f32) {
         match self {
             Surface::Dirt => (1.0, 1.0, 1.0),
-            Surface::Sand => (0.85, 0.9, 0.8),
+            Surface::Sand => (0.4, 0.4, 0.65), // deep sand: nearly bogs the car down
             Surface::Mud => (0.7, 0.75, 0.9),
-            Surface::Asphalt => (1.1, 1.15, 1.15),
+            Surface::Asphalt => (1.3, 1.35, 1.2),
         }
     }
 }
@@ -572,7 +572,7 @@ impl Land {
 // ---------------------------------------------------------------- the road as one smooth ribbon
 
 /// Tallest mound added to the road's height.
-const MOUND_H_MAX: f32 = 15.0;
+const MOUND_H_MAX: f32 = 26.0;
 
 /// A puddle lying on the road: an ellipse (`rx` along the road, `ry` across it) at height `z`.
 struct Puddle {
@@ -649,6 +649,10 @@ struct Road {
     /// Half-width of the road surface at each sample (it pinches and opens out along the lap).
     hw: Vec<f32>,
     puddles: Vec<Puddle>,
+    /// Patches of thick mud on dirt stretches (slow the cars down).
+    mud: Vec<Puddle>,
+    /// Where the road is raised into a mound (0 = flat); used to keep those stretches plain.
+    mound: Vec<f32>,
 }
 
 impl Road {
@@ -670,6 +674,16 @@ impl Road {
     /// Water surface height if `p` is in a puddle.
     fn puddle_at(&self, p: Vec2) -> Option<f32> {
         self.puddles.iter().find(|u| Self::puddle_d2(u, p) < 1.0).map(|u| u.z)
+    }
+
+    /// True if `p` is in a patch of mud.
+    fn in_mud(&self, p: Vec2) -> bool {
+        self.mud.iter().any(|u| Self::puddle_d2(u, p) < 1.0)
+    }
+
+    /// How muddy the road is at `p`: 1 in a patch, fading out over its ragged rim.
+    fn mud_at(&self, p: Vec2) -> f32 {
+        self.mud.iter().map(|u| ((1.5 - Self::puddle_d2(u, p)) / 0.5).clamp(0.0, 1.0)).fold(0.0, f32::max)
     }
 
     /// How wet the road is at `p`: 1 in a puddle, fading to 0 at twice its size.
@@ -922,7 +936,9 @@ fn build_road(parts: &[Part], land: &mut Land) -> Road {
     }
     let peak = bump.iter().fold(1e-4f32, |m, b| m.max(b.abs()));
     for i in 0..n {
-        h[i] += bump[i] / peak * 1.6;
+        // Paved stretches are smooth; loose surfaces stay bumpy.
+        let rough = if parts[part[i]].surface == Surface::Asphalt { 0.0 } else { 1.6 };
+        h[i] += bump[i] / peak * rough;
     }
 
     //    b) Width: the road pinches in and opens out again along the lap.
@@ -948,21 +964,23 @@ fn build_road(parts: &[Part], land: &mut Land) -> Road {
         })
         .collect();
 
-    //    c) Mounds: smooth round humps across the road on long straight runs well away from the
-    //       start line, to be driven over.
-    const MOUND_HALF: i32 = 11;
+    //    c) Ramps: dirt ramps (slope up, sharp drop) across the road on long straight dirt runs
+    //       well away from the start line, to be driven over.
+    const MOUND_HALF: i32 = 14;
+    let loose = |k: usize| matches!(parts[part[k]].surface, Surface::Dirt | Surface::Mud);
     let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
     let straight_run = |i: usize| {
         let d0 = dir(i);
         // The far side of a mound would be hidden if it fell away from the camera, so never on a
         // stretch heading towards the back.
-        if d0.y < -0.2 {
+        // Mounds always run horizontally across the screen, so the road must head towards the camera.
+        if d0.y < 0.8 {
             return false;
         }
         (0..=7).all(|s| {
             let k = (i + n + s * 5) % n; // from 0 to 35 samples ahead
             let kb = (i + n - s * 3) % n; // and 21 behind
-            part[k] != 0 && part[kb] != 0 && dir(k).dot(d0) > 0.998 && dir(kb).dot(d0) > 0.998
+            part[k] != 0 && part[kb] != 0 && loose(k) && loose(kb) && dir(k).dot(d0) > 0.998 && dir(kb).dot(d0) > 0.998
         })
     };
     let mut order: Vec<usize> = (0..n).collect();
@@ -973,17 +991,25 @@ fn build_road(parts: &[Part], land: &mut Land) -> Road {
     for i in order {
         let far = starts.iter().all(|&s| {
             let gap = (i as i32 - s as i32).unsigned_abs() as usize;
-            gap.min(n - gap) > 45
+            gap.min(n - gap) > 40
         });
-        if far && starts.len() < 6 && straight_run(i) {
+        if far && starts.len() < 9 && straight_run(i) {
             starts.push(i);
         }
     }
+    let mut mound = vec![0.0f32; n];
     for &i in &starts {
-        let height = rand::gen_range(MOUND_H_MAX * 0.7, MOUND_H_MAX);
+        let height = rand::gen_range(MOUND_H_MAX * 0.6, MOUND_H_MAX);
+        // A dirt ramp in the direction of travel: a long, steady slope up to a crest, then an
+        // abrupt drop-off lip that throws cars into the air.
+        const LIP: i32 = 3;
         for s in -MOUND_HALF..=MOUND_HALF {
-            let t = s as f32 / MOUND_HALF as f32;
-            h[(i as i32 + s).rem_euclid(n as i32) as usize] += height * 0.5 * (1.0 + (std::f32::consts::PI * t).cos());
+            let idx = (i as i32 + s).rem_euclid(n as i32) as usize;
+            let up = ((s + MOUND_HALF) as f32 / MOUND_HALF as f32).clamp(0.0, 1.0);
+            let rise = up * up * (3.0 - 2.0 * up) * 0.35 + up * 0.65; // mostly linear, eased at the foot
+            let drop = if s <= 0 { 1.0 } else { (1.0 - s as f32 / LIP as f32).max(0.0) };
+            h[idx] += height * rise * drop;
+            mound[idx] = 1.0;
         }
     }
 
@@ -1000,13 +1026,16 @@ fn build_road(parts: &[Part], land: &mut Land) -> Road {
         g.min(n - g)
     };
     for i in tries {
-        if puddles.len() >= 7 {
+        if puddles.len() >= 10 {
             break;
         }
         if part[i] == 0 || part[(i + 12) % n] == 0 || part[(i + n - 12) % n] == 0 {
             continue;
         }
-        if starts.iter().any(|&s| gap(i, s) < 20) || centres.iter().any(|&c| gap(i, c) < 28) {
+        if !(loose(i) && loose((i + 12) % n) && loose((i + n - 12) % n)) {
+            continue;
+        }
+        if starts.iter().any(|&s| gap(i, s) < 24) || centres.iter().any(|&c| gap(i, c) < 28) {
             continue;
         }
         let ry = rand::gen_range(14.0f32, 20.0).min(hw[i] * 0.5);
@@ -1026,8 +1055,34 @@ fn build_road(parts: &[Part], land: &mut Land) -> Road {
         centres.push(i);
     }
 
+    //    e) Mud: wide, ragged patches of thick mud on dirt and mud stretches, clear of the mounds
+    //       and puddles.
+    let mut mud: Vec<Puddle> = vec![];
+    let mut tries: Vec<usize> = (0..n).collect();
+    for k in (1..n).rev() {
+        tries.swap(k, rand::gen_range(0, k + 1));
+    }
+    for i in tries {
+        if mud.len() >= 10 {
+            break;
+        }
+        if part[i] == 0 || part[(i + 14) % n] == 0 || part[(i + n - 14) % n] == 0 {
+            continue;
+        }
+        if !(loose(i) && loose((i + 14) % n) && loose((i + n - 14) % n)) {
+            continue;
+        }
+        if starts.iter().any(|&s| gap(i, s) < 28) || centres.iter().any(|&c| gap(i, c) < 24) || mud.iter().any(|m| m.c.distance(pos[i]) < 90.0) {
+            continue;
+        }
+        let ry = (hw[i] * rand::gen_range(0.6f32, 0.95)).max(16.0);
+        let off = rand::gen_range(-0.3f32, 0.3) * hw[i];
+        let tangent = vec2(nrm[i].y, -nrm[i].x);
+        mud.push(Puddle { c: pos[i] + nrm[i] * off, dir: tangent, rx: rand::gen_range(32.0, 56.0), ry, z: h[i] });
+    }
+
     let surface = part.iter().map(|&p| parts[p].surface).collect();
-    Road { pos, nrm, h, part, local, surface, buckets, hw, puddles }
+    Road { pos, nrm, h, part, local, surface, buckets, hw, puddles, mud, mound }
 }
 
 // ---------------------------------------------------------------- land shaped around the road
@@ -1329,7 +1384,9 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
                 } else if len - along < 32.0 && next != surface && noise < 0.5 * (1.0 - (len - along) / 32.0) {
                     surface = next;
                 }
-                let mut c = road_pats[surface.index()][v % 3][py * PAT + px];
+                // Mounds are plain, smooth earth: no ruts, stripes or wheel tracks.
+                let on_mound = road.mound[seg] > 0.0 || road.mound[i2] > 0.0;
+                let mut c = road_pats[surface.index()][if on_mound { 0 } else { v % 3 }][py * PAT + px];
 
                 if pi == 0 && (along - PIECE as f32 / 2.0).abs() < 12.0 {
                     // Start line: a chequered strip across the middle of the start straight.
@@ -1340,7 +1397,7 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
                         Style::Rumble if along > len * 0.3 && along < len * 0.7 && (along / 6.0) as i32 % 2 == 0 => c = scale_px(c, 0.55),
                         _ => {
                             // Worn wheel tracks along loose surfaces.
-                            if surface != Surface::Asphalt && ((signed.abs() - 16.0).abs() < 4.0) && noise < 0.7 {
+                            if !on_mound && surface != Surface::Asphalt && ((signed.abs() - 16.0).abs() < 4.0) && noise < 0.7 {
                                 c = scale_px(c, 0.88);
                             }
                         }
@@ -1348,6 +1405,13 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
                     // Darker edges where the road meets the barriers.
                     let edge = ((signed.abs() - (hwl - 8.0)) / 8.0).clamp(0.0, 1.0);
                     c = scale_px(c, 1.0 - 0.25 * edge);
+                    // Thick mud patches: dark, lumpy and glossy in places.
+                    let mudy = road.mud_at(p);
+                    if mudy > 0.0 {
+                        let lump = hash01(gx / 3, gy / 3);
+                        let dark = if lump < 0.15 { [44, 30, 20, 255] } else { rgb((78, 54, 34), 6) };
+                        c = mix_px(c, dark, 0.92 * mudy);
+                    }
                     // Wet, dark road under and around puddles.
                     let wet = road.wetness(p);
                     if wet > 0.0 {
@@ -1461,6 +1525,17 @@ impl Track {
             }
             part.surface = cur;
         }
+        // Sand is brutal, so keep its sections small: one shape at most, then back to what came before.
+        for i in 1..m {
+            if parts[i].surface == Surface::Sand && parts[i - 1].surface == Surface::Sand {
+                let mut j = i;
+                while j > 0 && parts[j].surface == Surface::Sand {
+                    j -= 1;
+                }
+                let back = parts[j].surface;
+                parts[i].surface = back;
+            }
+        }
         parts[0].surface = Surface::Asphalt; // the start piece is always paved
         parts[m - 1].surface = Surface::Asphalt;
 
@@ -1545,6 +1620,11 @@ impl Track {
     pub fn on_track(&self, p: Vec2) -> bool {
         let (d, _, i, t) = self.nearest(p);
         d <= self.half_width * self.road.hw_at(i, t) / ROAD_HALF
+    }
+
+    /// True if `p` is in a patch of mud on the road.
+    pub fn in_mud(&self, p: Vec2) -> bool {
+        self.road.in_mud(p)
     }
 
     /// True if `p` is in a puddle on the road.

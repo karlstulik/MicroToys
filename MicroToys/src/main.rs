@@ -261,7 +261,7 @@ impl Game {
         let mut chosen = false;
         if !self.menu_open {
             // Title screen: any key reveals the menu.
-            self.menu_open = keys.get_just_pressed().next().is_some();
+            self.menu_open = keys.get_just_pressed().any(|k| *k != KeyCode::F5);
         } else {
             if keys.just_pressed(KeyCode::ArrowDown) {
                 sel = (sel + 1) % n;
@@ -270,9 +270,14 @@ impl Game {
                 sel = (sel + n - 1) % n;
             }
             chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
-            if self.options && keys.just_pressed(KeyCode::Escape) {
-                self.options = false;
-                sel = 1;
+            if keys.just_pressed(KeyCode::Escape) {
+                if self.options {
+                    self.options = false;
+                    sel = 1;
+                } else {
+                    self.menu_open = false; // hide the menu again, the demo race keeps running
+                    sel = 0;
+                }
             }
         }
         self.menu = Some(sel);
@@ -328,11 +333,15 @@ impl Game {
             self.cars.push(rival);
         }
         self.next_place = 1;
-        self.state = State::Countdown(3.0);
+        // The demo behind the menu drives off immediately; a real race gets the countdown.
+        self.state = if self.menu.is_some() { State::Race } else { State::Countdown(3.0) };
     }
 
     /// Returns true when the game should quit.
     fn update(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
+        if keys.just_pressed(KeyCode::F5) {
+            self.start_race(); // F5: new random map, race restarts
+        }
         if let Some(sel) = self.menu {
             return self.update_menu(sel, dt, keys);
         }
