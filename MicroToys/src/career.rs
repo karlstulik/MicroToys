@@ -2,18 +2,103 @@
 
 use crate::car::MAX_LEVEL;
 
+/// Decoration style on the right of a cup's banner.
+#[derive(Clone, Copy)]
+pub enum Deco {
+    /// Rising speed bars.
+    Bars,
+    /// Chequered flag.
+    Checker,
+    /// Grid of dots.
+    Dots,
+    /// Wide racing stripes.
+    Stripes,
+}
+
+/// Marketing look of a cup's banner.
+pub struct Banner {
+    /// Big title line.
+    pub title: &'static str,
+    pub tagline: &'static str,
+    pub sponsor: &'static str,
+    /// Roman numeral on the emblem.
+    pub emblem: &'static str,
+    /// Background colour, accent colour and text colour (RGB).
+    pub bg: [f32; 3],
+    pub accent: [f32; 3],
+    pub text: [f32; 3],
+    pub deco: Deco,
+}
+
 pub struct Cup {
     pub name: &'static str,
     pub races: u32,
     /// Base upgrade level of the rivals in this cup.
     pub rival_lvl: u32,
+    pub banner: Banner,
 }
 
 pub const CUPS: [Cup; 4] = [
-    Cup { name: "Bronze Cup", races: 3, rival_lvl: 0 },
-    Cup { name: "Silver Cup", races: 4, rival_lvl: 1 },
-    Cup { name: "Gold Cup", races: 4, rival_lvl: 2 },
-    Cup { name: "Champion Cup", races: 5, rival_lvl: 3 },
+    Cup {
+        name: "Bronze Cup",
+        races: 3,
+        rival_lvl: 0,
+        banner: Banner {
+            title: "ROOKIE RUMBLE",
+            tagline: "Every legend starts on the carpet",
+            sponsor: "Crumbs & Co.",
+            emblem: "I",
+            bg: [0.36, 0.17, 0.06],
+            accent: [0.93, 0.55, 0.22],
+            text: [1.0, 0.92, 0.80],
+            deco: Deco::Bars,
+        },
+    },
+    Cup {
+        name: "Silver Cup",
+        races: 4,
+        rival_lvl: 1,
+        banner: Banner {
+            title: "CHROME CHALLENGE",
+            tagline: "Fast, shiny and out for blood",
+            sponsor: "Turbo Spoon Racing",
+            emblem: "II",
+            bg: [0.13, 0.19, 0.30],
+            accent: [0.72, 0.82, 0.95],
+            text: [0.92, 0.96, 1.0],
+            deco: Deco::Checker,
+        },
+    },
+    Cup {
+        name: "Gold Cup",
+        races: 4,
+        rival_lvl: 2,
+        banner: Banner {
+            title: "GOLDEN GRAND PRIX",
+            tagline: "Glory, trophies and flying crumbs",
+            sponsor: "Royal Marmalade",
+            emblem: "III",
+            bg: [0.38, 0.27, 0.02],
+            accent: [1.0, 0.82, 0.15],
+            text: [1.0, 0.97, 0.75],
+            deco: Deco::Dots,
+        },
+    },
+    Cup {
+        name: "Champion Cup",
+        races: 5,
+        rival_lvl: 3,
+        banner: Banner {
+            title: "APEX INVITATIONAL",
+            tagline: "Only the best survive the finale",
+            sponsor: "Nitro Cola",
+            emblem: "IV",
+            bg: [0.30, 0.04, 0.20],
+            accent: [1.0, 0.30, 0.62],
+            text: [1.0, 0.88, 0.95],
+            deco: Deco::Stripes,
+        },
+    },
 ];
 
 /// Championship points by finishing place.

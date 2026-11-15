@@ -122,9 +122,9 @@ fn shop_hit(p: Vec2) -> Option<usize> {
 }
 
 const MENU_ITEMS: [&str; 4] = ["Quick Play", "Career", "Options", "Quit"];
-const CUP_ROW_Y: f32 = 290.0;
-const CUP_ROW: (f32, f32, f32) = (76.0, 640.0, 64.0); // pitch, w, h
-const CUP_BACK_Y: f32 = 620.0;
+const CUP_ROW_Y: f32 = 272.0;
+const CUP_ROW: (f32, f32, f32) = (112.0, 760.0, 98.0); // pitch, w, h
+const CUP_BACK_Y: f32 = 740.0;
 
 fn cup_hit(p: Vec2) -> Option<usize> {
     for i in 0..CUPS.len() {
@@ -168,6 +168,8 @@ enum Hud {
     /// A shop card for one upgrade: logo, name, level pips and price. `x`,`y` is the top-left corner.
     /// A big filled button centred horizontally, top at `y`. Brighter with a white border when selected.
     Button { y: f32, w: f32, h: f32, label: String, col: Color, selected: bool },
+    /// Marketing banner of career cup `cup`, top at `y`. `best` is the best finishing rank (0 = none).
+    Banner { y: f32, cup: usize, open: bool, best: u32, selected: bool },
     Card { x: f32, y: f32, icon: usize, key: String, title: String, level: u32, price: String, col: Color, can_buy: bool, selected: bool },
 }
 
@@ -851,16 +853,8 @@ impl Game {
                 out.push(Hud::Center { s: "CAREER".into(), size: 56.0 });
                 out.push(Hud::CenterAt { s: format!("Cash: ${}", self.money), y: 250.0, size: 30.0, col: YELLOW });
                 for (i, cup) in CUPS.iter().enumerate() {
-                    let open = i < self.career.unlocked;
-                    let label = if !open {
-                        format!("{}  - LOCKED", cup.name)
-                    } else if self.career.best[i] > 0 {
-                        format!("{}  {} races  Best {}", cup.name, cup.races, career::ordinal(self.career.best[i]))
-                    } else {
-                        format!("{}  {} races", cup.name, cup.races)
-                    };
-                    let col = if open { [Color::new(0.8, 0.5, 0.2, 1.0), Color::new(0.65, 0.7, 0.8, 1.0), Color::new(0.9, 0.75, 0.15, 1.0), Color::new(0.8, 0.25, 0.55, 1.0)][i] } else { Color::new(0.3, 0.3, 0.33, 1.0) };
-                    out.push(Hud::Button { y: CUP_ROW_Y + i as f32 * CUP_ROW.0, w: CUP_ROW.1, h: CUP_ROW.2, label, col, selected: self.cup_sel == i });
+                    let _ = cup;
+                    out.push(Hud::Banner { y: CUP_ROW_Y + i as f32 * CUP_ROW.0, cup: i, open: i < self.career.unlocked, best: self.career.best[i], selected: self.cup_sel == i });
                 }
                 out.push(Hud::Button { y: CUP_BACK_Y, w: 400.0, h: 56.0, label: "Main Menu".into(), col: Color::new(0.3, 0.3, 0.4, 1.0), selected: self.cup_sel == CUPS.len() });
                 out.push(Hud::CenterAt { s: "Finish top two in a cup to unlock the next one".into(), y: CUP_BACK_Y + 56.0 + 36.0, size: 22.0, col: LIGHTGRAY });
@@ -1256,6 +1250,105 @@ fn hud(mut commands: Commands, game: Res<Game>, icons: Res<Icons>, old: Query<En
                         BorderColor::all(if selected { WHITE } else { LIGHTGRAY }.bevy()),
                     ))
                     .with_child((Text::new(label), TextFont { font_size: (h * 0.55).into(), ..default() }, TextColor(if selected { YELLOW } else { WHITE }.bevy())));
+            }
+            Hud::Banner { y, cup, open, best, selected } => {
+                let (w, h) = (CUP_ROW.1, CUP_ROW.2);
+                let b = &CUPS[cup].banner;
+                // Locked banners keep their layout but drain to grey.
+                let tone = |c: [f32; 3], k: f32| { let k = if open { k } else { k * 0.45 }; Color::new(c[0] * k, c[1] * k, c[2] * k, 1.0) };
+                let bg = tone(b.bg, 1.0);
+                let accent = tone(b.accent, 1.0);
+                let text = tone(b.text, 1.0);
+                let abs = |x: f32, y: f32, w: f32, h: f32, r: f32| Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(x),
+                    top: Val::Px(y),
+                    width: Val::Px(w),
+                    height: Val::Px(h),
+                    border_radius: BorderRadius::all(Val::Px(r)),
+                    ..default()
+                };
+                let lbl = |s: String, x: f32, y: f32, size: f32, col: Color| (Text::new(s), TextFont { font_size: size.into(), ..default() }, TextColor(col.bevy()), Node { position_type: PositionType::Absolute, left: Val::Px(x), top: Val::Px(y), ..default() });
+                commands
+                    .spawn((
+                        HudItem,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Percent(50.0),
+                            margin: UiRect::left(Val::Px(-w / 2.0)),
+                            top: Val::Px(y),
+                            width: Val::Px(w),
+                            height: Val::Px(h),
+                            overflow: Overflow::clip(),
+                            border: UiRect::all(Val::Px(if selected { 5.0 } else { 2.0 })),
+                            border_radius: BorderRadius::all(Val::Px(18.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::new(bg.r * if selected { 1.25 } else { 0.8 }, bg.g * if selected { 1.25 } else { 0.8 }, bg.b * if selected { 1.25 } else { 0.8 }, 1.0).bevy()),
+                        BorderColor::all(if selected { WHITE } else { accent }.bevy()),
+                    ))
+                    .with_children(|c| {
+                        let faint = Color::new(accent.r * 0.7, accent.g * 0.7, accent.b * 0.7, 1.0);
+                        // Decoration block on the right edge, unique per cup.
+                        let dx = w - 250.0;
+                        match b.deco {
+                            career::Deco::Bars => {
+                                for i in 0..7 {
+                                    let bh = 20.0 + 11.0 * i as f32;
+                                    c.spawn((abs(dx + 30.0 + i as f32 * 28.0, h - 12.0 - bh, 16.0, bh, 3.0), BackgroundColor(faint.bevy())));
+                                }
+                            }
+                            career::Deco::Checker => {
+                                for r in 0..4 {
+                                    for q in 0..8 {
+                                        if (r + q) % 2 == 0 {
+                                            c.spawn((abs(dx + 20.0 + q as f32 * 26.0, 4.0 + r as f32 * 22.0, 26.0, 22.0, 0.0), BackgroundColor(faint.bevy())));
+                                        }
+                                    }
+                                }
+                            }
+                            career::Deco::Dots => {
+                                for r in 0..3 {
+                                    for q in 0..8 {
+                                        let s = 8.0 + 3.0 * ((q + r) % 3) as f32;
+                                        c.spawn((abs(dx + 24.0 + q as f32 * 26.0 + (r % 2) as f32 * 13.0, 14.0 + r as f32 * 28.0, s, s, s / 2.0), BackgroundColor(faint.bevy())));
+                                    }
+                                }
+                            }
+                            career::Deco::Stripes => {
+                                for i in 0..5 {
+                                    c.spawn((abs(dx + 30.0 + i as f32 * 40.0, 0.0, 20.0 + 4.0 * i as f32, h, 0.0), BackgroundColor(faint.bevy())));
+                                }
+                            }
+                        }
+                        // Colour band along the left edge, then the emblem badge.
+                        c.spawn((abs(0.0, 0.0, 112.0, h, 0.0), BackgroundColor(Color::new(accent.r * 0.25, accent.g * 0.25, accent.b * 0.25, 1.0).bevy())));
+                        c.spawn((
+                            Node { border: UiRect::all(Val::Px(5.0)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..abs(16.0, 13.0, 76.0, 76.0, 38.0) },
+                            BackgroundColor(bg.bevy()),
+                            BorderColor::all(accent.bevy()),
+                        ))
+                        .with_child((Text::new(if open { b.emblem } else { "?" }), TextFont { font_size: 36.0.into(), ..default() }, TextColor(accent.bevy())));
+                        c.spawn(lbl(b.title.to_string(), 130.0, 2.0, 38.0, text));
+                        c.spawn(lbl(b.tagline.to_string(), 130.0, 45.0, 20.0, Color::new(text.r * 0.85, text.g * 0.85, text.b * 0.85, 1.0)));
+                        c.spawn(lbl(format!("Presented by {}", b.sponsor), 130.0, 72.0, 15.0, accent));
+                        // Right-hand badge: race count, or the lock / best result.
+                        let (line1, line2) = if !open {
+                            ("LOCKED".to_string(), "Top 2 in previous cup".to_string())
+                        } else if best > 0 {
+                            (format!("{} RACES", CUPS[cup].races), format!("Best: {}", career::ordinal(best)))
+                        } else {
+                            (format!("{} RACES", CUPS[cup].races), "Not yet raced".to_string())
+                        };
+                        c.spawn((
+                            Node { position_type: PositionType::Absolute, right: Val::Px(14.0), top: Val::Px(14.0), padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, border_radius: BorderRadius::all(Val::Px(10.0)), ..default() },
+                            BackgroundColor(Color::new(0.0, 0.0, 0.0, 0.65).bevy()),
+                        ))
+                        .with_children(|p| {
+                            p.spawn((Text::new(line1), TextFont { font_size: 26.0.into(), ..default() }, TextColor(if open { YELLOW } else { LIGHTGRAY }.bevy())));
+                            p.spawn((Text::new(line2), TextFont { font_size: 16.0.into(), ..default() }, TextColor(LIGHTGRAY.bevy())));
+                        });
+                    });
             }
             Hud::Card { x, y, icon, key, title, level, price, col, can_buy, selected } => {
                 let dim = if can_buy || price == "MAX" { 1.0 } else { 0.45 };
