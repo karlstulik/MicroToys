@@ -741,7 +741,10 @@ impl Car {
                         * (0.3 + 0.7 * skill)
                         * (1.0 - ahead / 160.0)
                         * (closing / 60.0).min(2.0);
-                } else if (-140.0..0.0).contains(&ahead)
+                } else if (-30.0..0.0).contains(&ahead) && in_lane && !me.ram {
+                    // Alongside: moving across into them would be a side-swipe.
+                    cost += 1.2 * (0.4 + 0.6 * skill);
+                } else if (-140.0..-30.0).contains(&ahead)
                     && in_lane
                     && other.speed > self.speed - 15.0
                 {
@@ -760,13 +763,63 @@ impl Car {
         // Weak drivers wander about and react less sharply.
         let wobble =
             (self.pos.x * 0.043 + self.pos.y * 0.061).sin() * (0.3 * (1.0 - skill) + me.twitch);
-        let steer = (diff * (2.0 + 1.5 * skill) * (1.0 + me.twitch) + wobble).clamp(-1.0, 1.0);
+        let mut steer = diff * (2.0 + 1.5 * skill) * (1.0 + me.twitch) + wobble;
+
+        // --- Traffic: see who we are about to hit and get out of the way ---
+        // Every driver but a madman tries not to crash; better drivers see it coming sooner.
+        let mut gap_speed = f32::INFINITY;
+        let mut dodging = false;
+        if !me.ram {
+            let care = 0.4 + 0.6 * skill;
+            let horizon = 0.4 + 0.6 * skill; // seconds ahead they look for a crash
+            let fwd = vec2(self.angle.cos(), self.angle.sin());
+            let my_v = self.velocity();
+            let mut push = 0.0;
+            for other in cars {
+                if std::ptr::eq(other, self)
+                    || other.place.is_some()
+                    || (other.z - self.z).abs() > 8.0
+                    || other.pos.distance(self.pos) > 160.0
+                {
+                    continue;
+                }
+                let rel = other.pos - self.pos;
+                let vrel = other.velocity() - my_v;
+                // When are we closest, and how close is that?
+                let t = (-rel.dot(vrel) / vrel.length_squared().max(1e-3)).clamp(0.0, horizon);
+                let miss = rel + vrel * t;
+                const CLEAR: f32 = 26.0;
+                let dist = miss.length();
+                if dist < CLEAR {
+                    // Steer to the side the miss already favours, harder the closer and sooner.
+                    let threat = (1.0 - dist / CLEAR) * (1.0 - 0.6 * t / horizon);
+                    let s = miss.dot(side(fwd));
+                    let away = if s.abs() < 2.0 {
+                        // Dead ahead: pass on the side with more road.
+                        if lat_now > 0.0 { -1.0 } else { 1.0 }
+                    } else {
+                        -s.signum()
+                    };
+                    push += away * threat * 1.6 * care;
+                    dodging = true;
+                }
+                // Someone right in front: don't drive up their back.
+                let ahead = rel.dot(fwd);
+                if ahead > 0.0 && rel.dot(side(fwd)).abs() < 17.0 {
+                    let room = (ahead - 30.0).max(0.0);
+                    let theirs = other.velocity().dot(fwd);
+                    gap_speed = gap_speed.min(theirs + room * (1.5 + 1.5 * skill));
+                }
+            }
+            steer += push.clamp(-1.0, 1.0);
+        }
+        let steer = steer.clamp(-1.0, 1.0);
 
         // --- Pedals ---
         // Less confident drivers cruise a little below what the car can do on the straights.
         let cruise =
             (0.68 + 0.32 * skill) * self.top_speed() * track.surface_at(self.pos).handling().0;
-        let want = limit.min(cruise);
+        let want = limit.min(cruise).min(gap_speed.max(20.0));
         let pointing_wrong = diff.abs() > 1.2 && self.speed > 60.0;
         let brake = !self.air && (self.speed > want + 12.0 || pointing_wrong);
         let throttle = if brake || self.speed > want {
@@ -786,6 +839,8 @@ impl Car {
             && !saving
             && !self.air
             && !brake
+            && !dodging
+            && gap_speed > self.top_speed() * 1.5
             && self.speed > 0.5 * self.top_speed()
         {
             let boosted = self.top_speed() * (1.4 + 0.05 * self.upgrades.boost as f32);
@@ -1662,6 +1717,11 @@ mod tests {
     /// Run a full race of identical stock cars driven by AI of different skill, the same way the
     /// game does (traffic, knocks, nitro). Returns each car's finishing time.
     fn race(seed: u64, drivers: &[(f32, Personality)]) -> Vec<f32> {
+        race_hits(seed, drivers).0
+    }
+
+    /// `race`, also counting the knocks between cars (hits harder than a nudge).
+    fn race_hits(seed: u64, drivers: &[(f32, Personality)]) -> (Vec<f32>, usize) {
         rand::srand(seed);
         let track = Track::generate();
         let p0 = track.points[0];
@@ -1680,6 +1740,7 @@ mod tests {
             })
             .collect();
         let mut times = vec![f32::INFINITY; cars.len()];
+        let mut hits = 0;
         let dt = 1.0 / 60.0;
         let mut t = 0.0;
         while t < 400.0 && times.iter().any(|t| t.is_infinite()) {
@@ -1698,10 +1759,31 @@ mod tests {
                     times[i] = t;
                 }
             }
-            collide(&mut cars);
+            hits += collide(&mut cars)
+                .iter()
+                .filter(|h| h.1 > 15.0)
+                .count();
             t += dt;
         }
-        times
+        (times, hits)
+    }
+
+    /// Tuning aid: how often a pack of tidy drivers knocks into each other.
+    /// `cargo test --release bench_knocks -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_knocks() {
+        let _guard = rand::test_lock();
+        use Personality::*;
+        let mut hits = 0;
+        let mut time = 0.0;
+        for seed in 1..=8u64 {
+            let grid = [(0.3, Steady), (0.6, Hurricane), (0.9, Steady), (0.6, Jammin)];
+            let (t, h) = race_hits(seed, &grid);
+            hits += h;
+            time += t.iter().sum::<f32>();
+        }
+        println!("knocks {hits}, total time {time:.0}");
     }
 
     #[test]

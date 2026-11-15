@@ -50,6 +50,74 @@ pub(super) fn lighting(normal: Vec3) -> f32 {
     ((0.55 + 0.6 * n.normalize().dot(LIGHT.normalize()).max(0.0)) / 1.0).min(1.08)
 }
 
+/// How wide the barrier may be at each road sample, for the left (`[0]`, -normal) and right
+/// (`[1]`, +normal) sides. Normally `BARRIER`, but it never reaches past the line halfway between
+/// this road's edge and the edge of any other stretch. That keeps barriers from overlapping where
+/// two stretches run close together (they meet in the middle instead), and stops the inner
+/// barrier of a tight bend from folding over itself past the bend's centre.
+pub(super) fn barrier_widths(road: &Road) -> [Vec<f32>; 2] {
+    let n = road.n();
+    let mut out = [vec![BARRIER; n], vec![BARRIER; n]];
+    let mut cand = vec![];
+    let widest = road.hw.iter().copied().fold(ROAD_HALF, f32::max);
+    for (s, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+        let w = &mut out[s];
+        for i in 0..n {
+            let hw = road.hw[i];
+            // Step outwards from the road edge until the point is nearer some other stretch's
+            // edge than this one's.
+            let mut o = hw + 1.0;
+            while o <= hw + BARRIER {
+                let q = road.pos[i] + road.nrm[i] * side * o;
+                let own = o - hw;
+                cand.clear();
+                road.buckets.near(q, own + widest + 2.0, &mut cand);
+                let crowded = cand.iter().any(|&k| {
+                    let arc = (k + n - i) % n;
+                    if arc.min(n - arc) <= 3 {
+                        return false; // this stretch itself
+                    }
+                    let (d, t) = road.seg_dist(q, k);
+                    d - road.hw_at(k, t) < own
+                });
+                if crowded {
+                    w[i] = (o - 1.0 - hw).max(0.0);
+                    break;
+                }
+                o += 1.0;
+            }
+        }
+        // No single-sample spikes: each sample takes the narrowest of itself and its neighbours.
+        let raw = w.clone();
+        for i in 0..n {
+            w[i] = raw[(i + n - 1) % n].min(raw[i]).min(raw[(i + 1) % n]);
+        }
+        // Sharp kinks: the outer edge must keep moving forward along the road. Where it would
+        // run backwards (fold over), narrow the barrier until it doesn't.
+        let edge = |i: usize, wi: f32| road.pos[i] + road.nrm[i] * side * (road.hw[i] + wi);
+        for _ in 0..30 {
+            let mut changed = false;
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let tangent = road.pos[j] - road.pos[i];
+                let folds = |wi: f32, wj: f32| (edge(j, wj) - edge(i, wi)).dot(tangent) <= 0.5;
+                if w[i].max(w[j]) >= 1.5 && folds(w[i], w[j]) {
+                    if folds(0.0, 0.0) {
+                        (w[i], w[j]) = (0.0, 0.0); // the road edge itself folds: no barrier
+                    } else {
+                        (w[i], w[j]) = (w[i] * 0.7, w[j] * 0.7);
+                    }
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// Road surface and barriers.
 pub(super) fn build_road_meshes(
     road: &Road,
@@ -73,6 +141,8 @@ pub(super) fn build_road_meshes(
         )
     };
 
+    let widths = barrier_widths(road);
+
     for i in 0..n {
         let j = (i + 1) % n;
         // Road top, reaching just under the barriers so no gap can show.
@@ -93,20 +163,53 @@ pub(super) fn build_road_meshes(
         } else {
             c(th.stripe_b.0, th.stripe_b.1, th.stripe_b.2)
         };
-        for side in [-1.0f32, 1.0] {
+        // Each 8px segment is one tyre; alternate tyres sit a shade darker so the stack reads as
+        // separate tyres rather than one smooth wall.
+        let stripe = shade(stripe, if i % 2 == 0 { 1.0 } else { 0.92 });
+        const RIDGE: f32 = 2.5; // how much the rounded top bulges above the wall's edges
+        const SCUFF: f32 = 2.5; // height of the dark, scuffed band along the bottom
+        for (s, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+            let (wi, wj) = (widths[s][i], widths[s][j]);
+            if wi.max(wj) < 1.5 {
+                continue; // squeezed out entirely between two stretches
+            }
+            // The rounded top shrinks with a barrier squeezed narrower than usual.
+            let ridge = RIDGE * (wi.min(wj) / BARRIER).clamp(0.3, 1.0);
             let (ai, aj) = (side * hi, side * hj);
-            let (bi, bj) = (side * (hi + BARRIER), side * (hj + BARRIER));
+            let (bi, bj) = (side * (hi + wi), side * (hj + wj));
+            let (mi, mj) = (side * (hi + wi * 0.5), side * (hj + wj * 0.5));
             let face_in = 0.55 + 0.45 * (-side * (road.nrm[i].y)).max(0.0);
             let face_out = 0.45 + 0.4 * (side * (road.nrm[i].y)).max(0.0);
+            // Rubber marks and shadow where the tyres meet the road.
             plain.poly(
                 &[
                     at(i, ai, 0.0),
                     at(j, aj, 0.0),
+                    at(j, aj, SCUFF),
+                    at(i, ai, SCUFF),
+                ],
+                shade(stripe, face_in * 0.45),
+            );
+            plain.poly(
+                &[
+                    at(i, ai, SCUFF),
+                    at(j, aj, SCUFF),
                     at(j, aj, WALL_H),
                     at(i, ai, WALL_H),
                 ],
                 shade(stripe, face_in),
             );
+            // Rounded top: two faces meeting at a ridge, each lit by the way it faces.
+            for (pi, pj, qi, qj, up) in [(ai, aj, mi, mj, true), (mi, mj, bi, bj, false)] {
+                let (z0, z1) = if up {
+                    (WALL_H, WALL_H + ridge)
+                } else {
+                    (WALL_H + ridge, WALL_H)
+                };
+                let face = [at(i, pi, z0), at(i, qi, z1), at(j, qj, z1), at(j, pj, z0)];
+                let k = lighting((face[1] - face[0]).cross(face[3] - face[0]));
+                plain.poly(&face, shade(stripe, k));
+            }
             // The outer face reaches below the land so it always meets the ground.
             plain.poly(
                 &[
@@ -116,15 +219,6 @@ pub(super) fn build_road_meshes(
                     at(i, bi, WALL_H),
                 ],
                 shade(stripe, face_out),
-            );
-            plain.poly(
-                &[
-                    at(i, ai, WALL_H),
-                    at(i, bi, WALL_H),
-                    at(j, bj, WALL_H),
-                    at(j, aj, WALL_H),
-                ],
-                stripe,
             );
         }
     }
@@ -184,6 +278,30 @@ pub(super) fn build_terrain(
         }
     }
 
+    // Fine surface detail: small lumps and ripples on top of the broad shape, so the facets break
+    // up into a varied, hand-made surface instead of smooth rolling sheets. It fades out towards
+    // the road so the land still settles cleanly onto it, and stays out of the pits.
+    let seed = (land.phases.0 * 1000.0) as usize;
+    for vy in 0..=GROWS {
+        for vx in 0..=GCOLS {
+            let p = LAND_ORIGIN + vec2(vx as f32 * GRID, vy as f32 * GRID);
+            if in_pit_cell(p) {
+                continue;
+            }
+            let fade = ease((road.nearest(p).0 - ROAD_FLAT - 10.0) / (ROAD_BLEND * 0.8));
+            if fade <= 0.0 {
+                continue;
+            }
+            let lumps = value_noise(p / 56.0, seed) - 0.5;
+            let ripples = value_noise(p / 22.0, seed + 17) - 0.5;
+            // Rough single-vertex jitter gives the faceted, chiselled low-poly look.
+            let grit = hash01(vx + seed, vy + 7 * seed) - 0.5;
+            // Higher ground (hills, the mountain flank) gets rougher than the low meadows.
+            let rough = 1.0 + (hgt[vy][vx] / 120.0).clamp(0.0, 1.5);
+            hgt[vy][vx] += fade * land.scale * rough * (16.0 * lumps + 7.0 * ripples + 2.5 * grit);
+        }
+    }
+
     // Decide what stands around the circuit; this levels the ground under the big things.
     let scenery = scenery::plan(ti, road, parts, &mut hgt);
 
@@ -218,6 +336,22 @@ pub(super) fn build_terrain(
     // Everything that stands on the finished ground.
     scenery.emit(&hgt, plain);
 
+    // How much each corner sits in a hollow (+) or on a crest (-) compared to its neighbours, for
+    // a cheap ambient-occlusion: creases darken, ridges catch a little extra light.
+    let mut hollow = vec![vec![0.0f32; GCOLS + 1]; GROWS + 1];
+    for vy in 1..GROWS {
+        for vx in 1..GCOLS {
+            let around =
+                (hgt[vy - 1][vx] + hgt[vy + 1][vx] + hgt[vy][vx - 1] + hgt[vy][vx + 1]) * 0.25;
+            hollow[vy][vx] = around - hgt[vy][vx];
+        }
+    }
+    let (hmin, hmax) = hgt
+        .iter()
+        .flatten()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), &h| (lo.min(h), hi.max(h)));
+    let hspan = (hmax - hmin).max(1.0);
+
     for cy in 0..GROWS {
         for cx in 0..GCOLS {
             let (x0, y0) = (
@@ -235,20 +369,40 @@ pub(super) fn build_terrain(
             } else {
                 [[a, b, d], [b, c, d]]
             };
-            for t in tris {
+            let hol = [
+                hollow[cy][cx],
+                hollow[cy][cx + 1],
+                hollow[cy + 1][cx + 1],
+                hollow[cy + 1][cx],
+            ];
+            for (ti_, t) in tris.into_iter().enumerate() {
                 let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize();
                 let avg = (t[0].z + t[1].z + t[2].z) / 3.0;
                 // Flat shading, with steep faces turning to bare earth and holes darkening.
                 let lit = lighting(normal);
-                let earth = ((1.0 - normal.z.abs()) * 2.2).clamp(0.0, 0.8);
+                let steep = 1.0 - normal.z.abs();
+                let earth = (steep * 2.2).clamp(0.0, 0.8);
+                // The steepest faces go past earth to grey rock.
+                let rock = ((steep - 0.3) * 2.5).clamp(0.0, 0.7);
                 let dark = if avg < WATER_H { 0.8 } else { 1.0 };
-                let k = lit * dark;
+                // Creases darken, crests lighten a touch.
+                let cav = (hol[0] + hol[1] + hol[2] + hol[3]) * 0.25;
+                let ao = 1.0 - (cav * 0.035).clamp(-0.06, 0.16);
+                // Low ground is a little richer and darker, high ground paler and sunnier.
+                let rise = ((avg - hmin) / hspan).clamp(0.0, 1.0);
+                let alt = 0.93 + 0.12 * rise;
+                // Each facet varies slightly so neighbouring triangles read as separate faces.
+                let facet = 0.96 + 0.08 * hash01(cx * 2 + ti_ + seed, cy + 3 * seed);
+                // A damp, darker band along the shore just above the water line.
+                let shore = 1.0 - 0.18 * (1.0 - ((avg - WATER_H) / 6.0).clamp(0.0, 1.0));
+                let k = lit * dark * ao * alt * facet * shore;
+                let grey = |c: f32| c * (1.0 - rock) + 0.72 * rock;
                 textured.poly(
                     &t,
                     Color::new(
-                        k * (1.0 - 0.1 * earth),
-                        k * (1.0 - 0.3 * earth),
-                        k * (1.0 - 0.5 * earth),
+                        k * grey(1.0 - 0.1 * earth),
+                        k * grey(1.0 - 0.3 * earth),
+                        k * grey(1.0 - 0.5 * earth) * (1.0 + 0.04 * rise),
                         1.0,
                     ),
                 );
@@ -275,6 +429,18 @@ pub(super) fn build_terrain(
             }
         }
     }
+}
+
+/// Smooth value noise in 0..1 (lattice of random values, eased between), for terrain detail.
+pub(super) fn value_noise(p: Vec2, seed: usize) -> f32 {
+    let (fx, fy) = (p.x.floor(), p.y.floor());
+    let (tx, ty) = (ease(p.x - fx), ease(p.y - fy));
+    // Offset so negative coordinates still hash to distinct cells.
+    let (ix, iy) = ((fx as i64 + 10_000) as usize, (fy as i64 + 10_000) as usize);
+    let h = |x: usize, y: usize| hash01(x * 7 + seed, y * 13 + seed * 3);
+    let top = h(ix, iy) * (1.0 - tx) + h(ix + 1, iy) * tx;
+    let bot = h(ix, iy + 1) * (1.0 - tx) + h(ix + 1, iy + 1) * tx;
+    top * (1.0 - ty) + bot * ty
 }
 
 /// Like `draw_poly`, but each corner has its own colour (blended across the face).

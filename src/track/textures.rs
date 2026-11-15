@@ -236,6 +236,27 @@ pub(super) fn paint_map(
         }
     }
 
+    // How sharply the road bends at each sample (smoothed; the sign says which side is the
+    // inside of the bend, matching the sign of `signed` below). Used to place kerbs.
+    let bend: Vec<f32> = {
+        let raw: Vec<f32> = (0..n)
+            .map(|i| road.nrm[i].perp_dot(road.nrm[(i + 1) % n]))
+            .collect();
+        (0..n)
+            .map(|i| (0..7).map(|k| raw[(i + n + k - 3) % n]).sum::<f32>() / 7.0)
+            .collect()
+    };
+    let stripe_a = [th.stripe_a.0, th.stripe_a.1, th.stripe_a.2, 255];
+    let stripe_b = [th.stripe_b.0, th.stripe_b.1, th.stripe_b.2, 255];
+    // The verge under the barriers matches the barriers' own (sometimes narrowed) width.
+    let bw = barrier_widths(road);
+    let verge_w = |p: Vec2, seg: usize, t: f32| {
+        let i2 = (seg + 1) % n;
+        let q = road.pos[seg] + (road.pos[i2] - road.pos[seg]) * t;
+        let s = usize::from((p - q).dot(road.lerp_nrm(seg, t)) > 0.0);
+        bw[s][seg] + (bw[s][i2] - bw[s][seg]) * t
+    };
+
     let mut data = vec![[0u8, 0, 0, 255]; w * hgt];
     let soil = |gx: usize, gy: usize| {
         rgb(th.soil, 0).map(|v| v.saturating_sub((hash01(gx, gy) * 18.0) as u8))
@@ -311,6 +332,40 @@ pub(super) fn paint_map(
                             }
                         }
                     }
+                    let dist = (seg as f32 + t) * STEP; // distance round the lap
+                    let from_edge = hwl - signed.abs();
+                    if surface == Surface::Asphalt && !on_mound {
+                        // Kerbs: red-and-white blocks on the inside of tight bends.
+                        let b = bend[seg] * (1.0 - t) + bend[i2] * t;
+                        let kerb = b.abs() > 0.035 && b * signed > 0.0 && from_edge < 8.0;
+                        if kerb {
+                            let k = if (dist / 12.0) as i32 % 2 == 0 {
+                                stripe_a
+                            } else {
+                                stripe_b
+                            };
+                            // Raised kerb edges catch the light; the inner lip is shadowed.
+                            c = scale_px(k, if from_edge > 6.5 { 0.75 } else { 1.0 });
+                        } else if (from_edge - 10.0).abs() < 1.1 {
+                            // Painted edge line, a little worn.
+                            if noise > 0.12 {
+                                c = mix_px(c, [225, 225, 215, 255], 0.85);
+                            }
+                        } else if th.paved && signed.abs() < 1.2 && dist.rem_euclid(40.0) < 20.0 {
+                            // Dashed centre line on proper racetracks.
+                            c = mix_px(c, [225, 225, 215, 255], 0.75);
+                        } else if b.abs() > 0.035 && (signed * b.signum() - hwl * 0.35).abs() < 7.0
+                        {
+                            // A darker, rubbered-in racing line through the apex of bends.
+                            c = scale_px(c, 0.88 + 0.06 * noise);
+                        }
+                    } else if !on_mound && from_edge < 6.0 && hash01(gx, gy) < 0.25 {
+                        // Loose surfaces: stones kicked out to the edges.
+                        c = scale_px(c, 0.7 + 0.5 * hash01(gy, gx));
+                    }
+                    // Fine grain and broad blotches so the surface does not look tiled.
+                    let blotch = 0.93 + 0.1 * value_noise(p / 44.0, 3);
+                    c = scale_px(c, blotch * (0.96 + 0.06 * hash01(gx, gy)));
                     // Darker edges where the road meets the barriers.
                     let edge = ((signed.abs() - (hwl - 8.0)) / 8.0).clamp(0.0, 1.0);
                     c = scale_px(c, 1.0 - 0.25 * edge);
@@ -337,7 +392,7 @@ pub(super) fn paint_map(
                     }
                 }
                 c
-            } else if d < hwl + BARRIER {
+            } else if d < hwl + BARRIER && d < hwl + verge_w(p, seg, t) + 1.0 {
                 th.verge
             } else {
                 // Pit lane (with garages) beside a pit straight.

@@ -33,7 +33,7 @@ pub const SCREEN_H: f32 = (ROWS * PIECE) as f32;
 
 /// Angled view: world y is squashed with perspective (far = narrower), and anything with a
 /// height is lifted up the screen.
-pub const WALL_H: f32 = 16.0;
+pub const WALL_H: f32 = 6.0;
 const VIEW_CY: f32 = 440.0; // screen y of the middle of the map (the window is 1024 x 880)
 const VIEW_H: f32 = 500.0; // screen height of the whole map before zooming
 const FAR_SCALE: f32 = 1.0; // width of the far edge relative to the near edge (1.0 = no perspective, so cars stay the same size)
@@ -461,6 +461,45 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The outer edge of every barrier keeps moving forward along the road (it never folds back
+    /// on itself in a tight bend), and no barrier reaches into another stretch's barrier.
+    #[test]
+    fn barriers_do_not_fold_or_overlap() {
+        let _guard = rand::test_lock();
+        for seed in 1..=40u64 {
+            rand::srand(seed);
+            let r = &Layout::random().road;
+            let n = r.n();
+            let bw = barrier_widths(r);
+            for (s, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+                let edge = |i: usize| r.pos[i] + r.nrm[i] * side * (r.hw[i] + bw[s][i]);
+                for i in 0..n {
+                    let j = (i + 1) % n;
+                    let tangent = r.pos[j] - r.pos[i];
+                    if bw[s][i].max(bw[s][j]) >= 1.5 {
+                        assert!(
+                            (edge(j) - edge(i)).dot(tangent) > -0.5,
+                            "seed {seed}: barrier folds back at sample {i}"
+                        );
+                    }
+                    // Halfway between two stretches at most: never past another road's edge
+                    // by less than our own barrier width. (Width 0 means no barrier is drawn.)
+                    let q = edge(i);
+                    for k in 0..n {
+                        let arc = (k + n - i) % n;
+                        if bw[s][i] >= 1.5 && arc.min(n - arc) > 3 {
+                            let (d, t) = r.seg_dist(q, k);
+                            assert!(
+                                d - r.hw_at(k, t) >= bw[s][i] - 1.5,
+                                "seed {seed}: barrier at sample {i} overlaps stretch {k}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// On every map the road never drops while heading towards the back, stays on screen, and
     /// starts on the bottom row.
