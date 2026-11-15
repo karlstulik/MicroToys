@@ -572,7 +572,7 @@ impl Land {
 // ---------------------------------------------------------------- the road as one smooth ribbon
 
 /// Tallest mound added to the road's height.
-const MOUND_H_MAX: f32 = 26.0;
+const MOUND_H_MAX: f32 = 48.0;
 
 /// A puddle lying on the road: an ellipse (`rx` along the road, `ry` across it) at height `z`.
 struct Puddle {
@@ -966,15 +966,14 @@ fn build_road(parts: &[Part], land: &mut Land) -> Road {
 
     //    c) Ramps: dirt ramps (slope up, sharp drop) across the road on long straight dirt runs
     //       well away from the start line, to be driven over.
-    const MOUND_HALF: i32 = 14;
+    const MOUND_HALF: i32 = 20;
     let loose = |k: usize| matches!(parts[part[k]].surface, Surface::Dirt | Surface::Mud);
     let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
     let straight_run = |i: usize| {
         let d0 = dir(i);
-        // The far side of a mound would be hidden if it fell away from the camera, so never on a
-        // stretch heading towards the back.
-        // Mounds always run horizontally across the screen, so the road must head towards the camera.
-        if d0.y < 0.8 {
+        // Ramps are only ever driven horizontally across the screen (left or right), so the
+        // profile is seen from the side; never on a stretch running up or down the screen.
+        if d0.x.abs() < 0.8 {
             return false;
         }
         (0..=7).all(|s| {
