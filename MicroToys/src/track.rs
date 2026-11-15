@@ -28,13 +28,17 @@ const ZOOM: f32 = 0.85;
 
 /// The land reaches this far beyond the circuit on each side, enough to cover the whole window.
 /// Multiples of 32 so the map picture's tiled patterns stay aligned.
-pub const MARGIN_X: usize = 480;
+pub const MARGIN_X: usize = 640;
 pub const MARGIN_TOP: usize = 640;
-pub const MARGIN_BOTTOM: usize = 416;
+pub const MARGIN_BOTTOM: usize = 640;
 /// Size of the land picture and the world position of its top-left corner.
 pub const LAND_W: usize = SCREEN_W as usize + 2 * MARGIN_X;
 pub const LAND_H: usize = SCREEN_H as usize + MARGIN_TOP + MARGIN_BOTTOM;
 pub const LAND_ORIGIN: Vec2 = Vec2::new(-(MARGIN_X as f32), -(MARGIN_TOP as f32));
+
+/// Size of the land on screen (in pixels, centred on the screen middle) that the view may show.
+pub const LAND_VIEW_W: f32 = (SCREEN_W + 2.0 * MARGIN_X as f32) * ZOOM;
+pub const LAND_VIEW_H: f32 = 2.0 * (VIEW_CY + VIEW_H * ZOOM * ((SCREEN_H + MARGIN_BOTTOM as f32) / SCREEN_H - 0.5) - SCREEN_H / 2.0) - 8.0;
 
 /// How hard gravity pulls cars along slopes (px/s^2 per unit of slope).
 pub const GRAVITY: f32 = 200.0;
@@ -520,6 +524,9 @@ fn random_loop() -> Vec<(i32, i32)> {
 /// laid onto this, so the road follows the ground and not the other way round.
 struct Land {
     phases: (f32, f32, f32),
+    /// All heights are multiplied by this; the road builder lowers it if the land is too tall for
+    /// the road to stay on screen.
+    scale: f32,
     /// (centre, radius, height) of each smooth bump.
     hills: Vec<(Vec2, f32, f32)>,
     dips: Vec<(Vec2, f32, f32)>,
@@ -531,15 +538,15 @@ impl Land {
         let bumps = |count: usize, rlo: f32, rhi: f32, hlo: f32, hhi: f32, ylo: f32, yhi: f32| -> Vec<(Vec2, f32, f32)> {
             (0..count).map(|_| (vec2(rand::gen_range(0.0, SCREEN_W), rand::gen_range(ylo, yhi) * SCREEN_H), rand::gen_range(rlo, rhi), rand::gen_range(hlo, hhi))).collect()
         };
-        // All the hills sit in the back third of the map (or beyond it) and dips towards the
-        // front, so the back always holds most of the height and a low stretch of road is never
-        // hidden behind a higher one in front of it.
+        // The hills rise behind the back of the track and the dips sit towards the front, so the
+        // back always holds most of the height and the road climbs towards it.
         Land {
             phases: (rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU)),
+            scale: 1.0,
             hills: {
                 // A few ordinary hills, plus one huge mountain the whole track sits on the flank
                 // of. Its peak lies far beyond the top of the window, so only the slope shows.
-                let mut v = bumps(rand::gen_range(8, 13), 100.0, 230.0, 60.0, 170.0, -0.3, 0.3);
+                let mut v = bumps(rand::gen_range(8, 13), 100.0, 230.0, 60.0, 170.0, -0.5, 0.05);
                 v.push((vec2(rand::gen_range(0.3, 0.7) * SCREEN_W, -900.0), 1900.0, 320.0));
                 v
             },
@@ -551,14 +558,14 @@ impl Land {
     fn natural(&self, p: Vec2) -> f32 {
         let (f1, f2, f3) = self.phases;
         let broad = 30.0 * ((p.x * 0.007 + f1).sin() * (p.y * 0.010 + f2).cos() + 0.4 * (p.x * 0.019 + p.y * 0.011 + f3).sin()) + 8.0
-            + 200.0 * (1.0 - p.y / SCREEN_H); // the whole map tilts: high at the back, low at the front
+            + 130.0 * (1.0 - p.y / SCREEN_H); // the whole map tilts: high at the back, low at the front
         let bump = |&(c, r, h): &(Vec2, f32, f32)| {
             let d = p.distance(c) / r;
             if d < 1.0 { h * (1.0 - d * d) * (1.0 - d * d) } else { 0.0 }
         };
         let up = self.hills.iter().map(bump).sum::<f32>().min(340.0);
         let down = self.dips.iter().map(bump).sum::<f32>().min(60.0);
-        (broad + up - down).max(-100.0)
+        (broad + up - down).max(-100.0) * self.scale
     }
 }
 
@@ -693,7 +700,7 @@ impl Road {
 
 /// Join all the shapes' centre lines, resample evenly, smooth out the joins between shapes and lay
 /// the result on the land.
-fn build_road(parts: &[Part], land: &Land) -> Road {
+fn build_road(parts: &[Part], land: &mut Land) -> Road {
     // 1. One dense polyline, remembering which shape each point came from.
     let mut dense: Vec<(Vec2, usize, f32)> = vec![];
     for (pi, part) in parts.iter().enumerate() {
@@ -814,29 +821,49 @@ fn build_road(parts: &[Part], land: &Land) -> Road {
         }
     }
 
-    // 5b. Keep the road on screen: a stretch near the back of the map must not be lifted so high
-    //     that it (or its barriers, or a ramp on it) rides off the top of the window. The ceiling
-    //     is applied, then the road is re-smoothed so it does not form a cliff, and re-applied.
+    // 5b. The road must never dip down as it heads towards the back of the map: the view looks
+    //     down from the front, so a stretch falling away from the camera is foreshortened and
+    //     hidden behind its own near barrier. Wherever a step along the road moves backwards
+    //     (or forwards) it may not drop (or climb); sideways steps are free. The two ends of a
+    //     step that breaks this are pulled level, repeatedly, until none are left.
+    for _ in 0..400 {
+        let mut worst = 0.0f32;
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let d = pos[j] - pos[i];
+            let back = -d.y / d.length().max(1e-4); // >0 heading to the back, <0 to the front
+            if back.abs() < 0.2 {
+                continue;
+            }
+            let rise = h[j] - h[i];
+            if rise * back < 0.0 {
+                h[i] += rise * 0.5;
+                h[j] -= rise * 0.5;
+                worst = worst.max(rise.abs());
+            }
+        }
+        if worst < 0.01 {
+            break;
+        }
+    }
+
+    // 5c. Keep the road on screen: a stretch near the back of the map must not be lifted so high
+    //     that it (or its barriers, or a ramp on it) rides off the top of the window. Rather than
+    //     flattening those stretches (which would lay them edge-on to the camera), all heights
+    //     (road and land alike) are scaled down together until everything fits.
     const TOP_MARGIN: f32 = 70.0;
-    let ceiling: Vec<f32> = pos
-        .iter()
-        .map(|&p| {
-            let (s, scale) = project(p);
-            (s.y - TOP_MARGIN) / scale - WALL_H - RAMP_H_MAX
-        })
-        .collect();
-    for _ in 0..40 {
-        for i in 0..n {
-            h[i] = h[i].min(ceiling[i]);
-        }
-        let old = h.clone();
-        for i in 0..n {
-            h[i] = 0.5 * old[i] + 0.25 * (old[(i + n - 1) % n] + old[(i + 1) % n]);
-        }
-    }
+    let mut fit = 1.0f32;
     for i in 0..n {
-        h[i] = h[i].min(ceiling[i]);
+        let (sp, scale) = project(pos[i]);
+        let ceiling = (sp.y - TOP_MARGIN) / scale - WALL_H - RAMP_H_MAX;
+        if h[i] > ceiling.max(1.0) {
+            fit = fit.min(ceiling.max(1.0) / h[i]);
+        }
     }
+    for v in h.iter_mut() {
+        *v *= fit;
+    }
+    land.scale = fit;
 
     // 6. Jump ramps: a gentle wedge up followed by a sharp drop, on long straight runs well away
     //    from the start line. Added last so the smoothing above does not flatten them.
@@ -846,6 +873,11 @@ fn build_road(parts: &[Part], land: &Land) -> Road {
     let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
     let straight_run = |i: usize| {
         let d0 = dir(i);
+        // A ramp's drop would hide the landing if it fell away from the camera, so never on a
+        // stretch heading towards the back.
+        if d0.y < -0.2 {
+            return false;
+        }
         (0..=7).all(|s| {
             let k = (i + n + s * 5) % n; // from 0 to 35 samples ahead
             let kb = (i + n - s * 3) % n; // and 21 behind
@@ -1310,8 +1342,8 @@ impl Track {
         }
 
         // One smooth road laid on the land.
-        let land = Land::new();
-        let road = build_road(&parts, &land);
+        let mut land = Land::new();
+        let road = build_road(&parts, &mut land);
 
         // Waypoints for the AI and lap counting: every 40px along the road from the start line.
         let every = (40.0 / STEP) as usize;
@@ -1365,4 +1397,32 @@ impl Track {
         (self.height_at(p + dir * 8.0) - self.height_at(p - dir * 8.0)) / 16.0
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On every map the road never drops while heading towards the back, stays on screen, and
+    /// starts on the bottom row.
+    #[test]
+    fn road_stays_visible() {
+        for seed in 1..=40u64 {
+            rand::srand(seed);
+            let t = Track::generate();
+            let r = &t.road;
+            let n = r.n();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let d = r.pos[j] - r.pos[i];
+                let back = -d.y / d.length();
+                if back > 0.2 {
+                    assert!(r.h[j] >= r.h[i] - 0.05, "seed {seed}: road dips going back at {:?} ({} -> {})", r.pos[i], r.h[i], r.h[j]);
+                }
+                let top = project3(r.pos[i], r.h[i] + WALL_H).y;
+                assert!(top > 0.0, "seed {seed}: road off the top of the screen at {:?}", r.pos[i]);
+            }
+            assert!(r.pos[0].y > (BOTTOM as f32) * PIECE as f32, "seed {seed}: start not on the bottom row");
+        }
+    }
 }

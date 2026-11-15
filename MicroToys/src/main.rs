@@ -5,12 +5,13 @@ mod track;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
-use bevy::camera::{OrthographicProjection, Projection};
+use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::render::view::{DebandDither, Tonemapping};
+use bevy::window::{MonitorSelection, PrimaryWindow, VideoModeSelection, WindowMode};
 use car::*;
 use gfx::{rng as rand, Color, GMesh, BLUE, GREEN, LIGHTGRAY, RED, WHITE, YELLOW};
 use track::{Track, LAND_H, LAND_ORIGIN, LAND_W, SCREEN_H, SCREEN_W};
@@ -43,9 +44,22 @@ struct Game {
     menu: Option<usize>,
     /// The menu items only appear once a key has been pressed on the title screen.
     menu_open: bool,
+    /// The Options sub-menu is showing instead of the main menu.
+    options: bool,
+    /// Chosen display mode (index into DISPLAY_MODES), applied to the window by `game_update`.
+    display: usize,
+    display_dirty: bool,
 }
 
-const MENU_ITEMS: [&str; 2] = ["New Game", "Quit"];
+const MENU_ITEMS: [&str; 3] = ["New Game", "Options", "Quit"];
+const DISPLAY_MODES: [&str; 3] = ["Windowed", "Borderless Fullscreen", "Exclusive Fullscreen"];
+
+impl Game {
+    /// Number of entries in the menu currently showing (the options list ends with "Back").
+    fn menu_len(&self) -> usize {
+        if self.options { DISPLAY_MODES.len() + 1 } else { MENU_ITEMS.len() }
+    }
+}
 
 /// What to show on top of the scene.
 enum Hud {
@@ -73,6 +87,9 @@ impl Game {
             track_dirty: true,
             menu: Some(0),
             menu_open: false,
+            options: false,
+            display: 0,
+            display_dirty: false,
         };
         g.start_race();
         g
@@ -82,6 +99,7 @@ impl Game {
     fn open_menu(&mut self) {
         self.menu = Some(0);
         self.menu_open = true;
+        self.options = false;
         self.start_race();
     }
 
@@ -96,7 +114,7 @@ impl Game {
 
     /// Menu input plus the demo race. Returns true when the player chose Quit.
     fn update_menu(&mut self, sel: usize, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
-        let n = MENU_ITEMS.len();
+        let n = self.menu_len();
         let mut sel = sel;
         let mut chosen = false;
         if !self.menu_open {
@@ -110,13 +128,30 @@ impl Game {
                 sel = (sel + n - 1) % n;
             }
             chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+            if self.options && keys.just_pressed(KeyCode::Escape) {
+                self.options = false;
+                sel = 1;
+            }
         }
         self.menu = Some(sel);
         if chosen {
-            if sel == 0 {
-                self.new_game();
+            if self.options {
+                if sel < DISPLAY_MODES.len() {
+                    self.display = sel;
+                    self.display_dirty = true;
+                } else {
+                    self.options = false;
+                    self.menu = Some(1);
+                }
             } else {
-                return true;
+                match sel {
+                    0 => self.new_game(),
+                    1 => {
+                        self.options = true;
+                        self.menu = Some(self.display);
+                    }
+                    _ => return true,
+                }
             }
             return false;
         }
@@ -272,11 +307,21 @@ impl Game {
             }
             out.push(Hud::Dim(0.35));
             out.push(Hud::CenterAt { s: "MicroToys".into(), y: 280.0, size: 110.0, col: YELLOW });
-            for (i, item) in MENU_ITEMS.iter().enumerate() {
-                let (s, col) = if i == sel { (format!("> {} <", item), WHITE) } else { (item.to_string(), LIGHTGRAY) };
-                out.push(Hud::CenterAt { s, y: 420.0 + 70.0 * i as f32, size: 48.0, col });
+            let items: Vec<String> = if self.options {
+                let mut v: Vec<String> = DISPLAY_MODES.iter().enumerate().map(|(i, m)| if i == self.display { format!("{} (on)", m) } else { m.to_string() }).collect();
+                v.push("Back".into());
+                v
+            } else {
+                MENU_ITEMS.iter().map(|s| s.to_string()).collect()
+            };
+            if self.options {
+                out.push(Hud::CenterAt { s: "Display".into(), y: 380.0, size: 36.0, col: YELLOW });
             }
-            out.push(Hud::CenterAt { s: "Up/Down: choose   Enter: select".into(), y: 640.0, size: 22.0, col: LIGHTGRAY });
+            for (i, item) in items.iter().enumerate() {
+                let (s, col) = if i == sel { (format!("> {} <", item), WHITE) } else { (item.to_string(), LIGHTGRAY) };
+                out.push(Hud::CenterAt { s, y: 440.0 + 60.0 * i as f32, size: 44.0, col });
+            }
+            out.push(Hud::CenterAt { s: "Up/Down: choose   Enter: select".into(), y: 660.0, size: 22.0, col: LIGHTGRAY });
             return out;
         }
         let t = |s: String, x: f32, y: f32, size: f32, col: Color| Hud::Text { s, x, y, size, col };
@@ -333,9 +378,9 @@ fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh
     let triangle = images.add(triangle_image());
     commands.spawn((
         Camera3d::default(),
-        Camera { clear_color: ClearColorConfig::Custom(Color::from_rgba(120, 170, 215, 255).bevy()), ..default() },
-        Projection::Orthographic(OrthographicProjection { near: 0.0, far: 10.0, viewport_origin: Vec2::new(0.0, 1.0), ..OrthographicProjection::default_3d() }),
-        Transform::from_xyz(0.0, 0.0, 5.0),
+        Camera { clear_color: ClearColorConfig::Custom(bevy::color::Color::BLACK), ..default() },
+        Projection::Orthographic(OrthographicProjection { near: 0.0, far: 10.0, scaling_mode: ScalingMode::Fixed { width: SCREEN_W, height: SCREEN_H }, ..OrthographicProjection::default_3d() }),
+        Transform::from_xyz(SCREEN_W / 2.0, -SCREEN_H / 2.0, 5.0),
         Tonemapping::None,
         DebandDither::Disabled,
         Msaa::Off,
@@ -488,7 +533,17 @@ struct TrackPart;
 #[derive(Component)]
 struct HudItem;
 
-fn game_update(mut game: ResMut<Game>, time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit>) {
+fn game_update(mut game: ResMut<Game>, time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit>, mut windows: Query<&mut Window, With<PrimaryWindow>>) {
+    if game.display_dirty {
+        game.display_dirty = false;
+        for mut w in &mut windows {
+            w.mode = match game.display {
+                1 => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+                2 => WindowMode::Fullscreen(MonitorSelection::Current, VideoModeSelection::Current),
+                _ => WindowMode::Windowed,
+            };
+        }
+    }
     if game.update(time.delta_secs().min(0.05), &keys) {
         exit.write(AppExit::Success);
     }
@@ -534,6 +589,27 @@ fn sync_track(
         }
         commands.spawn((Mesh3d(meshes.add(mesh.to_bevy())), MeshMaterial3d(mats.add(unlit(tex, blend, bias, WHITE))), NoFrustumCulling, TrackPart));
     }
+}
+
+/// The scene is centred and zoomed so the whole circuit area is always visible; a window with a
+/// different shape shows extra land around it (up to the edge of the land, past which the view
+/// zooms in instead so no empty border ever shows). The UI is scaled to match.
+fn fit_view(windows: Query<&Window, With<PrimaryWindow>>, mut proj: Query<&mut Projection>, mut ui_scale: ResMut<UiScale>) {
+    let (Ok(w), Ok(mut proj)) = (windows.single(), proj.single_mut()) else { return };
+    if w.width() < 1.0 || w.height() < 1.0 {
+        return;
+    }
+    let a = w.width() / w.height();
+    let (mut vw, mut vh) = ((SCREEN_H * a).max(SCREEN_W), (SCREEN_W / a).max(SCREEN_H));
+    // Extent of the drawn land around the screen centre, in screen pixels.
+    let (land_w, land_h) = (track::LAND_VIEW_W, track::LAND_VIEW_H);
+    let k = (vw / land_w).max(vh / land_h).max(1.0);
+    vw /= k;
+    vh /= k;
+    if let Projection::Orthographic(o) = &mut *proj {
+        o.scaling_mode = ScalingMode::Fixed { width: vw, height: vh };
+    }
+    ui_scale.0 = (w.width() / SCREEN_W).min(w.height() / SCREEN_H);
 }
 
 fn render_dynamic(game: Res<Game>, dynamic: Res<Dynamic>, mut meshes: ResMut<Assets<Mesh>>, mut scratch: Local<(GMesh, GMesh)>) {
@@ -623,12 +699,12 @@ fn main() {
 
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window { title: "MicroToys".into(), resolution: (1024, 880).into(), ..default() }),
+        primary_window: Some(Window { title: "MicroToys".into(), resolution: env("MICROTOYS_RES").and_then(|r| { let (w, h) = r.split_once('x')?; Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)) }).unwrap_or((1024, 896)).into(), ..default() }),
         ..default()
     }))
     .insert_resource(Game::new())
     .add_systems(Startup, setup)
-    .add_systems(Update, (game_update, sync_track, render_dynamic, hud, minimap, shot).chain());
+    .add_systems(Update, (game_update, fit_view, sync_track, render_dynamic, hud, minimap, shot).chain());
     if let Some(path) = env("MICROTOYS_SHOT") {
         app.insert_resource(Shot { path, frame: env("MICROTOYS_FRAMES").and_then(|s| s.parse().ok()).unwrap_or(60) });
     }
