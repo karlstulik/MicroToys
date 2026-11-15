@@ -1,4 +1,5 @@
 mod car;
+mod career;
 mod fx;
 mod gfx;
 mod sfx;
@@ -14,6 +15,7 @@ use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::render::view::{DebandDither, Tonemapping};
 use bevy::window::{MonitorSelection, PrimaryWindow, VideoModeSelection, WindowMode};
 use car::*;
+use career::{Career, CUPS};
 use gfx::{rng as rand, Color, GMesh, BLUE, GREEN, LIGHTGRAY, RED, WHITE, YELLOW};
 use track::{Track, LAND_H, LAND_ORIGIN, LAND_W, SCREEN_H, SCREEN_W};
 
@@ -26,6 +28,23 @@ enum State {
     Race,
     Results,
     Shop,
+    /// Career: pick which cup to enter.
+    CupSelect,
+    /// Career: final standings of a finished cup.
+    CupResults,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Quick,
+    Career,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Main,
+    Career,
+    Options,
 }
 
 #[derive(Resource)]
@@ -47,8 +66,17 @@ struct Game {
     menu_open: bool,
     /// The game is paused (Esc); nothing advances and progress is kept.
     paused: bool,
-    /// The Options sub-menu is showing instead of the main menu.
-    options: bool,
+    /// Which menu page is showing.
+    page: Page,
+    mode: Mode,
+    career: Career,
+    /// A career save file exists (checked when the menu opens).
+    save_exists: bool,
+    save_info: String,
+    /// Selected row on the cup screen: 0..4 are cups, 4 is "Main Menu".
+    cup_sel: usize,
+    /// Summary lines shown on the cup results screen.
+    cup_msg: Vec<String>,
     /// Chosen display mode (index into DISPLAY_MODES), applied to the window by `game_update`.
     display: usize,
     display_dirty: bool,
@@ -66,7 +94,7 @@ const CARD_H: f32 = 240.0;
 const CARD_GAP: f32 = 24.0;
 const GRID_Y: f32 = 270.0;
 const RACE_BTN: (f32, f32) = (340.0, 60.0); // size
-const NEXT_BTN: (f32, f32, f32) = (380.0, 320.0, 60.0); // results screen button: y, w, h
+const NEXT_BTN: (f32, f32, f32) = (380.0, 420.0, 60.0); // results screen button: y, w, h
 
 fn in_centered_rect(p: Vec2, y: f32, w: f32, h: f32) -> bool {
     let x = (SCREEN_W - w) / 2.0;
@@ -91,13 +119,38 @@ fn shop_hit(p: Vec2) -> Option<usize> {
     in_centered_rect(p, RACE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some(4)
 }
 
-const MENU_ITEMS: [&str; 3] = ["New Game", "Options", "Quit"];
+const MENU_ITEMS: [&str; 4] = ["Quick Play", "Career", "Options", "Quit"];
+const CUP_ROW_Y: f32 = 290.0;
+const CUP_ROW: (f32, f32, f32) = (76.0, 640.0, 64.0); // pitch, w, h
+const CUP_BACK_Y: f32 = 620.0;
+
+fn cup_hit(p: Vec2) -> Option<usize> {
+    for i in 0..CUPS.len() {
+        if in_centered_rect(p, CUP_ROW_Y + i as f32 * CUP_ROW.0, CUP_ROW.1, CUP_ROW.2) {
+            return Some(i);
+        }
+    }
+    in_centered_rect(p, CUP_BACK_Y, 400.0, 56.0).then_some(CUPS.len())
+}
 const DISPLAY_MODES: [&str; 3] = ["Windowed", "Borderless Fullscreen", "Exclusive Fullscreen"];
 
 impl Game {
     /// Number of entries in the menu currently showing (the options list ends with "Back").
     fn menu_len(&self) -> usize {
-        if self.options { DISPLAY_MODES.len() + 1 } else { MENU_ITEMS.len() }
+        self.menu_items().len()
+    }
+
+    fn menu_items(&self) -> Vec<String> {
+        match self.page {
+            Page::Main => MENU_ITEMS.iter().map(|s| s.to_string()).collect(),
+            Page::Career if self.save_exists => vec!["Continue Career".into(), "New Career (erases save)".into(), "Back".into()],
+            Page::Career => vec!["New Career".into(), "Back".into()],
+            Page::Options => {
+                let mut v: Vec<String> = DISPLAY_MODES.iter().enumerate().map(|(i, m)| if i == self.display { format!("{} (on)", m) } else { m.to_string() }).collect();
+                v.push("Back".into());
+                v
+            }
+        }
     }
 }
 
@@ -225,7 +278,13 @@ impl Game {
             menu: Some(0),
             menu_open: false,
             paused: false,
-            options: false,
+            page: Page::Main,
+            mode: Mode::Quick,
+            career: Career::new(),
+            save_exists: Career::exists(),
+            save_info: String::new(),
+            cup_sel: 0,
+            cup_msg: vec![],
             display: 0,
             display_dirty: false,
             shop_sel: 0,
@@ -241,17 +300,90 @@ impl Game {
     fn open_menu(&mut self) {
         self.menu = Some(0);
         self.menu_open = true;
-        self.options = false;
+        self.page = Page::Main;
+        self.save_exists = Career::exists();
         self.start_race();
     }
 
     fn new_game(&mut self) {
+        self.mode = Mode::Quick;
         self.menu = None;
         self.upgrades = Upgrades::default();
         self.money = 0;
         self.race_no = 0;
         self.last_prize = 0;
         self.start_race();
+    }
+
+    /// Start a fresh career at the cup screen.
+    fn new_career(&mut self) {
+        self.mode = Mode::Career;
+        self.career = Career::new();
+        self.upgrades = Upgrades::default();
+        self.money = 0;
+        self.race_no = 0;
+        self.last_prize = 0;
+        self.cup_sel = 0;
+        self.menu = None;
+        self.start_race();
+        self.state = State::CupSelect;
+        self.save_career();
+    }
+
+    /// Resume the saved career: mid-cup goes to the shop before the next race, otherwise the cup screen.
+    fn continue_career(&mut self) {
+        let Some(c) = Career::load() else { return self.new_career() };
+        self.mode = Mode::Career;
+        self.upgrades = Upgrades { accel: c.upgrades[0], top_speed: c.upgrades[1], tires: c.upgrades[2], nitro: c.upgrades[3] };
+        self.money = c.money;
+        self.race_no = 0;
+        self.last_prize = 0;
+        self.cup_sel = c.unlocked - 1;
+        self.shop_sel = 0;
+        self.career = c;
+        self.menu = None;
+        self.start_race();
+        self.state = if self.career.active.is_some() { State::Shop } else { State::CupSelect };
+        if self.career.active.is_some_and(|c| self.career.race >= CUPS[c].races) {
+            self.finish_cup(); // closed the game on the cup's last results screen
+        }
+    }
+
+    fn save_career(&mut self) {
+        let u = self.upgrades;
+        self.career.money = self.money;
+        self.career.upgrades = [u.accel, u.top_speed, u.tires, u.nitro];
+        self.career.save();
+    }
+
+    /// The cup finished: bonus cash, unlock the next cup for a top-two finish.
+    fn finish_cup(&mut self) {
+        let cup = self.career.active.take().unwrap_or(0);
+        let rank = self.career.rank();
+        let bonus = career::cup_bonus(cup, rank);
+        self.money += bonus;
+        let best = &mut self.career.best[cup];
+        *best = if *best == 0 { rank } else { (*best).min(rank) };
+        let mut msg = vec![format!("{} finished: {}", CUPS[cup].name, career::ordinal(rank))];
+        if bonus > 0 {
+            msg.push(format!("Cup bonus +${}", bonus));
+        }
+        if rank <= 2 && cup + 1 < CUPS.len() {
+            if self.career.unlocked < cup + 2 {
+                msg.push(format!("{} unlocked!", CUPS[cup + 1].name));
+            }
+            self.career.unlocked = self.career.unlocked.max(cup + 2);
+            self.cup_sel = cup + 1;
+        } else if rank <= 2 {
+            msg.push("You are the MicroToys CHAMPION!".into());
+            self.cup_sel = cup;
+        } else {
+            msg.push("Top two needed to advance - try again".into());
+            self.cup_sel = cup;
+        }
+        self.cup_msg = msg;
+        self.state = State::CupResults;
+        self.save_career();
     }
 
     /// Menu input plus the demo race. Returns true when the player chose Quit.
@@ -271,34 +403,59 @@ impl Game {
             }
             chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
             if keys.just_pressed(KeyCode::Escape) {
-                if self.options {
-                    self.options = false;
-                    sel = 1;
-                } else {
-                    self.menu_open = false; // hide the menu again, the demo race keeps running
-                    sel = 0;
+                match self.page {
+                    Page::Main => {
+                        self.menu_open = false; // hide the menu again, the demo race keeps running
+                        sel = 0;
+                    }
+                    Page::Career => {
+                        self.page = Page::Main;
+                        sel = 1;
+                    }
+                    Page::Options => {
+                        self.page = Page::Main;
+                        sel = 2;
+                    }
                 }
             }
         }
         self.menu = Some(sel);
         if chosen {
-            if self.options {
-                if sel < DISPLAY_MODES.len() {
-                    self.display = sel;
-                    self.display_dirty = true;
-                } else {
-                    self.options = false;
-                    self.menu = Some(1);
+            match self.page {
+                Page::Options => {
+                    if sel < DISPLAY_MODES.len() {
+                        self.display = sel;
+                        self.display_dirty = true;
+                    } else {
+                        self.page = Page::Main;
+                        self.menu = Some(2);
+                    }
                 }
-            } else {
-                match sel {
+                Page::Career => {
+                    let off = self.save_exists as usize;
+                    if self.save_exists && sel == 0 {
+                        self.continue_career();
+                    } else if sel == off {
+                        self.new_career();
+                    } else {
+                        self.page = Page::Main;
+                        self.menu = Some(1);
+                    }
+                }
+                Page::Main => match sel {
                     0 => self.new_game(),
                     1 => {
-                        self.options = true;
+                        self.page = Page::Career;
+                        self.save_exists = Career::exists();
+                        self.save_info = self.save_summary();
+                        self.menu = Some(0);
+                    }
+                    2 => {
+                        self.page = Page::Options;
                         self.menu = Some(self.display);
                     }
                     _ => return true,
-                }
+                },
             }
             return false;
         }
@@ -325,9 +482,17 @@ impl Game {
         self.fx.clear();
         self.cars.push(Car::new(slot(3), angle, GREEN, true, self.upgrades));
         for (i, (_, color)) in RIVALS.iter().enumerate() {
-            // Rivals get a little stronger each race.
-            let lvl = (self.race_no / 2 + i as u32) % 3;
-            let up = Upgrades { accel: lvl, top_speed: lvl, tires: lvl, nitro: 0 };
+            // Rivals get a little stronger each race; in a career they follow the cup's difficulty.
+            let up = match (self.mode, self.career.active) {
+                (Mode::Career, Some(cup)) if self.menu.is_none() => {
+                    let lvl = career::rival_level(cup, self.career.race, i);
+                    Upgrades { accel: lvl, top_speed: lvl, tires: lvl, nitro: cup as u32 / 2 }
+                }
+                _ => {
+                    let lvl = (self.race_no / 2 + i as u32) % 3;
+                    Upgrades { accel: lvl, top_speed: lvl, tires: lvl, nitro: 0 }
+                }
+            };
             let mut rival = Car::new(slot(i), angle, *color, false, up);
             rival.kind = (i + 1) % car::KINDS;
             self.cars.push(rival);
@@ -364,9 +529,46 @@ impl Game {
             }
             State::Race => self.update_race(dt, keys),
             State::Results => {
-                let clicked = self.click && self.mouse.is_some_and(|p| in_centered_rect(p, NEXT_BTN.0, NEXT_BTN.1, NEXT_BTN.2));
+                let clicked = self.click && self.mouse.is_some_and(|p| in_centered_rect(p, self.next_btn_y(), NEXT_BTN.1, NEXT_BTN.2));
                 if keys.just_pressed(KeyCode::Enter) || clicked {
-                    self.state = State::Shop;
+                    let cup_done = self.mode == Mode::Career && self.career.active.is_some_and(|c| self.career.race >= CUPS[c].races);
+                    if cup_done {
+                        self.finish_cup();
+                    } else {
+                        self.state = State::Shop;
+                    }
+                }
+            }
+            State::CupResults => {
+                let clicked = self.click && self.mouse.is_some_and(|p| in_centered_rect(p, 560.0, NEXT_BTN.1, NEXT_BTN.2));
+                if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) || clicked {
+                    self.state = State::CupSelect;
+                }
+            }
+            State::CupSelect => {
+                let n = CUPS.len() + 1;
+                if keys.just_pressed(KeyCode::ArrowDown) {
+                    self.cup_sel = (self.cup_sel + 1) % n;
+                }
+                if keys.just_pressed(KeyCode::ArrowUp) {
+                    self.cup_sel = (self.cup_sel + n - 1) % n;
+                }
+                let mut go = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+                if let Some(hit) = self.mouse.and_then(cup_hit) {
+                    self.cup_sel = hit;
+                    go |= self.click;
+                }
+                if go {
+                    if self.cup_sel == CUPS.len() {
+                        self.open_menu();
+                    } else if self.cup_sel < self.career.unlocked {
+                        self.career.active = Some(self.cup_sel);
+                        self.career.race = 0;
+                        self.career.points = [0; 4];
+                        self.shop_sel = 0;
+                        self.save_career();
+                        self.state = State::Shop;
+                    }
                 }
             }
             State::Shop => {
@@ -435,6 +637,11 @@ impl Game {
         1.0 / (1.0 + self.cars[0].pos.distance(at) / 150.0)
     }
 
+    /// Top of the button on the results screen (lower in a career, to make room for the standings).
+    fn next_btn_y(&self) -> f32 {
+        if self.mode == Mode::Career { 500.0 } else { NEXT_BTN.0 }
+    }
+
     fn cost(&self, level: u32) -> u32 {
         200 * (level + 1)
     }
@@ -495,8 +702,19 @@ impl Game {
         if let Some(place) = self.cars[0].place {
             // End once the player has finished; award cash by finish order.
             self.last_prize = PRIZES[(place - 1).min(PRIZES.len() - 1)];
+            if let (Mode::Career, Some(cup)) = (self.mode, self.career.active) {
+                self.last_prize = career::prize(cup, place);
+                // Championship points for everyone by their current race order.
+                for (rank, &car) in self.standings().iter().enumerate() {
+                    self.career.points[car] += career::POINTS[rank.min(career::POINTS.len() - 1)];
+                }
+                self.career.race += 1;
+            }
             self.money += self.last_prize;
             self.state = State::Results;
+            if self.mode == Mode::Career {
+                self.save_career();
+            }
         }
     }
 
@@ -512,6 +730,23 @@ impl Game {
         order
     }
 
+    fn save_summary(&self) -> String {
+        match Career::load() {
+            Some(c) => format!("Cups unlocked {}/{}   Cash ${}", c.unlocked, CUPS.len(), c.money),
+            None => String::new(),
+        }
+    }
+
+    /// Cup standings table: one row per driver, best first, starting at baseline `y0`.
+    fn career_table(&self, out: &mut Vec<Hud>, y0: f32) {
+        let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
+        let cols = [GREEN, RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
+        for (row, &car) in self.career.order().iter().enumerate() {
+            let s = format!("{}.  {:<10} {:>3} pts", row + 1, names[car], self.career.points[car]);
+            out.push(Hud::CenterAt { s, y: y0 + 40.0 * row as f32, size: 32.0, col: cols[car] });
+        }
+    }
+
     /// What to show on top of the scene this frame.
     fn hud(&self) -> Vec<Hud> {
         let mut out = vec![];
@@ -521,15 +756,14 @@ impl Game {
             }
             out.push(Hud::Dim(0.75));
             out.push(Hud::CenterAt { s: "MicroToys".into(), y: 280.0, size: 110.0, col: YELLOW });
-            let items: Vec<String> = if self.options {
-                let mut v: Vec<String> = DISPLAY_MODES.iter().enumerate().map(|(i, m)| if i == self.display { format!("{} (on)", m) } else { m.to_string() }).collect();
-                v.push("Back".into());
-                v
-            } else {
-                MENU_ITEMS.iter().map(|s| s.to_string()).collect()
-            };
-            if self.options {
-                out.push(Hud::CenterAt { s: "Display".into(), y: 380.0, size: 36.0, col: YELLOW });
+            let items = self.menu_items();
+            match self.page {
+                Page::Options => out.push(Hud::CenterAt { s: "Display".into(), y: 380.0, size: 36.0, col: YELLOW }),
+                Page::Career if self.save_exists => {
+                    out.push(Hud::CenterAt { s: self.save_info.clone(), y: 380.0, size: 30.0, col: YELLOW });
+                }
+                Page::Career => out.push(Hud::CenterAt { s: "Race through four cups to become champion".into(), y: 380.0, size: 30.0, col: YELLOW }),
+                Page::Main => {}
             }
             for (i, item) in items.iter().enumerate() {
                 let (s, col) = if i == sel { (format!("> {} <", item), WHITE) } else { (item.to_string(), LIGHTGRAY) };
@@ -544,23 +778,68 @@ impl Game {
             out.push(Hud::CenterAt { s: "PAUSED".into(), y: 360.0, size: 90.0, col: YELLOW });
             out.push(Hud::CenterAt { s: "Esc: resume".into(), y: 440.0, size: 36.0, col: WHITE });
             out.push(Hud::CenterAt { s: "Q: quit to main menu".into(), y: 490.0, size: 28.0, col: LIGHTGRAY });
+            if self.mode == Mode::Career {
+                out.push(Hud::CenterAt { s: "Career progress is saved after every race".into(), y: 530.0, size: 22.0, col: LIGHTGRAY });
+            }
             return out;
         }
         let player = &self.cars[0];
         let order = self.standings();
         let pos = order.iter().position(|&i| i == 0).unwrap() + 1;
-        if matches!(self.state, State::Results | State::Shop) {
+        if matches!(self.state, State::Results | State::Shop | State::CupSelect | State::CupResults) {
             out.push(Hud::Dim(0.65));
         }
+        let career_cup = if self.mode == Mode::Career { self.career.active } else { None };
+        if let Some(cup) = career_cup {
+            let race = (self.career.race + 1).min(CUPS[cup].races);
+            out.push(t(format!("{} {}/{}  Lap {}/{}  Pos {}/4  Nitro {}  ${}", CUPS[cup].name, race, CUPS[cup].races, (player.lap + 1).min(LAPS), LAPS, pos, player.nitro_charges, self.money), 10.0, 24.0, 28.0, WHITE));
+        } else if self.mode == Mode::Career {
+            out.push(t(format!("Career  ${}", self.money), 10.0, 24.0, 28.0, WHITE));
+        } else {
         out.push(t(format!("Race {}  Lap {}/{}  Pos {}/4  Nitro {}  ${}", self.race_no + 1, (player.lap + 1).min(LAPS), LAPS, pos, player.nitro_charges, self.money), 10.0, 24.0, 28.0, WHITE));
+        }
 
         match &self.state {
             State::Countdown(c) => out.push(Hud::Center { s: format!("{}", c.ceil() as i32), size: 120.0 }),
             State::Race => {}
             State::Results => {
+                let by = self.next_btn_y();
                 out.push(Hud::Center { s: format!("Finished {}!  +${}", self.cars[0].place.unwrap_or(4), self.last_prize), size: 48.0 });
-                out.push(Hud::Button { y: NEXT_BTN.0, w: NEXT_BTN.1, h: NEXT_BTN.2, label: "Continue to Shop".into(), col: Color::new(0.15, 0.45, 0.9, 1.0), selected: true });
-                out.push(Hud::CenterAt { s: "Enter / click".into(), y: NEXT_BTN.0 + NEXT_BTN.2 + 34.0, size: 22.0, col: LIGHTGRAY });
+                let last = career_cup.is_some_and(|c| self.career.race >= CUPS[c].races);
+                if career_cup.is_some() {
+                    out.push(Hud::CenterAt { s: "Cup standings".into(), y: 270.0, size: 30.0, col: YELLOW });
+                    self.career_table(&mut out, 320.0);
+                }
+                let label = if last { "Cup Results" } else { "Continue to Shop" };
+                out.push(Hud::Button { y: by, w: NEXT_BTN.1, h: NEXT_BTN.2, label: label.into(), col: Color::new(0.15, 0.45, 0.9, 1.0), selected: true });
+                out.push(Hud::CenterAt { s: "Enter / click".into(), y: by + NEXT_BTN.2 + 34.0, size: 22.0, col: LIGHTGRAY });
+            }
+            State::CupResults => {
+                out.push(Hud::Center { s: "CUP RESULTS".into(), size: 48.0 });
+                for (i, line) in self.cup_msg.iter().enumerate() {
+                    out.push(Hud::CenterAt { s: line.clone(), y: 270.0 + 38.0 * i as f32, size: 32.0, col: if i == 0 { YELLOW } else { WHITE } });
+                }
+                self.career_table(&mut out, 420.0);
+                out.push(Hud::Button { y: 560.0, w: NEXT_BTN.1, h: NEXT_BTN.2, label: "Continue".into(), col: Color::new(0.15, 0.45, 0.9, 1.0), selected: true });
+            }
+            State::CupSelect => {
+                out.push(Hud::Center { s: "CAREER".into(), size: 56.0 });
+                out.push(Hud::CenterAt { s: format!("Cash: ${}", self.money), y: 250.0, size: 30.0, col: YELLOW });
+                for (i, cup) in CUPS.iter().enumerate() {
+                    let open = i < self.career.unlocked;
+                    let label = if !open {
+                        format!("{}  - LOCKED", cup.name)
+                    } else if self.career.best[i] > 0 {
+                        format!("{}  {} races  Best {}", cup.name, cup.races, career::ordinal(self.career.best[i]))
+                    } else {
+                        format!("{}  {} races", cup.name, cup.races)
+                    };
+                    let col = if open { [Color::new(0.8, 0.5, 0.2, 1.0), Color::new(0.65, 0.7, 0.8, 1.0), Color::new(0.9, 0.75, 0.15, 1.0), Color::new(0.8, 0.25, 0.55, 1.0)][i] } else { Color::new(0.3, 0.3, 0.33, 1.0) };
+                    out.push(Hud::Button { y: CUP_ROW_Y + i as f32 * CUP_ROW.0, w: CUP_ROW.1, h: CUP_ROW.2, label, col, selected: self.cup_sel == i });
+                }
+                out.push(Hud::Button { y: CUP_BACK_Y, w: 400.0, h: 56.0, label: "Main Menu".into(), col: Color::new(0.3, 0.3, 0.4, 1.0), selected: self.cup_sel == CUPS.len() });
+                out.push(Hud::CenterAt { s: "Finish top two in a cup to unlock the next one".into(), y: CUP_BACK_Y + 56.0 + 36.0, size: 22.0, col: LIGHTGRAY });
+                out.push(Hud::CenterAt { s: "Up/Down or mouse: choose   Enter / click: enter".into(), y: CUP_BACK_Y + 56.0 + 66.0, size: 22.0, col: LIGHTGRAY });
             }
             State::Shop => {
                 out.push(Hud::Center { s: "SHOP".into(), size: 48.0 });
@@ -1033,12 +1312,42 @@ fn main() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     rand::srand(env("MICROTOYS_SEED").and_then(|s| s.parse().ok()).unwrap_or(now));
 
+    let mut game = Game::new();
+    // Debug: MICROTOYS_START=career jumps straight into a new career (cup screen).
+    match env("MICROTOYS_START").as_deref() {
+        Some("career") => game.new_career(),
+        Some("menu") => {
+            game.menu_open = true;
+            game.page = Page::Career;
+            game.save_exists = Career::exists();
+            game.save_info = game.save_summary();
+        }
+        Some("race") => {
+            game.new_career();
+            game.career.active = Some(0);
+            game.start_race();
+        }
+        Some("results") | Some("cupresults") => {
+            game.new_career();
+            game.career.active = Some(0);
+            game.career.race = 1;
+            game.career.points = [16, 12, 6, 3];
+            game.cars[0].place = Some(2);
+            game.last_prize = 600;
+            game.state = State::Results;
+            if env("MICROTOYS_START").as_deref() == Some("cupresults") {
+                game.career.race = 3;
+                game.finish_cup();
+            }
+        }
+        _ => {}
+    }
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window { title: "MicroToys".into(), resolution: env("MICROTOYS_RES").and_then(|r| { let (w, h) = r.split_once('x')?; Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)) }).unwrap_or((1024, 896)).into(), ..default() }),
         ..default()
     }))
-    .insert_resource(Game::new())
+    .insert_resource(game)
     .add_systems(Startup, setup)
     .add_systems(Update, (game_update, fit_view, sync_track, render_dynamic, hud, minimap, play_sfx, shot).chain());
     if let Some(path) = env("MICROTOYS_SHOT") {
