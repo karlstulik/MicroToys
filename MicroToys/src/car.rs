@@ -32,10 +32,12 @@ pub struct Car {
     pub z: f32,
     pub vz: f32,
     pub air: bool,
+    /// Which car design to draw (0..KINDS).
+    pub kind: usize,
 }
 
 /// Downward pull on a car in the air (px/s^2).
-const AIR_G: f32 = 260.0;
+const AIR_G: f32 = 420.0;
 
 impl Car {
     pub fn new(pos: Vec2, angle: f32, color: Color, is_player: bool, upgrades: Upgrades) -> Self {
@@ -54,6 +56,7 @@ impl Car {
             z: 0.0,
             vz: 0.0,
             air: false,
+            kind: 0,
         }
     }
 
@@ -135,13 +138,13 @@ impl Car {
         // (off the end of a ramp) it leaves the ground; otherwise it follows the road.
         let ground = track.height_at(self.pos);
         let z_new = self.z + self.vz * dt - 0.5 * AIR_G * dt * dt;
-        if z_new > ground + 0.8 {
+        if z_new > ground + 2.0 {
             self.z = z_new;
             self.vz -= AIR_G * dt;
             self.air = true;
         } else {
             self.z = ground;
-            self.vz = ((ground - ground_before) / dt.max(1e-3)).clamp(-200.0, 250.0);
+            self.vz = ((ground - ground_before) / dt.max(1e-3)).clamp(-120.0, 140.0);
             self.air = false;
         }
 
@@ -176,13 +179,12 @@ impl Car {
         self.lap as f32 * n + wp - self.pos.distance(track.points[self.next_wp]) / 1000.0
     }
 
-    /// Draw the car as a small box sitting on the road: it tips forwards, back and sideways with
+    /// Draw the car as a small model sitting on the road: it tips forwards, back and sideways with
     /// the slope under each wheel. Drawn with the depth buffer, so walls and hills in front of it
     /// hide it properly.
     pub fn draw(&self, track: &Track) {
         const HALF_LEN: f32 = 14.0;
         const HALF_WID: f32 = 8.0;
-        const HEIGHT: f32 = 9.0;
 
         let fwd = vec2(self.angle.cos(), self.angle.sin());
         let side = vec2(-fwd.y, fwd.x);
@@ -197,30 +199,73 @@ impl Car {
             back * (1.0 - u) + front * u
         };
         // How far the car is above the road (zero unless it is in the air).
-        let lift = (self.z - track.height_at(self.pos)).max(0.0);
+        let air = (self.z - track.height_at(self.pos)).clamp(0.0, 30.0);
+        // The car's tilted underside is a flat plane fitted to four corners, so over a crest or a
+        // ramp lip the middle of the road can poke through it. Lift the car just enough that no
+        // part of the footprint sinks into the road.
+        let mut sink = 0.0f32;
+        for l in [-14.0, -7.0, 0.0, 7.0, 14.0] {
+            for w in [-8.0, 0.0, 8.0] {
+                sink = sink.max(track.height_at(world(l, w)) - ground_at(l, w));
+            }
+        }
+        let lift = air + sink + 0.5;
         let pt = |l: f32, w: f32, h: f32| {
             let p = world(l, w);
             vec3(p.x, p.y, ground_at(l, w) + h + lift)
         };
-        let shade = |k: f32| Color::new(self.color.r * k, self.color.g * k, self.color.b * k, 1.0);
+        let paint = |p: Paint, k: f32| -> Color {
+            let (r, g, b) = match p {
+                Paint::Body => (self.color.r, self.color.g, self.color.b),
+                Paint::Trim => (self.color.r * 0.55, self.color.g * 0.55, self.color.b * 0.55),
+                Paint::Dark => (0.12, 0.12, 0.14),
+                Paint::Glass => (0.16, 0.24, 0.36),
+                Paint::Lamp => (1.0, 0.95, 0.6),
+                Paint::Tail => (0.9, 0.1, 0.1),
+            };
+            Color::new((r * k).min(1.0), (g * k).min(1.0), (b * k).min(1.0), 1.0)
+        };
 
         // Shadow, cast away from the light.
-        let sh: Vec<Vec3> = corners.iter().map(|&(l, w)| pt(l, w, 0.6 - lift) + vec3(4.0, 4.0, 0.0)).collect();
+        let sh: Vec<Vec3> = corners.iter().map(|&(l, w)| { let p = world(l, w); vec3(p.x + 4.0, p.y + 4.0, track.height_at(p) + 0.6) }).collect();
         draw_poly(&sh, Color::new(0.0, 0.0, 0.0, 0.35));
 
-        for i in 0..4 {
-            let ((l1, w1), (l2, w2)) = (corners[i], corners[(i + 1) % 4]);
-            // Sides facing the light are a little brighter.
-            let out = (fwd * (l1 + l2) / 2.0 + side * (w1 + w2) / 2.0).normalize();
-            let k = 0.5 + 0.25 * (-out.x * 0.4 - out.y * 0.5).max(0.0) + 0.15 * out.y.max(0.0);
-            draw_poly(&[pt(l1, w1, 1.0), pt(l2, w2, 1.0), pt(l2, w2, HEIGHT), pt(l1, w1, HEIGHT)], shade(k));
-        }
+        // Light on a side facing `out` (a direction in the world): sides facing the light are brighter.
+        let side_light = |out: Vec2| 0.5 + 0.25 * (-out.x * 0.4 - out.y * 0.5).max(0.0) + 0.15 * out.y.max(0.0);
 
-        // Roof, then a darker windscreen towards the front.
-        let roof: Vec<Vec3> = corners.iter().map(|&(l, w)| pt(l, w, HEIGHT)).collect();
-        draw_poly(&roof, self.color);
-        let glass = Color::from_rgba(30, 40, 60, 255);
-        draw_poly(&[pt(8.0, -6.0, HEIGHT + 0.3), pt(8.0, 6.0, HEIGHT + 0.3), pt(1.0, 6.0, HEIGHT + 0.3), pt(1.0, -6.0, HEIGHT + 0.3)], glass);
+        // Draw one solid built from cross-sections along the car, each (length position, centre
+        // across, half width, bottom, top): the sides, the top and both end caps.
+        let loft = |secs: &[Sec], sp: Paint, tp: Paint| {
+            let n = secs.len();
+            for k in 0..n - 1 {
+                let (a, b) = (secs[k], secs[k + 1]);
+                for s in [-1.0f32, 1.0] {
+                    let (wa, wb) = (a.1 + s * a.2, b.1 + s * b.2);
+                    draw_poly(&[pt(a.0, wa, a.3), pt(b.0, wb, b.3), pt(b.0, wb, b.4), pt(a.0, wa, a.4)], paint(sp, side_light(side * s)));
+                }
+                // The steep front of a cabin is the windscreen.
+                let top = if matches!(sp, Paint::Glass) && (a.4 - b.4).abs() > 1.2 { Paint::Glass } else { tp };
+                let slope = (a.4 - b.4) / (b.0 - a.0).max(0.1);
+                let k = (0.95 + slope * (-fwd.x * 0.4 - fwd.y * 0.5) * 0.5).clamp(0.6, 1.2);
+                draw_poly(&[pt(a.0, a.1 - a.2, a.4), pt(a.0, a.1 + a.2, a.4), pt(b.0, b.1 + b.2, b.4), pt(b.0, b.1 - b.2, b.4)], paint(top, k));
+            }
+            for (s, out) in [(secs[0], -fwd), (secs[n - 1], fwd)] {
+                draw_poly(&[pt(s.0, s.1 - s.2, s.3), pt(s.0, s.1 + s.2, s.3), pt(s.0, s.1 + s.2, s.4), pt(s.0, s.1 - s.2, s.4)], paint(sp, side_light(out)));
+            }
+        };
+
+        let (parts, (wl_front, wl_back, wc, wr, whw)) = model(self.kind);
+        for (secs, sp, tp) in &parts {
+            loft(secs, *sp, *tp);
+        }
+        // Wheels: dark, with chamfered corners so they look round from the side.
+        for l in [wl_front, wl_back] {
+            for s in [-1.0f32, 1.0] {
+                let c = s * wc;
+                let (r, d) = (wr, 2.0 * wr);
+                loft(&[(l - r, c, whw, r * 0.6, r * 1.4), (l - r * 0.6, c, whw, 0.1, d - 0.1), (l + r * 0.6, c, whw, 0.1, d - 0.1), (l + r, c, whw, r * 0.6, r * 1.4)], Paint::Dark, Paint::Dark);
+            }
+        }
 
         if self.nitro_timer > 0.0 {
             let flame: Vec<Vec3> = (0..8)
@@ -232,6 +277,88 @@ impl Car {
             draw_poly(&flame, ORANGE);
         }
     }
+}
+
+/// One cross-section of a car part: (length position, centre across, half width, bottom, top).
+type Sec = (f32, f32, f32, f32, f32);
+
+#[derive(Clone, Copy)]
+enum Paint {
+    Body,
+    Trim,
+    Dark,
+    Glass,
+    Lamp,
+    Tail,
+}
+
+/// How many different car designs there are.
+pub const KINDS: usize = 5;
+
+/// The shape of each kind of car: solids (cross-sections, side paint, top paint) and the wheels
+/// (front position, rear position, distance from centre, radius, half width). The car is about 28
+/// long and 16 wide, facing +length.
+fn model(kind: usize) -> (Vec<(Vec<Sec>, Paint, Paint)>, (f32, f32, f32, f32, f32)) {
+    use Paint::*;
+    let mut p: Vec<(Vec<Sec>, Paint, Paint)> = vec![];
+    let wheels;
+    match kind % KINDS {
+        // Sports coupe: low, wide, with a swooping cabin and a rear wing.
+        0 => {
+            p.push((vec![(-14.0, 0.0, 7.0, 2.0, 5.0), (-10.0, 0.0, 8.0, 2.0, 6.0), (7.0, 0.0, 8.0, 2.0, 6.0), (14.0, 0.0, 6.5, 2.5, 3.8)], Body, Body));
+            p.push((vec![(-8.0, 0.0, 6.0, 6.0, 6.0), (-5.0, 0.0, 5.5, 6.0, 9.0), (1.0, 0.0, 5.0, 6.0, 9.0), (5.5, 0.0, 6.0, 6.0, 6.0)], Glass, Body));
+            p.push((vec![(-14.0, 0.0, 8.0, 7.6, 8.2), (-11.0, 0.0, 8.0, 7.6, 8.2)], Trim, Trim));
+            for s in [-1.0, 1.0] {
+                p.push((vec![(-13.0, s * 5.5, 0.6, 5.0, 7.6), (-12.0, s * 5.5, 0.6, 5.0, 7.6)], Dark, Dark));
+            }
+            wheels = (9.0, -9.0, 8.4, 3.0, 1.8);
+        }
+        // Pickup truck: tall cab at the front, open bed behind it.
+        1 => {
+            p.push((vec![(-14.0, 0.0, 8.0, 2.0, 4.0), (-2.0, 0.0, 8.0, 2.0, 4.0), (-2.0, 0.0, 8.0, 2.0, 5.2), (14.0, 0.0, 8.0, 2.0, 4.4)], Body, Body));
+            p.push((vec![(-3.0, 0.0, 7.0, 5.2, 9.8), (3.0, 0.0, 7.0, 5.2, 9.8), (7.0, 0.0, 7.0, 5.2, 5.4)], Glass, Body));
+            for s in [-1.0, 1.0] {
+                p.push((vec![(-14.0, s * 7.2, 0.8, 4.0, 6.4), (-3.0, s * 7.2, 0.8, 4.0, 6.4)], Trim, Trim));
+            }
+            p.push((vec![(-14.0, 0.0, 8.0, 4.0, 6.4), (-13.2, 0.0, 8.0, 4.0, 6.4)], Trim, Trim));
+            wheels = (9.0, -9.0, 8.4, 3.6, 2.0);
+        }
+        // Hatchback: short, boxy and upright.
+        2 => {
+            p.push((vec![(-13.5, 0.0, 7.5, 2.0, 5.5), (11.0, 0.0, 7.5, 2.0, 5.5), (14.0, 0.0, 7.0, 2.0, 4.4)], Body, Body));
+            p.push((vec![(-12.5, 0.0, 7.0, 5.5, 6.5), (-11.0, 0.0, 6.8, 5.5, 10.2), (1.0, 0.0, 6.8, 5.5, 10.2), (6.0, 0.0, 7.0, 5.5, 5.8)], Glass, Body));
+            wheels = (9.0, -9.0, 8.0, 2.8, 1.7);
+        }
+        // Open-wheel racer: narrow body, big wings, exposed wheels.
+        3 => {
+            p.push((vec![(-9.0, 0.0, 3.2, 3.0, 6.0), (0.0, 0.0, 3.2, 3.0, 6.5), (10.0, 0.0, 2.6, 3.0, 4.5), (15.0, 0.0, 1.6, 3.0, 3.6)], Body, Body));
+            p.push((vec![(-5.0, 0.0, 2.4, 6.0, 6.0), (-3.0, 0.0, 2.2, 6.0, 8.4), (1.0, 0.0, 2.2, 6.0, 8.4), (3.0, 0.0, 2.4, 6.0, 6.0)], Dark, Dark));
+            p.push((vec![(13.5, 0.0, 9.0, 2.5, 3.6), (15.5, 0.0, 9.0, 2.5, 3.6)], Trim, Trim));
+            p.push((vec![(-14.0, 0.0, 8.0, 7.0, 8.6), (-11.0, 0.0, 8.0, 7.0, 8.6)], Trim, Trim));
+            p.push((vec![(-13.0, 0.0, 0.8, 3.0, 7.0), (-12.0, 0.0, 0.8, 3.0, 7.0)], Dark, Dark));
+            p.push((vec![(8.6, 0.0, 8.0, 3.2, 4.2), (9.4, 0.0, 8.0, 3.2, 4.2)], Dark, Dark));
+            p.push((vec![(-9.4, 0.0, 8.0, 3.2, 4.2), (-8.6, 0.0, 8.0, 3.2, 4.2)], Dark, Dark));
+            wheels = (9.0, -9.0, 8.8, 3.4, 2.2);
+        }
+        // Muscle car: long hood with a scoop, small cabin set back, ducktail spoiler.
+        _ => {
+            p.push((vec![(-14.0, 0.0, 8.0, 2.0, 6.0), (-3.0, 0.0, 8.0, 2.0, 6.4), (13.0, 0.0, 8.0, 2.0, 5.2), (14.5, 0.0, 7.5, 2.5, 4.0)], Body, Body));
+            p.push((vec![(-9.0, 0.0, 7.0, 6.4, 6.4), (-6.5, 0.0, 6.2, 6.4, 9.6), (-2.0, 0.0, 6.2, 6.4, 9.6), (1.5, 0.0, 7.0, 6.4, 6.4)], Glass, Body));
+            p.push((vec![(3.0, 0.0, 3.0, 5.9, 7.4), (8.0, 0.0, 3.0, 5.6, 7.0)], Dark, Dark));
+            p.push((vec![(-14.0, 0.0, 7.5, 6.0, 6.6), (-12.0, 0.0, 7.5, 6.0, 6.8)], Trim, Trim));
+            wheels = (9.5, -9.5, 8.4, 3.2, 1.9);
+        }
+    }
+    if kind % KINDS != 3 {
+        // Headlights and tail lights on the first solid's ends.
+        let body = &p[0].0;
+        let (b, f) = (body[0], body[body.len() - 1]);
+        for s in [-1.0, 1.0] {
+            p.push((vec![(f.0 - 0.6, s * 5.0, 1.6, f.4 - 1.8, f.4 - 0.5), (f.0 + 0.1, s * 5.0, 1.6, f.4 - 1.8, f.4 - 0.5)], Lamp, Lamp));
+            p.push((vec![(b.0 - 0.1, s * 5.0, 1.8, b.4 - 2.0, b.4 - 0.8), (b.0 + 0.6, s * 5.0, 1.8, b.4 - 2.0, b.4 - 0.8)], Tail, Tail));
+        }
+    }
+    (p, wheels)
 }
 
 /// Push overlapping cars apart.

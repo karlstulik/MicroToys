@@ -61,7 +61,9 @@ impl Game {
             // Rivals get a little stronger each race.
             let lvl = (self.race_no / 2 + i as u32) % 3;
             let up = Upgrades { accel: lvl, top_speed: lvl, tires: lvl, nitro: 0 };
-            self.cars.push(Car::new(slot(i), angle, *color, false, up));
+            let mut rival = Car::new(slot(i), angle, *color, false, up);
+            rival.kind = (i + 1) % car::KINDS;
+            self.cars.push(rival);
         }
         self.next_place = 1;
         self.state = State::Countdown(3.0);

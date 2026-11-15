@@ -787,8 +787,9 @@ fn build_road(parts: &[Part], land: &Land) -> Road {
 
     // 6. Jump ramps: a gentle wedge up followed by a sharp drop, on long straight runs well away
     //    from the start line. Added last so the smoothing above does not flatten them.
-    const RAMP_LEN: usize = 9;
-    const RAMP_H: f32 = 30.0;
+    const RAMP_LEN: usize = 12;
+    const RAMP_DROP: usize = 5;
+    const RAMP_H: f32 = 26.0;
     let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
     let straight_run = |i: usize| {
         let d0 = dir(i);
@@ -814,9 +815,14 @@ fn build_road(parts: &[Part], land: &Land) -> Road {
     }
     let mut ramp = vec![false; n];
     for &i in &starts {
+        // Curved lip: starts gentle and gets steeper towards the top, then falls away.
         for s in 0..=RAMP_LEN {
-            h[(i + s) % n] += RAMP_H * s as f32 / RAMP_LEN as f32;
+            let t = s as f32 / RAMP_LEN as f32;
+            h[(i + s) % n] += RAMP_H * t * t;
             ramp[(i + s) % n] = true;
+        }
+        for s in 1..=RAMP_DROP {
+            h[(i + RAMP_LEN + s) % n] += RAMP_H * (1.0 - s as f32 / (RAMP_DROP + 1) as f32);
         }
     }
 
@@ -1136,7 +1142,7 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Image
                     let edge = ((signed.abs() - (ROAD_HALF - 8.0)) / 8.0).clamp(0.0, 1.0);
                     c = scale_px(c, 1.0 - 0.25 * edge);
                     // Jump ramps get yellow warning stripes.
-                    if road.ramp[seg] && seg % 2 == 0 {
+                    if road.ramp[seg] && seg % 3 == 0 {
                         c = mix_px(c, [240, 200, 30, 255], 0.7);
                     }
                 }
