@@ -415,6 +415,12 @@ impl Track {
         }
     }
 
+    /// How far either side of the centre line a car can drive at `p` before it meets the barrier.
+    pub fn lane_at(&self, p: Vec2) -> f32 {
+        let (_, _, i, t) = self.nearest(p);
+        (self.half_width - 2.0) * self.road.hw_at(i, t) / ROAD_HALF
+    }
+
     pub fn on_track(&self, p: Vec2) -> bool {
         let (d, _, i, t) = self.nearest(p);
         d <= self.half_width * self.road.hw_at(i, t) / ROAD_HALF

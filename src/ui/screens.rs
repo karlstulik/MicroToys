@@ -217,10 +217,28 @@ impl Game {
         }
 
         match &self.state {
-            State::Countdown(c) => out.push(Hud::Center {
-                s: format!("{}", c.ceil() as i32),
-                size: 120.0,
-            }),
+            State::Countdown(c) => {
+                out.push(Hud::Center {
+                    s: format!("{}", c.ceil() as i32),
+                    size: 120.0,
+                });
+                // Who you are up against and how they drive, over a dimmed track so it reads.
+                out.push(Hud::Dim(0.6));
+                for (row, (name, col, personality)) in RIVALS.iter().enumerate() {
+                    out.push(Hud::CenterAt {
+                        s: format!("{name}: {}", personality.blurb()),
+                        y: 472.0 + 36.0 * row as f32,
+                        size: 28.0,
+                        col: Color::new(0.0, 0.0, 0.0, 0.85),
+                    });
+                    out.push(Hud::CenterAt {
+                        s: format!("{name}: {}", personality.blurb()),
+                        y: 470.0 + 36.0 * row as f32,
+                        size: 28.0,
+                        col: *col,
+                    });
+                }
+            }
             State::Race => {}
             State::Results => {
                 let by = self.next_btn_y();

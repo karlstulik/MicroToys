@@ -33,8 +33,6 @@ pub struct Banner {
 pub struct Cup {
     pub name: &'static str,
     pub races: u32,
-    /// Base upgrade level of the rivals in this cup.
-    pub rival_lvl: u32,
     pub banner: Banner,
 }
 
@@ -42,7 +40,6 @@ pub const CUPS: [Cup; 4] = [
     Cup {
         name: "Bronze Cup",
         races: 3,
-        rival_lvl: 0,
         banner: Banner {
             title: "ROOKIE RUMBLE",
             tagline: "Every legend starts on the carpet",
@@ -57,7 +54,6 @@ pub const CUPS: [Cup; 4] = [
     Cup {
         name: "Silver Cup",
         races: 4,
-        rival_lvl: 1,
         banner: Banner {
             title: "CHROME CHALLENGE",
             tagline: "Fast, shiny and out for blood",
@@ -72,7 +68,6 @@ pub const CUPS: [Cup; 4] = [
     Cup {
         name: "Gold Cup",
         races: 4,
-        rival_lvl: 2,
         banner: Banner {
             title: "GOLDEN GRAND PRIX",
             tagline: "Glory, trophies and flying crumbs",
@@ -87,7 +82,6 @@ pub const CUPS: [Cup; 4] = [
     Cup {
         name: "Champion Cup",
         races: 5,
-        rival_lvl: 3,
         banner: Banner {
             title: "APEX INVITATIONAL",
             tagline: "Only the best survive the finale",
@@ -222,17 +216,13 @@ impl Career {
     }
 }
 
-/// Upgrade level of rival `i` (0..3) in race `race` (0-based) of cup `cup`.
-pub fn rival_level(cup: usize, race: u32, i: usize) -> u32 {
-    let finale = race + 1 == CUPS[cup].races && cup > 0;
-    (CUPS[cup].rival_lvl + [0, 1, 0][i % 3] + finale as u32).min(MAX_LEVEL)
-}
-
 /// AI driver skill (0..=1) of rival `i` (0..3) in race `race` of cup `cup`: Bronze rivals are
-/// beginners, the Champion Cup ones are experts, and each cup ramps up race by race.
+/// beginners, the Champion Cup ones are experts, and each cup ramps up race by race to a
+/// tougher finale. All rivals drive stock cars, so this is the only thing that makes them harder.
 pub fn rival_skill(cup: usize, race: u32, i: usize) -> f32 {
     let ramp = race as f32 / CUPS[cup].races as f32;
-    (cup as f32 * 0.28 + ramp * 0.12 + [0.0, 0.04, 0.02][i % 3]).clamp(0.0, 1.0)
+    let finale = (race + 1 == CUPS[cup].races) as u32 as f32;
+    (cup as f32 * 0.28 + ramp * 0.12 + finale * 0.04 + [0.0, 0.04, 0.02][i % 3]).clamp(0.0, 1.0)
 }
 
 /// Base cash for 1st..4th place (quick play pays exactly this).
@@ -379,7 +369,6 @@ race=50
         for (cup, info) in CUPS.iter().enumerate() {
             for race in 0..info.races {
                 for i in 0..3 {
-                    assert!(rival_level(cup, race, i) <= MAX_LEVEL);
                     assert!((0.0..=1.0).contains(&rival_skill(cup, race, i)));
                 }
             }

@@ -2,13 +2,18 @@
 
 use crate::car::*;
 use crate::career::{Career, CUPS};
-use crate::gfx::{rng as rand, Color, GMesh, BLUE, GREEN, RED, YELLOW};
+use crate::gfx::{Color, GMesh, BLUE, GREEN, RED, YELLOW};
 use crate::track::{Track, SCREEN_H, SCREEN_W};
 use crate::ui::*;
 use crate::{car, career, fx, sfx};
 use bevy::prelude::*;
 
-pub const RIVALS: [(&str, Color); 3] = [("Madman", RED), ("Hurricane", BLUE), ("Jammin'", YELLOW)];
+/// The rivals: name, colour and driving style.
+pub const RIVALS: [(&str, Color, Personality); 3] = [
+    ("Madman", RED, Personality::Madman),
+    ("Hurricane", BLUE, Personality::Hurricane),
+    ("Jammin'", YELLOW, Personality::Jammin),
+];
 
 #[derive(Clone, Copy)]
 pub enum State {
@@ -421,44 +426,21 @@ impl Game {
         self.fx.clear();
         self.cars
             .push(Car::new(slot(3), angle, GREEN, true, self.upgrades));
-        for (i, (_, color)) in RIVALS.iter().enumerate() {
-            // Rivals get a little stronger each race; in a career they follow the cup's difficulty.
-            let (up, skill) = match (self.mode, self.career.active) {
+        for (i, &(_, color, personality)) in RIVALS.iter().enumerate() {
+            // Every rival drives a stock car, exactly as the player's starts out: only how well
+            // they drive changes. In a career that follows the cup; quick play follows the chosen
+            // difficulty and still toughens up a little each race.
+            let skill = match (self.mode, self.career.active) {
                 (Mode::Career, Some(cup)) if self.menu.is_none() => {
-                    let lvl = career::rival_level(cup, self.career.race, i);
-                    (
-                        Upgrades {
-                            accel: lvl,
-                            top_speed: lvl,
-                            tires: lvl,
-                            nitro: cup as u32 / 2,
-                            armor: cup as u32 / 2,
-                            ..Default::default()
-                        },
-                        career::rival_skill(cup, self.career.race, i),
-                    )
+                    career::rival_skill(cup, self.career.race, i)
                 }
                 _ => {
-                    // Quick play follows the chosen difficulty and still toughens up a little each race.
-                    let base = (self.race_no / 2 + i as u32) % 3;
-                    let (lvl, skill) = match self.difficulty {
-                        0 => (base / 2, 0.0),
-                        1 => (base, 0.5),
-                        _ => ((base + 2).min(car::MAX_LEVEL), 1.0),
-                    };
-                    let skill = (skill + 0.04 * self.race_no as f32 + 0.03 * i as f32).min(1.0);
-                    (
-                        Upgrades {
-                            accel: lvl,
-                            top_speed: lvl,
-                            tires: lvl,
-                            ..Default::default()
-                        },
-                        skill,
-                    )
+                    let base = [0.0, 0.5, 0.9][self.difficulty.min(2)];
+                    (base + 0.03 * self.race_no as f32 + 0.03 * i as f32).min(1.0)
                 }
             };
-            let mut rival = Car::new(slot(i), angle, *color, false, up);
+            let mut rival = Car::new(slot(i), angle, color, false, Upgrades::default());
+            rival.personality = personality;
             rival.skill = skill;
             rival.kind = (i + 1) % car::KINDS;
             self.cars.push(rival);
@@ -525,6 +507,8 @@ impl Game {
         }
         match self.state {
             State::Countdown(t) => {
+                // The player can line up the camera before the start.
+                self.update_zoom(dt, keys);
                 let t = t - dt;
                 self.state = if t <= 0.0 {
                     State::Race
@@ -694,6 +678,14 @@ impl Game {
         200 * (level + 1)
     }
 
+    /// + / - (or the gamepad bumpers) zoom the race camera in and out.
+    fn update_zoom(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
+        let zin = keys.pressed(KeyCode::Equal) || keys.pressed(KeyCode::NumpadAdd);
+        let zout = keys.pressed(KeyCode::Minus) || keys.pressed(KeyCode::NumpadSubtract);
+        self.zoom =
+            (self.zoom * (1.0 + 1.2 * dt * (zin as i32 - zout as i32) as f32)).clamp(1.0, 3.0);
+    }
+
     pub fn update_race(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
         let throttle = if keys.pressed(KeyCode::ArrowUp) {
             1.0
@@ -714,10 +706,7 @@ impl Game {
             }
         }
         let demo = self.menu.is_some();
-        let zin = keys.pressed(KeyCode::Equal) || keys.pressed(KeyCode::NumpadAdd);
-        let zout = keys.pressed(KeyCode::Minus) || keys.pressed(KeyCode::NumpadSubtract);
-        self.zoom =
-            (self.zoom * (1.0 + 1.2 * dt * (zin as i32 - zout as i32) as f32)).clamp(1.0, 3.0);
+        self.update_zoom(dt, keys);
         if !demo
             && self.cars[0].place.is_none()
             && (keys.pressed(KeyCode::ArrowDown)
@@ -729,25 +718,26 @@ impl Game {
 
         for i in 0..self.cars.len() {
             let auto = self.cars[i].is_player && (demo || self.autopilot); // menu demo / debug autopilot
-            let (t, s) = if self.cars[i].is_player && !auto {
-                (throttle, steer)
-            } else {
-                self.cars[i].ai_controls(&self.track)
-            };
             if self.cars[i].place.is_some() {
                 // Finished: roll to a stop.
                 self.cars[i].update(dt, 0.0, 0.0, &self.track);
             } else {
+                let (t, s) = if self.cars[i].is_player && !auto {
+                    (throttle, steer)
+                } else {
+                    let ai = self.cars[i].ai_controls(&self.track, &self.cars);
+                    let car = &mut self.cars[i];
+                    if ai.brake {
+                        car.brake(dt);
+                    }
+                    let fresh = !car.boosting;
+                    if ai.nitro && car.burn_nitro(dt) && fresh {
+                        let vol = self.loudness(self.cars[i].pos);
+                        self.sfx.push(sfx::Sfx::Nitro { vol });
+                    }
+                    (ai.throttle, ai.steer)
+                };
                 self.cars[i].update(dt, t, s, &self.track);
-                if (i != 0 || demo)
-                    && self.cars[i].nitro_fuel > 0.0
-                    && self.cars[i].nitro_burst <= 0.0
-                    && rand::gen_range(0.0, 1.0) < 0.001 + 0.003 * self.cars[i].skill
-                {
-                    self.cars[i].use_nitro();
-                    let vol = self.loudness(self.cars[i].pos);
-                    self.sfx.push(sfx::Sfx::Nitro { vol });
-                }
                 if self.cars[i].lap >= LAPS {
                     self.cars[i].place = Some(self.next_place);
                     self.next_place += 1;

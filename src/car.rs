@@ -67,6 +67,107 @@ impl Upgrades {
 
 pub const MAX_LEVEL: u32 = 5;
 
+/// How an AI driver likes to race. It changes the driver's habits, never the car: skill still
+/// decides how well they drive overall.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Personality {
+    /// No quirks: a tidy, middle-of-the-road driver (the autopilot).
+    #[default]
+    Steady,
+    /// Brakes late, ploughs through puddles, rams anyone in front and lights nitro at every chance.
+    Madman,
+    /// Smooth and precise: a clean racing line, overtakes cleanly and saves nitro for long straights.
+    Hurricane,
+    /// Defensive: cautious in the bends, weaves to block cars behind and hoards nitro for the last lap.
+    Jammin,
+}
+
+/// The habits behind a personality, as multipliers on the AI's normal behaviour.
+struct Traits {
+    /// Corner speed and how hard the driver expects to brake (above 1 = later braking).
+    brave: f32,
+    /// How much the driver cuts to the inside of bends.
+    line: f32,
+    /// How hard the driver steers round puddles and mud.
+    hazard: f32,
+    /// How much the driver steers round cars ahead (negative: aims at them).
+    pass: f32,
+    /// How much the driver moves across to block cars catching up from behind.
+    block: f32,
+    /// Twitchy steering: extra wander and sharper reactions.
+    twitch: f32,
+    /// Road needed ahead before using nitro (as a multiple of the normal amount).
+    nitro_reach: f32,
+    /// Keep the nitro until the final lap.
+    hoard: bool,
+    /// Boost into cars just ahead to knock them aside.
+    ram: bool,
+}
+
+impl Personality {
+    fn traits(self) -> Traits {
+        let t = Traits {
+            brave: 1.0,
+            line: 1.0,
+            hazard: 1.0,
+            pass: 1.0,
+            block: 0.0,
+            twitch: 0.0,
+            nitro_reach: 1.0,
+            hoard: false,
+            ram: false,
+        };
+        match self {
+            Personality::Steady => t,
+            Personality::Madman => Traits {
+                brave: 1.2,
+                line: 0.4,
+                hazard: 0.25,
+                pass: -2.5,
+                ram: true,
+                twitch: 0.2,
+                nitro_reach: 0.5,
+                ..t
+            },
+            Personality::Hurricane => Traits {
+                brave: 1.05,
+                line: 1.6,
+                hazard: 1.2,
+                pass: 1.4,
+                nitro_reach: 1.6,
+                ..t
+            },
+            Personality::Jammin => Traits {
+                brave: 0.9,
+                line: 0.8,
+                hazard: 1.6,
+                pass: 0.6,
+                block: 1.3,
+                hoard: true,
+                ..t
+            },
+        }
+    }
+
+    /// One line about how this driver races, for the start of a race.
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Personality::Steady => "keeps it tidy",
+            Personality::Madman => "brakes late, rams anyone in front",
+            Personality::Hurricane => "smooth, precise, clean racer",
+            Personality::Jammin => "blocks, saves nitro for the last lap",
+        }
+    }
+}
+
+/// What the AI driver does with the controls this frame.
+pub struct AiInput {
+    pub throttle: f32,
+    pub steer: f32,
+    pub brake: bool,
+    pub nitro: bool,
+}
+
 pub struct Car {
     pub pos: Vec2,
     pub angle: f32,
@@ -84,8 +185,6 @@ pub struct Car {
     pub nitro_timer: f32,
     /// Whether the boost was on in the last update (what the flame and sparks follow).
     pub boosting: bool,
-    /// AI cars hold the boost for this many more seconds.
-    pub nitro_burst: f32,
     /// Height of the car's wheels, its vertical speed, and whether it is off the ground.
     pub z: f32,
     pub vz: f32,
@@ -108,6 +207,8 @@ pub struct Car {
     pub seg: Option<usize>,
     /// AI driver skill, 0 (easy) ..= 1 (expert). Sets pace, steering sharpness and nitro use.
     pub skill: f32,
+    /// AI driving style (see `Personality`).
+    pub personality: Personality,
     /// Suspension travel: how far the body rides above its rest height on the wheels (px, up is
     /// positive), plus the extra nose-up and right-side-up tilt of the body over the wheels, each
     /// with its rate of change. Bumps, landings and knocks set these bouncing.
@@ -137,7 +238,6 @@ impl Car {
             nitro_fuel: (3 + upgrades.nitro) as f32 * (1.5 + 0.25 * upgrades.boost as f32),
             nitro_timer: 0.0,
             boosting: false,
-            nitro_burst: 0.0,
             z: 0.0,
             vz: 0.0,
             air: false,
@@ -151,6 +251,7 @@ impl Car {
             roll: 0.0,
             seg: None,
             skill: 1.0,
+            personality: Personality::Steady,
             bounce: 0.0,
             bounce_v: 0.0,
             bob_pitch: 0.0,
@@ -168,11 +269,6 @@ impl Car {
     }
     fn turn_rate(&self) -> f32 {
         2.6 * (1.0 + 0.10 * self.upgrades.tires as f32)
-    }
-
-    /// Fraction of full speed an AI driver of this skill manages.
-    fn pace(&self) -> f32 {
-        0.70 + 0.30 * self.skill
     }
 
     /// Where the car is going, including any drift from being knocked.
@@ -219,13 +315,6 @@ impl Car {
         true
     }
 
-    /// AI: hold the boost for one charge's worth (or whatever is left).
-    pub fn use_nitro(&mut self) {
-        if self.nitro_fuel > 0.0 && self.nitro_burst <= 0.0 {
-            self.nitro_burst = self.nitro_per_charge().min(self.nitro_fuel);
-        }
-    }
-
     /// Apply the brakes for one frame (no effect while airborne).
     pub fn brake(&mut self, dt: f32) {
         if !self.air {
@@ -237,21 +326,13 @@ impl Car {
     pub fn update(&mut self, dt: f32, throttle: f32, steer: f32, track: &Track) {
         let speed_before = self.speed;
         let angle_before = self.angle;
-        if self.nitro_burst > 0.0 {
-            self.nitro_burst = (self.nitro_burst - dt).max(0.0);
-            self.burn_nitro(dt);
-        }
         let boosting = self.nitro_timer > 0.0;
         self.boosting = boosting;
         self.nitro_timer = (self.nitro_timer - dt).max(0.0);
 
+        // Every car obeys the same physics: only its upgrades change how it performs.
         let mut top = self.top_speed();
         let mut acc = self.accel();
-        if !self.is_player {
-            let pace = self.pace();
-            top *= pace;
-            acc *= pace;
-        }
         if boosting {
             top *= 1.4 + 0.05 * self.upgrades.boost as f32;
             acc *= 2.5;
@@ -386,16 +467,21 @@ impl Car {
         // Look a few waypoints ahead so cutting a corner or flying over one cannot stall the lap.
         let n = track.points.len();
         let mut hit = None;
-        // Rivals only ever take the waypoint they are aiming at, so they do not cut corners early.
-        let look = if self.is_player { 6 } else { 1 };
+        // AI drivers only take the next couple of waypoints with no extra reach, so a winding road
+        // that doubles back cannot pull them across onto a later stretch of the circuit.
+        let (look, grow) = if self.is_player { (6, 0.5) } else { (3, 0.0) };
         // The finish line is waypoint 0: it only counts once the car is actually past it.
         let finish_dir = (track.points[1] - track.points[0]).normalize_or_zero();
         for k in 0..look {
             let wp = (self.next_wp + k) % n;
             let past_line = wp != 0 || (self.pos - track.points[0]).dot(finish_dir) >= 0.0;
-            if past_line
-                && self.pos.distance(track.points[wp]) < WAYPOINT_RADIUS * (1.0 + k as f32 * 0.5)
-            {
+            let d = self.pos.distance(track.points[wp]);
+            // AI drivers also count a waypoint they swept past wide of it on a broad bit of road.
+            let swept = !self.is_player && d < 2.0 * WAYPOINT_RADIUS && {
+                let dir = track.points[(wp + 1) % n] - track.points[(wp + n - 1) % n];
+                (self.pos - track.points[wp]).dot(dir) >= 0.0
+            };
+            if past_line && (d < WAYPOINT_RADIUS * (1.0 + k as f32 * grow) || swept) {
                 hit = Some(k);
             }
         }
@@ -502,22 +588,233 @@ impl Car {
         stop(&mut self.bob_roll, &mut self.bob_roll_v, -0.12, 0.12);
     }
 
-    /// Simple AI: steer at the next waypoint.
-    pub fn ai_controls(&self, track: &Track) -> (f32, f32) {
-        let to = track.points[self.next_wp] - self.pos;
-        let mut diff = to.y.atan2(to.x) - self.angle;
-        while diff > std::f32::consts::PI {
-            diff -= std::f32::consts::TAU;
+    /// Steering grip of the ground at `p` for this car (the same sums as `update`).
+    fn grip_at(&self, track: &Track, p: Vec2) -> f32 {
+        let trac = self.upgrades.traction as f32;
+        let g = track.surface_at(p).handling().2;
+        let mut g = g + (1.0 - g).max(0.0) * 0.12 * trac;
+        if track.in_puddle(p) {
+            g *= 0.6;
         }
-        while diff < -std::f32::consts::PI {
-            diff += std::f32::consts::TAU;
+        if track.in_mud(p) {
+            g *= 0.75;
         }
-        // Weak drivers react slowly, wander about and brake too much; experts are sharp.
-        let wobble = (self.pos.x * 0.043 + self.pos.y * 0.061).sin() * 0.35 * (1.0 - self.skill);
-        let steer = (diff * (1.6 + 0.9 * self.skill) + wobble).clamp(-1.0, 1.0);
-        let brake_at = 0.6 + 0.3 * self.skill;
-        let throttle = if diff.abs() > brake_at { 0.5 } else { 1.0 };
-        (throttle, steer)
+        g
+    }
+
+    /// AI driver. It follows a line a little ahead along the road, picks a lane that misses
+    /// puddles, mud and slower cars, and plans its speed for the bends coming up, braking in time
+    /// for the tight ones and saving nitro for straights. `skill` (0..=1) decides how well it does
+    /// all of this; the car itself is no different from anyone else's.
+    pub fn ai_controls(&self, track: &Track, cars: &[Car]) -> AiInput {
+        use std::f32::consts::{PI, TAU};
+        let wrap = |mut a: f32| {
+            while a > PI {
+                a -= TAU;
+            }
+            while a < -PI {
+                a += TAU;
+            }
+            a
+        };
+        let ang = |v: Vec2| v.y.atan2(v.x);
+        let skill = self.skill.clamp(0.0, 1.0);
+        let me = self.personality.traits();
+        let pts = &track.points;
+        let n = pts.len();
+        let at = |k: usize| pts[k % n];
+        let dir_of = |k: usize| (at(k + 1) - at(k)).normalize_or_zero();
+        // The road is followed from the waypoint just behind the car. Find it from where the car
+        // really is rather than from the lap counter: the player's counter may already have
+        // ticked off waypoints round a sharp bend, which would make the autopilot turn in early.
+        // Only a short stretch of road around the counter is searched, so a part of the circuit
+        // that runs alongside cannot be picked by mistake.
+        let mut base = self.next_wp + 2 * n - 1;
+        let mut nearest = f32::INFINITY;
+        for k in self.next_wp + 2 * n - 8..=self.next_wp + 2 * n {
+            let d = self.pos.distance(at(k));
+            if d < nearest {
+                nearest = d;
+                base = k;
+            }
+        }
+        if (self.pos - at(base)).dot(dir_of(base)) < 0.0 {
+            base -= 1;
+        }
+        let side = |d: Vec2| vec2(-d.y, d.x);
+        let d0 = dir_of(base);
+        let along = (self.pos - at(base)).dot(d0);
+        let lat_now = (self.pos - at(base)).dot(side(d0));
+
+        // A point `dist` along the road from the car, with the road's direction there.
+        let walk = |dist: f32| -> (Vec2, Vec2) {
+            let mut left = dist + along;
+            let mut k = base;
+            for _ in 0..n {
+                let len = at(k).distance(at(k + 1)).max(1.0);
+                if left <= len {
+                    break;
+                }
+                left -= len;
+                k += 1;
+            }
+            let d = dir_of(k);
+            (at(k) + d * left, d)
+        };
+
+        // --- Speed plan: how fast can each bend ahead be taken, and how soon must we brake? ---
+        let turn = self.turn_rate();
+        // Weaker drivers brake early to be safe; brave ones leave it late.
+        let decel = 400.0 * (0.55 + 0.45 * skill) * me.brave;
+        // Experts take bends on the limit and use the full width of the road to open them out.
+        let margin = (0.7 + 0.3 * skill) * me.brave;
+        let width_use = 0.2 + 0.8 * skill;
+        let corner_speed = |k: usize| -> f32 {
+            let (a, b, c) = (at(k + n - 2), at(k), at(k + 2));
+            let bend = wrap(ang(c - b) - ang(b - a)).abs();
+            let len = 0.5 * (a.distance(b) + b.distance(c));
+            let radius =
+                len / bend.max(1e-3) + track.lane_at(b) * width_use * (1.0 - bend / PI).max(0.0);
+            (margin * turn * self.grip_at(track, b) * radius).max(55.0)
+        };
+        // Safest speed for the road over the next `reach` pixels.
+        let plan = |reach: f32| -> f32 {
+            let mut limit = f32::INFINITY;
+            let mut dist = -along;
+            let mut k = base;
+            while dist < reach {
+                dist += at(k).distance(at(k + 1));
+                k += 1;
+                if dist > 0.0 {
+                    let v = corner_speed(k);
+                    limit = limit.min((v * v + 2.0 * decel * dist).sqrt());
+                }
+            }
+            limit
+        };
+        let limit = plan(self.speed * self.speed / (2.0 * decel) + 90.0);
+
+        // --- Line: choose a lane across the road ---
+        let look = 25.0 + self.speed * 0.3 * (0.6 + 0.4 * skill);
+        let (tp, td) = walk(look);
+        let lane = (track.lane_at(tp) - 8.0).max(1.0);
+        // Which way the road bends ahead (positive = turning right on screen).
+        let (_, far) = walk(look + 120.0);
+        let bend_ahead = wrap(ang(far) - ang(td));
+        let mut best = (f32::INFINITY, 0.0);
+        for step in -2..=2 {
+            let off = step as f32 * 0.4 * lane;
+            // Stay near where we already are, so the line does not flick about.
+            let mut cost = (off - lat_now).abs() / lane * 0.6;
+            // Hug the inside of the bend coming up.
+            cost -= bend_ahead.clamp(-1.0, 1.0) * off / lane * 0.8 * skill * me.line;
+            // Puddles and mud: sharp drivers see them coming and go round.
+            for dist in [30.0, 60.0, 100.0, 140.0] {
+                let (p, d) = walk(dist);
+                let q = p + side(d) * off;
+                if track.in_puddle(q) || track.in_mud(q) {
+                    cost += 1.5 * (0.15 + 0.85 * skill) * me.hazard;
+                }
+            }
+            for other in cars {
+                if std::ptr::eq(other, self) || other.place.is_some() {
+                    continue;
+                }
+                let rel = other.pos - self.pos;
+                let ahead = rel.dot(d0);
+                if rel.dot(side(d0)).abs() > 90.0 {
+                    continue;
+                }
+                let their = (other.pos - at(base)).dot(side(d0));
+                let in_lane = (their - off).abs() < 24.0;
+                // A madman is drawn towards anyone ahead, even from across the road.
+                let pull = if me.pass < 0.0 {
+                    (1.0 - (their - off).abs() / 70.0).max(0.0)
+                } else {
+                    in_lane as u32 as f32
+                };
+                if (0.0..160.0).contains(&ahead) && pull > 0.0 {
+                    // Cars ahead: most drivers pick a lane round them; a madman aims at them.
+                    let closing = self.speed - other.speed.min(self.speed) + 20.0;
+                    cost += me.pass
+                        * pull
+                        * (0.3 + 0.7 * skill)
+                        * (1.0 - ahead / 160.0)
+                        * (closing / 60.0).min(2.0);
+                } else if (-140.0..0.0).contains(&ahead)
+                    && in_lane
+                    && other.speed > self.speed - 15.0
+                {
+                    // Cars catching up from behind: a blocker moves across in front of them.
+                    cost -= me.block * (0.3 + 0.7 * skill) * (1.0 + ahead / 140.0);
+                }
+            }
+            if cost < best.0 {
+                best = (cost, off);
+            }
+        }
+        let target = tp + side(td) * best.1;
+
+        // --- Steering ---
+        let diff = wrap(ang(target - self.pos) - self.angle);
+        // Weak drivers wander about and react less sharply.
+        let wobble =
+            (self.pos.x * 0.043 + self.pos.y * 0.061).sin() * (0.3 * (1.0 - skill) + me.twitch);
+        let steer = (diff * (2.0 + 1.5 * skill) * (1.0 + me.twitch) + wobble).clamp(-1.0, 1.0);
+
+        // --- Pedals ---
+        // Less confident drivers cruise a little below what the car can do on the straights.
+        let cruise =
+            (0.68 + 0.32 * skill) * self.top_speed() * track.surface_at(self.pos).handling().0;
+        let want = limit.min(cruise);
+        let pointing_wrong = diff.abs() > 1.2 && self.speed > 60.0;
+        let brake = !self.air && (self.speed > want + 12.0 || pointing_wrong);
+        let throttle = if brake || self.speed > want {
+            0.0
+        } else if diff.abs() > 0.9 && self.speed > 90.0 {
+            // Ease off to tighten a sharp turn (never when slow, or a steep hill could stall it).
+            0.6
+        } else {
+            1.0
+        };
+
+        // --- Nitro: fire it with a clear road ahead. ---
+        let mut nitro = false;
+        // A hoarder sits on it until the final lap.
+        let saving = me.hoard && self.lap + 1 < LAPS;
+        if self.nitro_fuel > 0.0
+            && !saving
+            && !self.air
+            && !brake
+            && self.speed > 0.5 * self.top_speed()
+        {
+            let boosted = self.top_speed() * (1.4 + 0.05 * self.upgrades.boost as f32);
+            let clear =
+                plan(boosted * 1.2 * me.nitro_reach) > boosted * (1.1 - 0.15 * skill) / me.brave;
+            if self.boosting {
+                nitro = clear || skill < 0.3; // keep it lit until the straight runs out
+            } else if me.ram
+                && cars.iter().any(|o| {
+                    let rel = o.pos - self.pos;
+                    !std::ptr::eq(o, self)
+                        && (20.0..90.0).contains(&rel.dot(d0))
+                        && rel.dot(side(d0)).abs() < 20.0
+                })
+            {
+                nitro = rand::gen_range(0.0, 1.0) < 0.05 + 0.2 * skill; // ram them
+            } else if clear {
+                // Experts light it as soon as there is room; beginners now and then.
+                nitro = rand::gen_range(0.0, 1.0) < 0.01 + 0.3 * skill * skill;
+            } else {
+                nitro = rand::gen_range(0.0, 1.0) < 0.0015 * (1.0 - skill);
+            }
+        }
+        AiInput {
+            throttle,
+            steer,
+            brake,
+            nitro,
+        }
     }
 
     /// Race progress used for ranking: laps, then waypoints, then closeness to the next one.
@@ -1326,11 +1623,6 @@ mod tests {
         while c.burn_nitro(1.0) {}
         assert_eq!(c.nitro_fuel, 0.0);
         assert!(!c.burn_nitro(0.1), "an empty tank gives no boost");
-        c.use_nitro();
-        assert_eq!(
-            c.nitro_burst, 0.0,
-            "AI cannot start a burst on an empty tank"
-        );
     }
 
     #[test]
@@ -1365,5 +1657,201 @@ mod tests {
         let mut above = vec![car_at(vec2(0.0, 0.0), 0.0), car_at(vec2(5.0, 0.0), 0.0)];
         above[1].z = 20.0;
         assert!(collide(&mut above).is_empty());
+    }
+
+    /// Run a full race of identical stock cars driven by AI of different skill, the same way the
+    /// game does (traffic, knocks, nitro). Returns each car's finishing time.
+    fn race(seed: u64, drivers: &[(f32, Personality)]) -> Vec<f32> {
+        rand::srand(seed);
+        let track = Track::generate();
+        let p0 = track.points[0];
+        let dir = (track.points[1] - p0).normalize();
+        let nrm = vec2(-dir.y, dir.x);
+        let mut cars: Vec<Car> = drivers
+            .iter()
+            .enumerate()
+            .map(|(i, &(skill, personality))| {
+                let at = p0 - dir * (20.0 + 28.0 * (i / 2) as f32)
+                    + nrm * if i % 2 == 0 { -16.0 } else { 16.0 };
+                let mut c = car_at(at, dir.y.atan2(dir.x));
+                c.skill = skill;
+                c.personality = personality;
+                c
+            })
+            .collect();
+        let mut times = vec![f32::INFINITY; cars.len()];
+        let dt = 1.0 / 60.0;
+        let mut t = 0.0;
+        while t < 400.0 && times.iter().any(|t| t.is_infinite()) {
+            for i in 0..cars.len() {
+                let ai = cars[i].ai_controls(&track, &cars);
+                let c = &mut cars[i];
+                if ai.brake {
+                    c.brake(dt);
+                }
+                if ai.nitro {
+                    c.burn_nitro(dt);
+                }
+                c.update(dt, ai.throttle, ai.steer, &track);
+                if c.lap >= LAPS && c.place.is_none() {
+                    c.place = Some(1);
+                    times[i] = t;
+                }
+            }
+            collide(&mut cars);
+            t += dt;
+        }
+        times
+    }
+
+    #[test]
+    fn ai_finishes_races_and_skill_decides_the_order() {
+        let _guard = rand::test_lock();
+        let mut total = [0.0; 3];
+        for seed in [2u64, 5, 11] {
+            let s = Personality::Steady;
+            let times = race(seed, &[(0.0, s), (0.5, s), (1.0, s), (1.0, s)]);
+            for (i, t) in times.iter().enumerate() {
+                assert!(t.is_finite(), "seed {seed}: car {i} never finished");
+            }
+            for k in 0..3 {
+                total[k] += times[k];
+            }
+        }
+        assert!(
+            total[0] > total[1] && total[1] > total[2],
+            "better drivers should be faster in the same car: {total:?}"
+        );
+    }
+
+    /// Every style of driver gets round, even in a pack (seeds 1 and 7 once left a car stalled
+    /// on a steep climb).
+    #[test]
+    fn every_personality_finishes_in_traffic() {
+        let _guard = rand::test_lock();
+        use Personality::*;
+        for seed in [1u64, 7] {
+            let grid = [
+                (0.9, Jammin),
+                (0.9, Steady),
+                (0.9, Madman),
+                (0.9, Hurricane),
+            ];
+            let times = race(seed, &grid);
+            for (t, (_, p)) in times.iter().zip(grid) {
+                assert!(t.is_finite(), "seed {seed}: {p:?} never finished");
+            }
+        }
+    }
+
+    #[test]
+    fn jammin_saves_nitro_for_the_last_lap() {
+        let _guard = rand::test_lock();
+        rand::srand(4);
+        let track = Track::generate();
+        let p0 = track.points[0];
+        let dir = (track.points[1] - p0).normalize();
+        let mut c = car_at(p0 - dir * 20.0, dir.y.atan2(dir.x));
+        c.personality = Personality::Jammin;
+        let full = c.nitro_fuel;
+        let dt = 1.0 / 60.0;
+        for _ in 0..60 * 400 {
+            if c.lap + 1 >= LAPS {
+                break;
+            }
+            let ai = c.ai_controls(&track, &[]);
+            if ai.nitro {
+                c.burn_nitro(dt);
+            }
+            c.update(dt, ai.throttle, ai.steer, &track);
+        }
+        assert_eq!(c.lap + 1, LAPS, "reached the last lap");
+        assert_eq!(c.nitro_fuel, full, "no nitro burnt before the last lap");
+    }
+
+    /// The autopilot drives the player's car as well as a rival drives theirs. (The player's lap
+    /// counter ticks waypoints off early round sharp bends, which once made it turn in too soon.)
+    #[test]
+    fn autopilot_drives_the_player_car_like_a_rival() {
+        let _guard = rand::test_lock();
+        let mut times = [0.0; 2];
+        for (slot, player) in [false, true].into_iter().enumerate() {
+            for seed in [1u64, 3, 6] {
+                rand::srand(seed);
+                let track = Track::generate();
+                let p0 = track.points[0];
+                let dir = (track.points[1] - p0).normalize();
+                let mut c = car_at(p0 - dir * 20.0, dir.y.atan2(dir.x));
+                c.is_player = player;
+                let dt = 1.0 / 60.0;
+                let mut t = 0.0;
+                while c.lap < 2 && t < 300.0 {
+                    let ai = c.ai_controls(&track, &[]);
+                    if ai.brake {
+                        c.brake(dt);
+                    }
+                    c.update(dt, ai.throttle, ai.steer, &track);
+                    t += dt;
+                }
+                times[slot] += t;
+            }
+        }
+        assert!(
+            times[1] < times[0] * 1.05,
+            "player car on autopilot is much slower than a rival: {times:?}"
+        );
+    }
+
+    /// Tuning aid: total race times per personality at the same skill, alone and in a pack.
+    /// They should stay within a few percent of each other. `cargo test --release -- --ignored`
+    #[test]
+    #[ignore]
+    fn bench_personalities() {
+        let _guard = rand::test_lock();
+        use Personality::*;
+        let all = [Steady, Madman, Hurricane, Jammin];
+        for skill in [0.3, 0.9] {
+            // Each personality alone, then all four in one race (rotating grid slots).
+            let mut alone = [0.0; 4];
+            let mut together = [0.0; 4];
+            for seed in 1..=8u64 {
+                for (k, &p) in all.iter().enumerate() {
+                    alone[k] += race(seed, &[(skill, p)])[0];
+                }
+                let r = seed as usize % 4;
+                let grid: Vec<_> = (0..4).map(|i| (skill, all[(i + r) % 4])).collect();
+                let t = race(seed, &grid);
+                for i in 0..4 {
+                    together[(i + r) % 4] += t[i];
+                }
+            }
+            println!(
+                "skill {skill}: alone {alone:?}
+           together {together:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ai_uses_its_nitro() {
+        let _guard = rand::test_lock();
+        rand::srand(3);
+        let track = Track::generate();
+        let p0 = track.points[0];
+        let dir = (track.points[1] - p0).normalize();
+        let mut c = car_at(p0 - dir * 20.0, dir.y.atan2(dir.x));
+        let full = c.nitro_fuel;
+        let dt = 1.0 / 60.0;
+        for _ in 0..60 * 60 {
+            let ai = c.ai_controls(&track, &[]);
+            if ai.nitro {
+                c.burn_nitro(dt);
+            }
+            c.update(dt, ai.throttle, ai.steer, &track);
+        }
+        assert!(
+            c.nitro_fuel < full,
+            "an expert should boost somewhere in a minute"
+        );
     }
 }
