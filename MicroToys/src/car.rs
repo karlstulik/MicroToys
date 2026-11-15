@@ -28,7 +28,14 @@ pub struct Car {
     pub place: Option<usize>, // 1-based finishing position
     pub nitro_charges: u32,
     pub nitro_timer: f32,
+    /// Height of the car's wheels, its vertical speed, and whether it is off the ground.
+    pub z: f32,
+    pub vz: f32,
+    pub air: bool,
 }
+
+/// Downward pull on a car in the air (px/s^2).
+const AIR_G: f32 = 260.0;
 
 impl Car {
     pub fn new(pos: Vec2, angle: f32, color: Color, is_player: bool, upgrades: Upgrades) -> Self {
@@ -44,6 +51,9 @@ impl Car {
             place: None,
             nitro_charges: 3 + upgrades.nitro,
             nitro_timer: 0.0,
+            z: 0.0,
+            vz: 0.0,
+            air: false,
         }
     }
 
@@ -82,19 +92,24 @@ impl Car {
             top *= 0.45; // verge drag
         }
 
-        if self.speed > top {
-            self.speed -= 300.0 * dt;
-        } else {
-            self.speed += acc * throttle * dt;
+        let ground_before = track.height_at(self.pos);
+        if !self.air {
+            if self.speed > top {
+                self.speed -= 300.0 * dt;
+            } else {
+                self.speed += acc * throttle * dt;
+            }
+            self.speed -= 60.0 * dt * (1.0 - throttle); // coast friction
+            self.speed = self.speed.max(0.0);
+
+            // Hills: climbing slows the car, rolling downhill speeds it up.
+            let heading = vec2(self.angle.cos(), self.angle.sin());
+            let slope = track.slope_at(self.pos, heading).clamp(-0.5, 0.5);
+            self.speed = (self.speed - slope * GRAVITY * dt).max(0.0);
         }
-        self.speed -= 60.0 * dt * (1.0 - throttle); // coast friction
-        self.speed = self.speed.max(0.0);
 
-        // Hills: climbing slows the car, rolling downhill speeds it up.
-        let heading = vec2(self.angle.cos(), self.angle.sin());
-        self.speed = (self.speed - track.slope_at(self.pos, heading) * GRAVITY * dt).max(0.0);
-
-        let grip = (self.speed / 80.0).clamp(0.0, 1.0) * surf_grip;
+        // No steering or grip while in the air.
+        let grip = if self.air { 0.0 } else { (self.speed / 80.0).clamp(0.0, 1.0) * surf_grip };
         self.angle += steer * self.turn_rate() * grip * dt;
         self.pos += vec2(self.angle.cos(), self.angle.sin()) * self.speed * dt;
 
@@ -114,6 +129,20 @@ impl Car {
                 diff += std::f32::consts::TAU;
             }
             self.angle += diff * (6.0 * dt).min(1.0);
+        }
+
+        // Fly or stick to the road: if the road falls away faster than gravity pulls the car down
+        // (off the end of a ramp) it leaves the ground; otherwise it follows the road.
+        let ground = track.height_at(self.pos);
+        let z_new = self.z + self.vz * dt - 0.5 * AIR_G * dt * dt;
+        if z_new > ground + 0.8 {
+            self.z = z_new;
+            self.vz -= AIR_G * dt;
+            self.air = true;
+        } else {
+            self.z = ground;
+            self.vz = ((ground - ground_before) / dt.max(1e-3)).clamp(-200.0, 250.0);
+            self.air = false;
         }
 
         // Waypoint / lap tracking.
@@ -167,14 +196,16 @@ impl Car {
             let back = ground[3] * (1.0 - v) + ground[2] * v;
             back * (1.0 - u) + front * u
         };
+        // How far the car is above the road (zero unless it is in the air).
+        let lift = (self.z - track.height_at(self.pos)).max(0.0);
         let pt = |l: f32, w: f32, h: f32| {
             let p = world(l, w);
-            vec3(p.x, p.y, ground_at(l, w) + h)
+            vec3(p.x, p.y, ground_at(l, w) + h + lift)
         };
         let shade = |k: f32| Color::new(self.color.r * k, self.color.g * k, self.color.b * k, 1.0);
 
         // Shadow, cast away from the light.
-        let sh: Vec<Vec3> = corners.iter().map(|&(l, w)| pt(l, w, 0.6) + vec3(4.0, 4.0, 0.0)).collect();
+        let sh: Vec<Vec3> = corners.iter().map(|&(l, w)| pt(l, w, 0.6 - lift) + vec3(4.0, 4.0, 0.0)).collect();
         draw_poly(&sh, Color::new(0.0, 0.0, 0.0, 0.35));
 
         for i in 0..4 {

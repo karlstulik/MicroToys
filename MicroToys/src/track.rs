@@ -13,15 +13,15 @@ use macroquad::prelude::*;
 /// Size of one piece in pixels, and the grid size (8 x 5 pieces fills a 1024 x 640 window).
 pub const PIECE: usize = 128;
 pub const COLS: usize = 8;
-pub const ROWS: usize = 5;
+pub const ROWS: usize = 7;
 pub const SCREEN_W: f32 = (COLS * PIECE) as f32;
 pub const SCREEN_H: f32 = (ROWS * PIECE) as f32;
 
 /// Angled view: world y is squashed with perspective (far = narrower), and anything with a
 /// height is lifted up the screen.
 pub const WALL_H: f32 = 16.0;
-const VIEW_TOP: f32 = 70.0; // screen y of the far edge of the map
-const VIEW_H: f32 = 450.0; // screen height of the whole map
+const VIEW_TOP: f32 = 90.0; // screen y of the far edge of the map
+const VIEW_H: f32 = 600.0; // screen height of the whole map
 const FAR_SCALE: f32 = 0.62; // width of the far edge relative to the near edge
 
 /// How hard gravity pulls cars along slopes (px/s^2 per unit of slope).
@@ -466,7 +466,7 @@ fn dvec(d: usize) -> Vec2 {
 /// or inwards into free cells to make it wander.
 fn random_loop() -> Vec<(i32, i32)> {
     let mut path: Vec<(i32, i32)> = vec![];
-    let (x0, x1, y0, y1) = (1, COLS as i32 - 2, 1, ROWS as i32 - 2);
+    let (x0, x1, y0, y1) = (0, COLS as i32 - 1, 0, ROWS as i32 - 1);
     for x in x0..x1 {
         path.push((x, y0));
     }
@@ -480,7 +480,7 @@ fn random_loop() -> Vec<(i32, i32)> {
         path.push((x0, y));
     }
 
-    for _ in 0..rand::gen_range(16, 40) {
+    for _ in 0..rand::gen_range(40, 80) {
         let i = rand::gen_range(0, path.len());
         let (a, b) = (path[i], path[(i + 1) % path.len()]);
         let d = dir_of(a, b);
@@ -507,25 +507,29 @@ struct Land {
 
 impl Land {
     fn new() -> Self {
-        let bumps = |count: usize, rlo: f32, rhi: f32, hlo: f32, hhi: f32| -> Vec<(Vec2, f32, f32)> {
-            (0..count).map(|_| (vec2(rand::gen_range(0.0, SCREEN_W), rand::gen_range(0.0, SCREEN_H)), rand::gen_range(rlo, rhi), rand::gen_range(hlo, hhi))).collect()
+        // `(ylo, yhi)` is the stretch of the map (as a fraction of its depth) the bumps may sit in.
+        let bumps = |count: usize, rlo: f32, rhi: f32, hlo: f32, hhi: f32, ylo: f32, yhi: f32| -> Vec<(Vec2, f32, f32)> {
+            (0..count).map(|_| (vec2(rand::gen_range(0.0, SCREEN_W), rand::gen_range(ylo, yhi) * SCREEN_H), rand::gen_range(rlo, rhi), rand::gen_range(hlo, hhi))).collect()
         };
+        // Hills sit towards the back of the map and dips towards the front, so a low stretch of
+        // road is never hidden behind a higher one in front of it.
         Land {
             phases: (rand::gen_range(0.0, 6.28f32), rand::gen_range(0.0, 6.28f32), rand::gen_range(0.0, 6.28f32)),
-            hills: bumps(rand::gen_range(8, 13), 100.0, 230.0, 40.0, 120.0),
-            dips: bumps(rand::gen_range(3, 6), 60.0, 130.0, 25.0, 55.0),
+            hills: bumps(rand::gen_range(8, 13), 100.0, 230.0, 60.0, 170.0, 0.0, 0.7),
+            dips: bumps(rand::gen_range(3, 6), 60.0, 130.0, 25.0, 55.0, 0.55, 1.0),
         }
     }
 
     /// Ground height at a point if there were no road.
     fn natural(&self, p: Vec2) -> f32 {
         let (f1, f2, f3) = self.phases;
-        let broad = 20.0 * ((p.x * 0.007 + f1).sin() * (p.y * 0.010 + f2).cos() + 0.4 * (p.x * 0.019 + p.y * 0.011 + f3).sin()) + 8.0;
+        let broad = 30.0 * ((p.x * 0.007 + f1).sin() * (p.y * 0.010 + f2).cos() + 0.4 * (p.x * 0.019 + p.y * 0.011 + f3).sin()) + 8.0
+            + 90.0 * (1.0 - p.y / SCREEN_H); // the whole map tilts: high at the back, low at the front
         let bump = |&(c, r, h): &(Vec2, f32, f32)| {
             let d = p.distance(c) / r;
             if d < 1.0 { h * (1.0 - d * d) * (1.0 - d * d) } else { 0.0 }
         };
-        let up = self.hills.iter().map(bump).sum::<f32>().min(110.0);
+        let up = self.hills.iter().map(bump).sum::<f32>().min(160.0);
         let down = self.dips.iter().map(bump).sum::<f32>().min(60.0);
         (broad + up - down).max(-SLAB_DEPTH * 0.6)
     }
@@ -597,6 +601,8 @@ struct Road {
     local: Vec<f32>,
     surface: Vec<Surface>,
     buckets: Buckets,
+    /// True on samples that are part of a jump ramp (painted with yellow stripes).
+    ramp: Vec<bool>,
 }
 
 impl Road {
@@ -779,8 +785,43 @@ fn build_road(parts: &[Part], land: &Land) -> Road {
         }
     }
 
+    // 6. Jump ramps: a gentle wedge up followed by a sharp drop, on long straight runs well away
+    //    from the start line. Added last so the smoothing above does not flatten them.
+    const RAMP_LEN: usize = 9;
+    const RAMP_H: f32 = 30.0;
+    let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
+    let straight_run = |i: usize| {
+        let d0 = dir(i);
+        (0..=7).all(|s| {
+            let k = (i + n + s * 5) % n; // from 0 to 35 samples ahead
+            let kb = (i + n - s * 3) % n; // and 21 behind
+            part[k] != 0 && part[kb] != 0 && dir(k).dot(d0) > 0.998 && dir(kb).dot(d0) > 0.998
+        })
+    };
+    let mut order: Vec<usize> = (0..n).collect();
+    for k in (1..n).rev() {
+        order.swap(k, rand::gen_range(0, k + 1));
+    }
+    let mut starts: Vec<usize> = vec![];
+    for i in order {
+        let far = starts.iter().all(|&s| {
+            let gap = (i as i32 - s as i32).unsigned_abs() as usize;
+            gap.min(n - gap) > 45
+        });
+        if far && starts.len() < 4 && straight_run(i) {
+            starts.push(i);
+        }
+    }
+    let mut ramp = vec![false; n];
+    for &i in &starts {
+        for s in 0..=RAMP_LEN {
+            h[(i + s) % n] += RAMP_H * s as f32 / RAMP_LEN as f32;
+            ramp[(i + s) % n] = true;
+        }
+    }
+
     let surface = part.iter().map(|&p| parts[p].surface).collect();
-    Road { pos, nrm, h, part, local, surface, buckets }
+    Road { pos, nrm, h, part, local, surface, buckets, ramp }
 }
 
 // ---------------------------------------------------------------- land shaped around the road
@@ -790,7 +831,7 @@ const GCOLS: usize = SCREEN_W as usize / 16;
 const GROWS: usize = SCREEN_H as usize / 16;
 const WATER_H: f32 = -8.0; // water surface height
 /// How far down the slab of earth goes, shown in the cross-section along the front edge.
-const SLAB_DEPTH: f32 = 80.0;
+const SLAB_DEPTH: f32 = 190.0;
 /// The land sits at the road's height out to here (just past the barriers)...
 const ROAD_FLAT: f32 = ROAD_HALF + BARRIER + 8.0;
 /// ...and eases back to its natural height over this much further.
@@ -836,7 +877,7 @@ fn land_height(p: Vec2, land: &Land, road: &Road, in_pit: bool) -> f32 {
 /// camera) and higher up are nearer. The ratio matches the view's tilt, so every pixel ends up
 /// showing whatever is truly in front.
 pub fn depth_z(p: Vec2, h: f32) -> f32 {
-    ((p.y + 0.87 * h) - 350.0) / 700.0
+    ((p.y + 0.87 * h) - SCREEN_H * 0.55) / (SCREEN_H * 1.1)
 }
 
 fn vertex(v: Vec3, col: Color) -> Vertex {
@@ -982,7 +1023,7 @@ fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Bui
     ];
     let wave = (rand::gen_range(0.0, 6.28f32), rand::gen_range(0.0, 6.28f32));
     let layers = |x: f32, top: f32| {
-        let mut z = [top, top - 6.0, top - 26.0, -14.0 + 7.0 * (x * 0.012 + wave.0).sin(), -44.0 + 7.0 * (x * 0.017 + wave.1).sin(), -SLAB_DEPTH];
+        let mut z = [top, top - 6.0, top - 34.0, -50.0 + 9.0 * (x * 0.012 + wave.0).sin(), -105.0 + 9.0 * (x * 0.017 + wave.1).sin(), -SLAB_DEPTH];
         for i in 1..z.len() {
             z[i] = z[i].min(z[i - 1]); // layers never poke above the one over them
         }
@@ -1094,6 +1135,10 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Image
                     // Darker edges where the road meets the barriers.
                     let edge = ((signed.abs() - (ROAD_HALF - 8.0)) / 8.0).clamp(0.0, 1.0);
                     c = scale_px(c, 1.0 - 0.25 * edge);
+                    // Jump ramps get yellow warning stripes.
+                    if road.ramp[seg] && seg % 2 == 0 {
+                        c = mix_px(c, [240, 200, 30, 255], 0.7);
+                    }
                 }
                 c
             } else if d < ROAD_HALF + BARRIER {

@@ -28,7 +28,7 @@ struct Game {
 }
 
 fn window_conf() -> Conf {
-    Conf { window_title: "MicroToys".to_string(), window_width: 1024, window_height: 640, ..Default::default() }
+    Conf { window_title: "MicroToys".to_string(), window_width: 1024, window_height: 880, ..Default::default() }
 }
 
 impl Game {
