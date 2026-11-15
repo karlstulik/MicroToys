@@ -56,6 +56,16 @@ struct Splat {
     total: f32,
 }
 
+/// A hot spark thrown back from a nitro flame.
+struct Spark {
+    pos: Vec2,
+    z: f32,
+    vel: Vec2,
+    vz: f32,
+    life: f32,
+    col: Color,
+}
+
 const DROP_G: f32 = 340.0;
 const MAX_DROPS: usize = 300;
 const MAX_RIPPLES: usize = 90;
@@ -70,6 +80,7 @@ pub struct Fx {
     drops: Vec<Drop>,
     ripples: Vec<Ripple>,
     splats: VecDeque<Splat>,
+    sparks: Vec<Spark>,
     /// How wet each car's tyres are (1 straight out of a puddle, drying to 0).
     wet: Vec<f32>,
 }
@@ -95,7 +106,7 @@ fn track_colour(s: Surface, alpha: f32) -> Color {
 
 impl Fx {
     pub fn new() -> Self {
-        Fx { puffs: vec![], marks: VecDeque::new(), drops: vec![], ripples: vec![], splats: VecDeque::new(), wet: vec![] }
+        Fx { puffs: vec![], marks: VecDeque::new(), drops: vec![], ripples: vec![], splats: VecDeque::new(), sparks: vec![], wet: vec![] }
     }
 
     pub fn clear(&mut self) {
@@ -104,6 +115,7 @@ impl Fx {
         self.drops.clear();
         self.ripples.clear();
         self.splats.clear();
+        self.sparks.clear();
         self.wet.clear();
     }
 
@@ -170,6 +182,14 @@ impl Fx {
             p.vz *= 1.0 - 1.5 * dt;
         }
         self.puffs.retain(|p| p.life > 0.0);
+
+        for p in &mut self.sparks {
+            p.life -= dt;
+            p.pos += p.vel * dt;
+            p.z += p.vz * dt;
+            p.vz -= 120.0 * dt;
+        }
+        self.sparks.retain(|p| p.life > 0.0);
 
         // Wet tracks and splats dry out.
         for m in self.marks.iter_mut() {
@@ -250,6 +270,27 @@ impl Fx {
                 self.wet[ci] = (self.wet[ci] - dt / 3.0).max(track.wetness(car.pos) * 0.6);
             }
             let wet = self.wet[ci];
+
+            // Nitro: fire and sparks streaming back from the exhaust (blue-white with Boost upgrades).
+            if car.boosting {
+                let hot = car.upgrades.boost as f32 / 5.0;
+                let n = 90.0 * dt;
+                let count = n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;
+                let base = car.pos - fwd * 14.0;
+                let z0 = track.height_at(car.pos) + car.z + 4.0;
+                for _ in 0..count {
+                    let v = -fwd * (car.speed * 0.4 + rand::gen_range(80.0, 170.0)) + side * rand::gen_range(-30.0, 30.0);
+                    let g = rand::gen_range(0.45, 1.0);
+                    let col = Color::new(1.0 - 0.6 * hot * g, g * (0.8 + 0.2 * hot), 0.15 + 0.85 * hot + 0.4 * g * (1.0 - hot), 1.0);
+                    if self.sparks.len() < 400 {
+                        self.sparks.push(Spark { pos: base, z: z0 + rand::gen_range(-2.0, 2.0), vel: v, vz: rand::gen_range(-10.0, 30.0), life: rand::gen_range(0.15, 0.4), col });
+                    }
+                }
+                // A puff of heat haze/smoke behind the flame.
+                if rand::gen_range(0.0, 1.0) < 0.5 {
+                    self.puff(base - fwd * 8.0, z0, -fwd * car.speed * 0.2, Color::new(1.0, 0.7 - 0.3 * hot, 0.3 + 0.7 * hot, 1.0), rand::gen_range(2.5, 4.0));
+                }
+            }
             if car.air || car.speed < 25.0 {
                 car.trail = None;
                 continue;
@@ -257,7 +298,7 @@ impl Fx {
 
             // How hard the tyres are working: sliding round corners, or pulling away.
             let slide = (car.steer.abs() * car.speed / 200.0).clamp(0.0, 1.0);
-            let boost = if car.nitro_timer > 0.0 { 0.5 } else { 0.0 };
+            let boost = if car.boosting { 0.5 } else { 0.0 };
             let off_road = if track.on_track(car.pos) { 0.0 } else { 0.4 };
             let work = (slide + boost + off_road).min(1.0);
 
@@ -335,7 +376,7 @@ impl Fx {
             }
 
             // Dust: plenty on loose ground, only when sliding on asphalt.
-            let rate = 45.0 * (car.speed / 230.0) * if loose { 0.6 + work } else { work * 0.8 };
+            let rate = 45.0 * (car.speed / 230.0) * if loose { 0.6 + work } else { work * 0.15 };
             let n = rate * dt;
             let count = n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;
             for _ in 0..count {
@@ -418,6 +459,15 @@ impl Fx {
                 })
                 .collect();
             draw_poly(out, &ring, bead);
+        }
+        for p in &self.sparks {
+            let head = vec3(p.pos.x, p.pos.y, p.z);
+            let tail = vec3(p.pos.x - p.vel.x * 0.06, p.pos.y - p.vel.y * 0.06, p.z - p.vz * 0.06);
+            let dir = vec2(head.x - tail.x, head.y - tail.y - (head.z - tail.z));
+            let across = vec2(-dir.y, dir.x).normalize_or_zero() * 0.9;
+            let w = vec3(across.x, across.y, 0.0);
+            let a = (p.life / 0.2).min(1.0);
+            draw_poly(out, &[tail, head - w, head + w], Color::new(p.col.r, p.col.g, p.col.b, a));
         }
         for p in &self.puffs {
             let age = 1.0 - p.life / p.total;

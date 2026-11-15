@@ -1,4 +1,4 @@
-use crate::gfx::{Color, GMesh, ORANGE};
+use crate::gfx::{rng as rand, Color, GMesh, ORANGE};
 use crate::track::{draw_poly, draw_poly_shaded, Track, GRAVITY};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 
@@ -58,8 +58,14 @@ pub struct Car {
     pub next_wp: usize,
     pub lap: u32,
     pub place: Option<usize>, // 1-based finishing position
-    pub nitro_charges: u32,
+    /// Nitro left, in seconds of burn. Only drains while the boost is being held.
+    pub nitro_fuel: f32,
+    /// Nonzero while boosting this frame (also set by the shop to show off the flame).
     pub nitro_timer: f32,
+    /// Whether the boost was on in the last update (what the flame and sparks follow).
+    pub boosting: bool,
+    /// AI cars hold the boost for this many more seconds.
+    pub nitro_burst: f32,
     /// Height of the car's wheels, its vertical speed, and whether it is off the ground.
     pub z: f32,
     pub vz: f32,
@@ -80,6 +86,8 @@ pub struct Car {
     pub roll: f32,
     /// The road segment the car is on (see `Track::follow`); None until first placed.
     pub seg: Option<usize>,
+    /// AI driver skill, 0 (easy) ..= 1 (expert). Sets pace, steering sharpness and nitro use.
+    pub skill: f32,
 }
 
 /// Downward pull on a car in the air (px/s^2).
@@ -97,8 +105,10 @@ impl Car {
             next_wp: 1,
             lap: 0,
             place: None,
-            nitro_charges: 3 + upgrades.nitro,
+            nitro_fuel: (3 + upgrades.nitro) as f32 * (1.5 + 0.25 * upgrades.boost as f32),
             nitro_timer: 0.0,
+            boosting: false,
+            nitro_burst: 0.0,
             z: 0.0,
             vz: 0.0,
             air: false,
@@ -111,6 +121,7 @@ impl Car {
             pitch: 0.0,
             roll: 0.0,
             seg: None,
+            skill: 1.0,
         }
     }
 
@@ -122,6 +133,11 @@ impl Car {
     }
     fn turn_rate(&self) -> f32 {
         2.6 * (1.0 + 0.10 * self.upgrades.tires as f32)
+    }
+
+    /// Fraction of full speed an AI driver of this skill manages.
+    fn pace(&self) -> f32 {
+        0.70 + 0.30 * self.skill
     }
 
     /// Where the car is going, including any drift from being knocked.
@@ -141,20 +157,57 @@ impl Car {
         self.spin = (self.spin + (r.x * dv.y - r.y * dv.x) * 0.04).clamp(-3.0, 3.0);
     }
 
+    /// Seconds of nitro one full "charge" holds.
+    fn nitro_per_charge(&self) -> f32 {
+        1.5 + 0.25 * self.upgrades.boost as f32
+    }
+
+    /// Nitro left, in charges (for the HUD).
+    pub fn nitro_charges(&self) -> f32 {
+        self.nitro_fuel / self.nitro_per_charge()
+    }
+
+    /// Boost for this frame, burning fuel; call every frame the button is held. Returns false when empty.
+    pub fn burn_nitro(&mut self, dt: f32) -> bool {
+        if self.nitro_fuel <= 0.0 {
+            return false;
+        }
+        self.nitro_fuel = (self.nitro_fuel - dt).max(0.0);
+        self.nitro_timer = dt.max(1e-4);
+        true
+    }
+
+    /// AI: hold the boost for one charge's worth (or whatever is left).
     pub fn use_nitro(&mut self) {
-        if self.nitro_charges > 0 && self.nitro_timer <= 0.0 {
-            self.nitro_charges -= 1;
-            self.nitro_timer = 1.5 + 0.25 * self.upgrades.boost as f32;
+        if self.nitro_fuel > 0.0 && self.nitro_burst <= 0.0 {
+            self.nitro_burst = self.nitro_per_charge().min(self.nitro_fuel);
+        }
+    }
+
+    /// Apply the brakes for one frame (no effect while airborne).
+    pub fn brake(&mut self, dt: f32) {
+        if !self.air {
+            self.speed = (self.speed - 400.0 * dt).max(0.0);
         }
     }
 
     /// throttle in 0..=1, steer in -1..=1 (positive turns clockwise on screen).
     pub fn update(&mut self, dt: f32, throttle: f32, steer: f32, track: &Track) {
+        if self.nitro_burst > 0.0 {
+            self.nitro_burst = (self.nitro_burst - dt).max(0.0);
+            self.burn_nitro(dt);
+        }
         let boosting = self.nitro_timer > 0.0;
+        self.boosting = boosting;
         self.nitro_timer = (self.nitro_timer - dt).max(0.0);
 
         let mut top = self.top_speed();
         let mut acc = self.accel();
+        if !self.is_player {
+            let pace = self.pace();
+            top *= pace;
+            acc *= pace;
+        }
         if boosting {
             top *= 1.4 + 0.05 * self.upgrades.boost as f32;
             acc *= 2.5;
@@ -297,8 +350,11 @@ impl Car {
         while diff < -std::f32::consts::PI {
             diff += std::f32::consts::TAU;
         }
-        let steer = (diff * 2.5).clamp(-1.0, 1.0);
-        let throttle = if diff.abs() > 0.9 { 0.5 } else { 1.0 };
+        // Weak drivers react slowly, wander about and brake too much; experts are sharp.
+        let wobble = (self.pos.x * 0.043 + self.pos.y * 0.061).sin() * 0.35 * (1.0 - self.skill);
+        let steer = (diff * (1.6 + 0.9 * self.skill) + wobble).clamp(-1.0, 1.0);
+        let brake_at = 0.6 + 0.3 * self.skill;
+        let throttle = if diff.abs() > brake_at { 0.5 } else { 1.0 };
         (throttle, steer)
     }
 
@@ -426,19 +482,26 @@ impl Car {
             }
         }
 
-        if self.nitro_timer > 0.0 {
+        if self.boosting || self.nitro_timer > 0.0 {
             // Boost upgrades make the flame longer and hotter (orange towards blue).
             let b = u.boost as f32;
-            let len = 6.0 + 1.0 * b;
-            let flame: Vec<Vec3> = (0..8)
-                .map(|k| {
-                    let a = k as f32 * std::f32::consts::TAU / 8.0;
-                    pt(-HALF_LEN - len + len * a.cos(), 0.0, 4.0 + raise + (5.0 + 0.4 * b) * a.sin())
-                })
-                .collect();
             let k = b / MAX_LEVEL as f32;
-            let col = Color::new(ORANGE.r + (0.35 - ORANGE.r) * k, ORANGE.g + (0.75 - ORANGE.g) * k, ORANGE.b + (1.0 - ORANGE.b) * k, 1.0);
-            draw_poly(opaque, &flame, col);
+            let mix = |c: Color, t: Color| Color::new(c.r + (t.r - c.r) * k, c.g + (t.g - c.g) * k, c.b + (t.b - c.b) * k, 1.0);
+            // Three nested, flickering layers: outer fire, bright middle, white-hot core.
+            let layers = [(1.0, 1.0, mix(ORANGE, Color::new(0.2, 0.5, 1.0, 1.0))), (0.7, 0.7, mix(Color::new(1.0, 0.85, 0.2, 1.0), Color::new(0.4, 0.8, 1.0, 1.0))), (0.4, 0.45, Color::new(1.0, 1.0, 0.95, 1.0))];
+            for (lk, wk, col) in layers {
+                let len = (12.0 + 1.5 * b) * lk * rand::gen_range(0.8, 1.25);
+                let wid = (5.0 + 0.4 * b) * wk;
+                // A teardrop: blunt at the exhaust, pointing back.
+                let flame: Vec<Vec3> = (0..8)
+                    .map(|j| {
+                        let a = j as f32 * std::f32::consts::TAU / 8.0;
+                        let t = (1.0 - a.cos()) * 0.5; // 0 at the exhaust, 1 at the tip
+                        pt(-HALF_LEN + 1.0 - len * t, 0.0, 4.0 + raise + wid * a.sin() * (1.0 - t * 0.7))
+                    })
+                    .collect();
+                draw_poly(opaque, &flame, col);
+            }
         }
     }
 }

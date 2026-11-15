@@ -46,6 +46,10 @@ enum Page {
     Main,
     Career,
     Options,
+    /// Quick play: choose how hard the rivals are.
+    Difficulty,
+    /// Key bindings.
+    Help,
 }
 
 #[derive(Resource)]
@@ -69,9 +73,13 @@ struct Game {
     menu_open: bool,
     /// The game is paused (Esc); nothing advances and progress is kept.
     paused: bool,
+    /// Highlighted pause-menu entry: 0 = Resume, 1 = Quit to main menu.
+    pause_sel: usize,
     /// Which menu page is showing.
     page: Page,
     mode: Mode,
+    /// Quick-play difficulty: 0 Easy, 1 Normal, 2 Hard.
+    difficulty: usize,
     career: Career,
     /// A career save file exists (checked when the menu opens).
     save_exists: bool,
@@ -91,6 +99,9 @@ struct Game {
     /// Mouse position in game (UI) pixels, and whether the left button was clicked this frame.
     mouse: Option<Vec2>,
     click: bool,
+    /// Race camera: zoom factor (1 = whole map) and the view centre in screen pixels.
+    zoom: f32,
+    cam: Vec2,
     /// Sounds queued by the game logic, played by `play_sfx`.
     sfx: Vec<sfx::Sfx>,
 }
@@ -107,6 +118,9 @@ const SHOP_COLS: usize = 4;
 const GRID_Y: f32 = 290.0;
 const RACE_BTN: (f32, f32) = (340.0, 60.0); // size
 const NEXT_BTN: (f32, f32, f32) = (380.0, 420.0, 60.0); // results screen button: y, w, h
+
+/// Pause menu entries as (text y, text size): Resume, Quit to main menu.
+const PAUSE_ITEMS: [(f32, f32); 2] = [(440.0, 40.0), (495.0, 40.0)];
 
 fn in_centered_rect(p: Vec2, y: f32, w: f32, h: f32) -> bool {
     let x = (SCREEN_W - w) / 2.0;
@@ -132,7 +146,14 @@ fn shop_hit(p: Vec2) -> Option<usize> {
     in_centered_rect(p, RACE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some(UPGRADE_COUNT)
 }
 
-const MENU_ITEMS: [&str; 4] = ["Quick Play", "Career", "Options", "Quit"];
+const MENU_ITEMS: [&str; 5] = ["Quick Play", "Career", "Options", "Help", "Quit"];
+const HELP_LINES: [&str; 5] = [
+    "Up: gas",
+    "Left / Right: steer",
+    "Shift: nitro",
+    "Ctrl: brake",
+    "+ / -: zoom",
+];
 const CUP_ROW_Y: f32 = 272.0;
 const CUP_ROW: (f32, f32, f32) = (112.0, 760.0, 98.0); // pitch, w, h
 const CUP_BACK_Y: f32 = 740.0;
@@ -145,6 +166,7 @@ fn cup_hit(p: Vec2) -> Option<usize> {
     }
     in_centered_rect(p, CUP_BACK_Y, 400.0, 56.0).then_some(CUPS.len())
 }
+const DIFFICULTIES: [&str; 3] = ["Easy", "Normal", "Hard"];
 const DISPLAY_MODES: [&str; 3] = ["Windowed", "Borderless Fullscreen", "Exclusive Fullscreen"];
 
 impl Game {
@@ -156,8 +178,14 @@ impl Game {
     fn menu_items(&self) -> Vec<String> {
         match self.page {
             Page::Main => MENU_ITEMS.iter().map(|s| s.to_string()).collect(),
+            Page::Help => vec!["Back".into()],
             Page::Career if self.save_exists => vec!["Continue Career".into(), "New Career (erases save)".into(), "Back".into()],
             Page::Career => vec!["New Career".into(), "Back".into()],
+            Page::Difficulty => {
+                let mut v: Vec<String> = DIFFICULTIES.iter().map(|s| s.to_string()).collect();
+                v.push("Back".into());
+                v
+            }
             Page::Options => {
                 let mut v: Vec<String> = DISPLAY_MODES.iter().enumerate().map(|(i, m)| if i == self.display { format!("{} (on)", m) } else { m.to_string() }).collect();
                 v.push("Back".into());
@@ -326,8 +354,10 @@ impl Game {
             menu: Some(0),
             menu_open: false,
             paused: false,
+            pause_sel: 0,
             page: Page::Main,
             mode: Mode::Quick,
+            difficulty: 1,
             career: Career::new(),
             save_exists: Career::exists(),
             save_info: String::new(),
@@ -340,6 +370,8 @@ impl Game {
             shop_last: 0,
             mouse: None,
             click: false,
+            zoom: 1.0,
+            cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
             sfx: vec![],
         };
         g.start_race();
@@ -465,6 +497,14 @@ impl Game {
                         self.page = Page::Main;
                         sel = 2;
                     }
+                    Page::Difficulty => {
+                        self.page = Page::Main;
+                        sel = 0;
+                    }
+                    Page::Help => {
+                        self.page = Page::Main;
+                        sel = 3;
+                    }
                 }
             }
         }
@@ -480,6 +520,19 @@ impl Game {
                         self.menu = Some(2);
                     }
                 }
+                Page::Help => {
+                    self.page = Page::Main;
+                    self.menu = Some(3);
+                }
+                Page::Difficulty => {
+                    if sel < DIFFICULTIES.len() {
+                        self.difficulty = sel;
+                        self.new_game();
+                    } else {
+                        self.page = Page::Main;
+                        self.menu = Some(0);
+                    }
+                }
                 Page::Career => {
                     let off = self.save_exists as usize;
                     if self.save_exists && sel == 0 {
@@ -492,7 +545,10 @@ impl Game {
                     }
                 }
                 Page::Main => match sel {
-                    0 => self.new_game(),
+                    0 => {
+                        self.page = Page::Difficulty;
+                        self.menu = Some(self.difficulty);
+                    }
                     1 => {
                         self.page = Page::Career;
                         self.save_exists = Career::exists();
@@ -502,6 +558,10 @@ impl Game {
                     2 => {
                         self.page = Page::Options;
                         self.menu = Some(self.display);
+                    }
+                    3 => {
+                        self.page = Page::Help;
+                        self.menu = Some(0);
                     }
                     _ => return true,
                 },
@@ -532,17 +592,25 @@ impl Game {
         self.cars.push(Car::new(slot(3), angle, GREEN, true, self.upgrades));
         for (i, (_, color)) in RIVALS.iter().enumerate() {
             // Rivals get a little stronger each race; in a career they follow the cup's difficulty.
-            let up = match (self.mode, self.career.active) {
+            let (up, skill) = match (self.mode, self.career.active) {
                 (Mode::Career, Some(cup)) if self.menu.is_none() => {
                     let lvl = career::rival_level(cup, self.career.race, i);
-                    Upgrades { accel: lvl, top_speed: lvl, tires: lvl, nitro: cup as u32 / 2, armor: cup as u32 / 2, ..Default::default() }
+                    (Upgrades { accel: lvl, top_speed: lvl, tires: lvl, nitro: cup as u32 / 2, armor: cup as u32 / 2, ..Default::default() }, career::rival_skill(cup, self.career.race, i))
                 }
                 _ => {
-                    let lvl = (self.race_no / 2 + i as u32) % 3;
-                    Upgrades { accel: lvl, top_speed: lvl, tires: lvl, ..Default::default() }
+                    // Quick play follows the chosen difficulty and still toughens up a little each race.
+                    let base = (self.race_no / 2 + i as u32) % 3;
+                    let (lvl, skill) = match self.difficulty {
+                        0 => (base / 2, 0.0),
+                        1 => (base, 0.5),
+                        _ => ((base + 2).min(car::MAX_LEVEL), 1.0),
+                    };
+                    let skill = (skill + 0.04 * self.race_no as f32 + 0.03 * i as f32).min(1.0);
+                    (Upgrades { accel: lvl, top_speed: lvl, tires: lvl, ..Default::default() }, skill)
                 }
             };
             let mut rival = Car::new(slot(i), angle, *color, false, up);
+            rival.skill = skill;
             rival.kind = (i + 1) % car::KINDS;
             self.cars.push(rival);
         }
@@ -570,12 +638,31 @@ impl Game {
         }
         if keys.just_pressed(KeyCode::Escape) {
             self.paused = !self.paused; // pause / resume, progress is kept
+            self.pause_sel = 0;
             return false;
         }
         if self.paused {
+            if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::ArrowUp) {
+                self.pause_sel = 1 - self.pause_sel;
+            }
+            let mut chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+            if let Some(p) = self.mouse {
+                if let Some(i) = PAUSE_ITEMS.iter().position(|&(y, size)| p.y >= y - size * 0.8 && p.y <= y + size * 0.3 && (p.x - SCREEN_W / 2.0).abs() < 260.0) {
+                    self.pause_sel = i;
+                    chosen |= self.click;
+                }
+            }
             if keys.just_pressed(KeyCode::KeyQ) {
-                self.paused = false;
-                self.open_menu(); // quit to the main menu (progress is lost)
+                self.pause_sel = 1;
+                chosen = true;
+            }
+            if chosen {
+                if self.pause_sel == 0 {
+                    self.paused = false;
+                } else {
+                    self.paused = false;
+                    self.open_menu(); // quit to the main menu (progress is lost)
+                }
             }
             return false;
         }
@@ -688,7 +775,8 @@ impl Game {
 
     /// Top of the button on the results screen (lower in a career, to make room for the standings).
     fn next_btn_y(&self) -> f32 {
-        if self.mode == Mode::Career { 500.0 } else { NEXT_BTN.0 }
+        // Pinned to the bottom of the screen, leaving room for the hint line beneath.
+        SCREEN_H - NEXT_BTN.2 - 60.0
     }
 
     fn cost(&self, level: u32) -> u32 {
@@ -698,14 +786,21 @@ impl Game {
     fn update_race(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
         let throttle = if keys.pressed(KeyCode::ArrowUp) { 1.0 } else { 0.0 };
         let steer = keys.pressed(KeyCode::ArrowRight) as i32 as f32 - keys.pressed(KeyCode::ArrowLeft) as i32 as f32;
-        if keys.just_pressed(KeyCode::Space) {
-            let before = self.cars[0].nitro_charges;
-            self.cars[0].use_nitro();
-            if self.cars[0].nitro_charges < before {
+        // Nitro burns only while Shift is held, so a quick tap spends just a little.
+        let shift = |k: &ButtonInput<KeyCode>| k.pressed(KeyCode::ShiftLeft) || k.pressed(KeyCode::ShiftRight);
+        if shift(keys) && self.menu.is_none() && self.cars[0].place.is_none() {
+            let fresh = keys.just_pressed(KeyCode::ShiftLeft) || keys.just_pressed(KeyCode::ShiftRight);
+            if self.cars[0].burn_nitro(dt) && fresh {
                 self.sfx.push(sfx::Sfx::Nitro { vol: 1.0 });
             }
         }
         let demo = self.menu.is_some();
+        let zin = keys.pressed(KeyCode::Equal) || keys.pressed(KeyCode::NumpadAdd);
+        let zout = keys.pressed(KeyCode::Minus) || keys.pressed(KeyCode::NumpadSubtract);
+        self.zoom = (self.zoom * (1.0 + 1.2 * dt * (zin as i32 - zout as i32) as f32)).clamp(1.0, 3.0);
+        if !demo && self.cars[0].place.is_none() && (keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight)) {
+            self.cars[0].brake(dt);
+        }
 
         for i in 0..self.cars.len() {
             let auto = self.cars[i].is_player && (demo || std::env::var("MICROTOYS_AUTO").is_ok()); // menu demo / debug autopilot
@@ -715,7 +810,7 @@ impl Game {
                 self.cars[i].update(dt, 0.0, 0.0, &self.track);
             } else {
                 self.cars[i].update(dt, t, s, &self.track);
-                if (i != 0 || demo) && self.cars[i].nitro_charges > 0 && rand::gen_range(0.0, 1.0) < 0.004 {
+                if (i != 0 || demo) && self.cars[i].nitro_fuel > 0.0 && self.cars[i].nitro_burst <= 0.0 && rand::gen_range(0.0, 1.0) < 0.001 + 0.003 * self.cars[i].skill {
                     self.cars[i].use_nitro();
                     let vol = self.loudness(self.cars[i].pos);
                     self.sfx.push(sfx::Sfx::Nitro { vol });
@@ -819,10 +914,17 @@ impl Game {
             let items = self.menu_items();
             match self.page {
                 Page::Options => out.push(Hud::CenterAt { s: "Display".into(), y: 380.0, size: 36.0, col: YELLOW }),
+                Page::Difficulty => out.push(Hud::CenterAt { s: "Difficulty".into(), y: 380.0, size: 36.0, col: YELLOW }),
                 Page::Career if self.save_exists => {
                     out.push(Hud::CenterAt { s: self.save_info.clone(), y: 380.0, size: 30.0, col: YELLOW });
                 }
                 Page::Career => out.push(Hud::CenterAt { s: "Race through four cups to become champion".into(), y: 380.0, size: 30.0, col: YELLOW }),
+                Page::Help => {
+                    out.push(Hud::CenterAt { s: "Controls".into(), y: 380.0, size: 36.0, col: YELLOW });
+                    for (i, line) in HELP_LINES.iter().enumerate() {
+                        out.push(Hud::CenterAt { s: line.to_string(), y: 520.0 + 30.0 * i as f32, size: 26.0, col: WHITE });
+                    }
+                }
                 Page::Main => {}
             }
             for (i, item) in items.iter().enumerate() {
@@ -836,8 +938,11 @@ impl Game {
         if self.paused {
             out.push(Hud::Dim(0.75));
             out.push(Hud::CenterAt { s: "PAUSED".into(), y: 360.0, size: 90.0, col: YELLOW });
-            out.push(Hud::CenterAt { s: "Esc: resume".into(), y: 440.0, size: 36.0, col: WHITE });
-            out.push(Hud::CenterAt { s: "Q: quit to main menu".into(), y: 490.0, size: 28.0, col: LIGHTGRAY });
+            for (i, label) in ["Resume", "Quit to main menu"].iter().enumerate() {
+                let (s, col) = if i == self.pause_sel { (format!("> {} <", label), WHITE) } else { (label.to_string(), LIGHTGRAY) };
+                out.push(Hud::CenterAt { s, y: PAUSE_ITEMS[i].0, size: PAUSE_ITEMS[i].1, col });
+            }
+            out.push(Hud::CenterAt { s: "Up/Down or mouse: choose   Enter/click: select   Esc: resume".into(), y: 580.0, size: 20.0, col: LIGHTGRAY });
             if self.mode == Mode::Career {
                 out.push(Hud::CenterAt { s: "Career progress is saved after every race".into(), y: 530.0, size: 22.0, col: LIGHTGRAY });
             }
@@ -852,11 +957,11 @@ impl Game {
         let career_cup = if self.mode == Mode::Career { self.career.active } else { None };
         if let Some(cup) = career_cup {
             let race = (self.career.race + 1).min(CUPS[cup].races);
-            out.push(t(format!("{} {}/{}  Lap {}/{}  Pos {}/4  Nitro {}  ${}", CUPS[cup].name, race, CUPS[cup].races, (player.lap + 1).min(LAPS), LAPS, pos, player.nitro_charges, self.money), 10.0, 24.0, 28.0, WHITE));
+            out.push(t(format!("{} {}/{}  Lap {}/{}  Pos {}/4  Nitro {}  ${}", CUPS[cup].name, race, CUPS[cup].races, (player.lap + 1).min(LAPS), LAPS, pos, player.nitro_charges().ceil() as u32, self.money), 10.0, 24.0, 28.0, WHITE));
         } else if self.mode == Mode::Career {
             out.push(t(format!("Career  ${}", self.money), 10.0, 24.0, 28.0, WHITE));
         } else {
-        out.push(t(format!("Race {}  Lap {}/{}  Pos {}/4  Nitro {}  ${}", self.race_no + 1, (player.lap + 1).min(LAPS), LAPS, pos, player.nitro_charges, self.money), 10.0, 24.0, 28.0, WHITE));
+        out.push(t(format!("Race {}  Lap {}/{}  Pos {}/4  Nitro {}  ${}", self.race_no + 1, (player.lap + 1).min(LAPS), LAPS, pos, player.nitro_charges().ceil() as u32, self.money), 10.0, 24.0, 28.0, WHITE));
         }
 
         match &self.state {
@@ -936,9 +1041,6 @@ impl Game {
                 out.push(Hud::Button { y: RACE_BTN_Y, w: RACE_BTN.0, h: RACE_BTN.1, label: "START RACE".into(), col: Color::new(0.1, 0.65, 0.25, 1.0), selected: sel });
                 out.push(Hud::CenterAt { s: "Arrows / mouse: select   Enter / click: buy".into(), y: RACE_BTN_Y + RACE_BTN.1 + 28.0, size: 22.0, col: LIGHTGRAY });
             }
-        }
-        if matches!(self.state, State::Countdown(_) | State::Race) {
-            out.push(t("Up: gas   Left/Right: steer   Space: nitro".into(), 10.0, 630.0, 22.0, LIGHTGRAY));
         }
         out
     }
@@ -1240,8 +1342,8 @@ fn sync_track(
 /// The scene is centred and zoomed so the whole circuit area is always visible; a window with a
 /// different shape shows extra land around it (up to the edge of the land, past which the view
 /// zooms in instead so no empty border ever shows). The UI is scaled to match.
-fn fit_view(windows: Query<&Window, With<PrimaryWindow>>, mut proj: Query<&mut Projection, Without<ShowCam>>, mut ui_scale: ResMut<UiScale>) {
-    let (Ok(w), Ok(mut proj)) = (windows.single(), proj.single_mut()) else { return };
+fn fit_view(windows: Query<&Window, With<PrimaryWindow>>, mut proj: Query<(&mut Projection, &mut Transform), (With<Camera3d>, Without<ShowCam>)>, mut ui_scale: ResMut<UiScale>, mut game: ResMut<Game>, time: Res<Time>) {
+    let (Ok(w), Ok((mut proj, mut tf))) = (windows.single(), proj.single_mut()) else { return };
     if w.width() < 1.0 || w.height() < 1.0 {
         return;
     }
@@ -1252,6 +1354,21 @@ fn fit_view(windows: Query<&Window, With<PrimaryWindow>>, mut proj: Query<&mut P
     let k = (vw / land_w).max(vh / land_h).max(1.0);
     vw /= k;
     vh /= k;
+    // Zoom in on the player's car (race only); the view pans after it, staying inside the base view.
+    let racing = game.menu.is_none() && matches!(game.state, State::Race | State::Countdown(_));
+    let zoom = if racing { game.zoom } else { 1.0 };
+    let home = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
+    let target = if racing && zoom > 1.0 { track::project3(game.cars[0].pos, game.cars[0].z) } else { home };
+    let follow = 1.0 - (-8.0 * time.delta_secs()).exp();
+    let cam = game.cam;
+    game.cam = cam + (target - cam) * follow;
+    let (bw, bh) = (vw, vh);
+    vw /= zoom;
+    vh /= zoom;
+    let (mx, my) = ((bw - vw) / 2.0, (bh - vh) / 2.0);
+    let c = Vec2::new(game.cam.x.clamp(home.x - mx, home.x + mx), game.cam.y.clamp(home.y - my, home.y + my));
+    tf.translation.x = c.x;
+    tf.translation.y = -c.y;
     if let Projection::Orthographic(o) = &mut *proj {
         o.scaling_mode = ScalingMode::Fixed { width: vw, height: vh };
     }

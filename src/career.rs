@@ -193,6 +193,13 @@ pub fn rival_level(cup: usize, race: u32, i: usize) -> u32 {
     (CUPS[cup].rival_lvl + [0, 1, 0][i % 3] + finale as u32).min(MAX_LEVEL)
 }
 
+/// AI driver skill (0..=1) of rival `i` (0..3) in race `race` of cup `cup`: Bronze rivals are
+/// beginners, the Champion Cup ones are experts, and each cup ramps up race by race.
+pub fn rival_skill(cup: usize, race: u32, i: usize) -> f32 {
+    let ramp = race as f32 / CUPS[cup].races as f32;
+    (cup as f32 * 0.28 + ramp * 0.12 + [0.0, 0.04, 0.02][i % 3]).clamp(0.0, 1.0)
+}
+
 /// Cash for finishing in `place` (1-based) in a race of cup `cup`.
 pub fn prize(cup: usize, place: usize) -> u32 {
     crate::PRIZES[(place - 1).min(crate::PRIZES.len() - 1)] * (2 + cup as u32) / 2

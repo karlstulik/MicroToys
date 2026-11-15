@@ -1006,9 +1006,9 @@ fn build_road(parts: &[Part], land: &mut Land) -> Road {
         if d0.x.abs() < 0.8 {
             return false;
         }
-        (0..=7).all(|s| {
-            let k = (i + n + s * 5) % n; // from 0 to 35 samples ahead
-            let kb = (i + n - s * 3) % n; // and 21 behind
+        (0..=11).all(|s| {
+            let k = (i + n + s * 5) % n; // from 0 to 55 samples ahead (the ramp spans 20 each way)
+            let kb = (i + n - s * 4) % n; // and 44 behind, so no corner touches a ramp
             part[k] != 0 && part[kb] != 0 && loose(k) && loose(kb) && dir(k).dot(d0) > 0.998 && dir(kb).dot(d0) > 0.998
         })
     };
