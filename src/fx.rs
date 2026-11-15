@@ -335,7 +335,8 @@ impl Fx {
                 let n = 90.0 * dt;
                 let count = n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;
                 let base = car.pos - fwd * 14.0;
-                let z0 = track.height_at(car.pos) + car.z + 4.0;
+                // car.z is already an absolute height (ground included); don't add the ground again.
+                let z0 = car.z.max(track.height_at(car.pos)) + 4.0 + 0.5 * car.upgrades.suspension as f32;
                 for _ in 0..count {
                     let v = -fwd * (car.speed * 0.4 + rand::gen_range(80.0, 170.0))
                         + side * rand::gen_range(-30.0, 30.0);
