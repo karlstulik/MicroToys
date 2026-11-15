@@ -1,10 +1,19 @@
 mod car;
 mod fx;
+mod gfx;
 mod track;
 
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::{OrthographicProjection, Projection};
+use bevy::image::ImageSampler;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::render::view::{DebandDither, Tonemapping};
 use car::*;
-use macroquad::prelude::*;
-use track::Track;
+use gfx::{rng as rand, Color, GMesh, BLUE, GREEN, LIGHTGRAY, RED, WHITE, YELLOW};
+use track::{Track, SCREEN_H, SCREEN_W};
 
 const PRIZES: [u32; 4] = [1000, 600, 300, 100];
 const RIVALS: [(&str, Color); 3] = [("Madman", RED), ("Hurricane", BLUE), ("Jammin'", YELLOW)];
@@ -17,6 +26,7 @@ enum State {
     Shop,
 }
 
+#[derive(Resource)]
 struct Game {
     track: Track,
     cars: Vec<Car>, // cars[0] is the player
@@ -27,10 +37,17 @@ struct Game {
     next_place: usize,
     last_prize: u32,
     fx: fx::Fx,
+    /// The track was replaced and its meshes need uploading.
+    track_dirty: bool,
 }
 
-fn window_conf() -> Conf {
-    Conf { window_title: "MicroToys".to_string(), window_width: 1024, window_height: 880, ..Default::default() }
+/// What to show on top of the scene.
+enum Hud {
+    Dim,
+    /// Text with its baseline at (x, y), like a classic 2D draw call.
+    Text { s: String, x: f32, y: f32, size: f32, col: Color },
+    /// Text centred across the window at a fixed height.
+    Center { s: String, size: f32 },
 }
 
 impl Game {
@@ -45,6 +62,7 @@ impl Game {
             next_place: 1,
             last_prize: 0,
             fx: fx::Fx::new(),
+            track_dirty: true,
         };
         g.start_race();
         g
@@ -52,9 +70,10 @@ impl Game {
 
     fn start_race(&mut self) {
         self.track = Track::generate(); // a new random map every race
+        self.track_dirty = true;
         let p0 = self.track.points[0];
         let dir = (self.track.points[1] - p0).normalize();
-        let nrm = vec2(-dir.y, dir.x);
+        let nrm = Vec2::new(-dir.y, dir.x);
         let angle = dir.y.atan2(dir.x);
         let slot = |i: usize| p0 - dir * (20.0 + 28.0 * (i / 2) as f32) + nrm * if i % 2 == 0 { -16.0 } else { 16.0 };
 
@@ -73,24 +92,23 @@ impl Game {
         self.state = State::Countdown(3.0);
     }
 
-    fn update(&mut self) {
-        let dt = get_frame_time().min(0.05);
+    fn update(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
         match self.state {
             State::Countdown(t) => {
                 let t = t - dt;
                 self.state = if t <= 0.0 { State::Race } else { State::Countdown(t) };
             }
-            State::Race => self.update_race(dt),
+            State::Race => self.update_race(dt, keys),
             State::Results => {
-                if is_key_pressed(KeyCode::Enter) {
+                if keys.just_pressed(KeyCode::Enter) {
                     self.state = State::Shop;
                 }
             }
             State::Shop => {
                 let costs = [self.cost(self.upgrades.accel), self.cost(self.upgrades.top_speed), self.cost(self.upgrades.tires), self.cost(self.upgrades.nitro)];
-                let keys = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4];
-                for (i, key) in keys.iter().enumerate() {
-                    if is_key_pressed(*key) && self.money >= costs[i] {
+                let digits = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4];
+                for (i, key) in digits.iter().enumerate() {
+                    if keys.just_pressed(*key) && self.money >= costs[i] {
                         let slot = match i {
                             0 => &mut self.upgrades.accel,
                             1 => &mut self.upgrades.top_speed,
@@ -103,7 +121,7 @@ impl Game {
                         }
                     }
                 }
-                if is_key_pressed(KeyCode::Enter) {
+                if keys.just_pressed(KeyCode::Enter) {
                     self.race_no += 1;
                     self.start_race();
                 }
@@ -115,10 +133,10 @@ impl Game {
         200 * (level + 1)
     }
 
-    fn update_race(&mut self, dt: f32) {
-        let throttle = if is_key_down(KeyCode::Up) { 1.0 } else { 0.0 };
-        let steer = is_key_down(KeyCode::Right) as i32 as f32 - is_key_down(KeyCode::Left) as i32 as f32;
-        if is_key_pressed(KeyCode::Space) {
+    fn update_race(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
+        let throttle = if keys.pressed(KeyCode::ArrowUp) { 1.0 } else { 0.0 };
+        let steer = keys.pressed(KeyCode::ArrowRight) as i32 as f32 - keys.pressed(KeyCode::ArrowLeft) as i32 as f32;
+        if keys.just_pressed(KeyCode::Space) {
             self.cars[0].use_nitro();
         }
 
@@ -166,70 +184,241 @@ impl Game {
         order
     }
 
-    fn draw(&self) {
-        self.track.draw_scene(&self.cars, &self.fx);
+    /// What to show on top of the scene this frame.
+    fn hud(&self) -> Vec<Hud> {
+        let mut out = vec![];
+        let t = |s: String, x: f32, y: f32, size: f32, col: Color| Hud::Text { s, x, y, size, col };
         let player = &self.cars[0];
         let order = self.standings();
         let pos = order.iter().position(|&i| i == 0).unwrap() + 1;
-        draw_text(&format!("Race {}  Lap {}/{}  Pos {}/4  Nitro {}  ${}", self.race_no + 1, (player.lap + 1).min(LAPS), LAPS, pos, player.nitro_charges, self.money), 10.0, 24.0, 28.0, WHITE);
+        if matches!(self.state, State::Results | State::Shop) {
+            out.push(Hud::Dim);
+        }
+        out.push(t(format!("Race {}  Lap {}/{}  Pos {}/4  Nitro {}  ${}", self.race_no + 1, (player.lap + 1).min(LAPS), LAPS, pos, player.nitro_charges, self.money), 10.0, 24.0, 28.0, WHITE));
 
         match &self.state {
-            State::Countdown(t) => center(&format!("{}", t.ceil() as i32), 120.0),
+            State::Countdown(c) => out.push(Hud::Center { s: format!("{}", c.ceil() as i32), size: 120.0 }),
             State::Race => {}
             State::Results => {
-                dim();
-                center(&format!("Finished {}!  +${}", self.cars[0].place.unwrap_or(4), self.last_prize), 48.0);
-                draw_text("Press Enter for the shop", 380.0, 360.0, 28.0, WHITE);
+                out.push(Hud::Center { s: format!("Finished {}!  +${}", self.cars[0].place.unwrap_or(4), self.last_prize), size: 48.0 });
+                out.push(t("Press Enter for the shop".into(), 380.0, 360.0, 28.0, WHITE));
             }
             State::Shop => {
-                dim();
-                center("SHOP", 48.0);
+                out.push(Hud::Center { s: "SHOP".into(), size: 48.0 });
                 let u = &self.upgrades;
                 let items = [("1 Acceleration", u.accel), ("2 Top Speed", u.top_speed), ("3 Tires", u.tires), ("4 Nitro", u.nitro)];
                 for (i, (name, lvl)) in items.iter().enumerate() {
                     let price = if *lvl >= MAX_LEVEL { "MAX".to_string() } else { format!("${}", self.cost(*lvl)) };
-                    draw_text(&format!("{:<16} lvl {}   {}", name, lvl, price), 300.0, 260.0 + 36.0 * i as f32, 30.0, WHITE);
+                    out.push(t(format!("{:<16} lvl {}   {}", name, lvl, price), 300.0, 260.0 + 36.0 * i as f32, 30.0, WHITE));
                 }
-                draw_text(&format!("Cash: ${}", self.money), 300.0, 230.0, 30.0, YELLOW);
-                draw_text("Press Enter to race", 300.0, 450.0, 30.0, WHITE);
+                out.push(t(format!("Cash: ${}", self.money), 300.0, 230.0, 30.0, YELLOW));
+                out.push(t("Press Enter to race".into(), 300.0, 450.0, 30.0, WHITE));
             }
         }
         if matches!(self.state, State::Countdown(_) | State::Race) {
-            draw_text("Up: gas   Left/Right: steer   Space: nitro", 10.0, 630.0, 22.0, LIGHTGRAY);
+            out.push(t("Up: gas   Left/Right: steer   Space: nitro".into(), 10.0, 630.0, 22.0, LIGHTGRAY));
+        }
+        out
+    }
+
+    /// Everything that moves, as triangles: tyre tracks, cars (opaque) with their shadows, dust.
+    fn build_dynamic(&self, opaque: &mut GMesh, alpha: &mut GMesh) {
+        opaque.clear();
+        alpha.clear();
+        self.fx.draw_marks(alpha);
+        for car in &self.cars {
+            car.draw(&self.track, opaque, alpha);
+        }
+        self.fx.draw_dust(alpha);
+    }
+}
+
+// ---------------------------------------------------------------- Bevy glue
+
+/// The scene is drawn in screen pixels with y flipped, so the camera sits at the window's top-left
+/// corner and looks down -z. Depth comes from each vertex's z (see `track::depth_z`).
+fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>) {
+    commands.spawn((
+        Camera3d::default(),
+        Camera { clear_color: ClearColorConfig::Custom(Color::from_rgba(30, 62, 30, 255).bevy()), ..default() },
+        Projection::Orthographic(OrthographicProjection { near: 0.0, far: 10.0, viewport_origin: Vec2::new(0.0, 1.0), ..OrthographicProjection::default_3d() }),
+        Transform::from_xyz(0.0, 0.0, 5.0),
+        Tonemapping::None,
+        DebandDither::Disabled,
+        Msaa::Off,
+    ));
+
+    // Sky: a band across the top, behind everything.
+    let sky_h = track::project(Vec2::ZERO).0.y;
+    commands.spawn((
+        Mesh3d(meshes.add(Rectangle::new(8192.0, sky_h))),
+        MeshMaterial3d(mats.add(unlit(None, false, 0.0, Color::from_rgba(120, 170, 215, 255)))),
+        Transform::from_xyz(512.0, -sky_h / 2.0, -4.0),
+        NoFrustumCulling,
+    ));
+
+    // Cars, tracks and dust change every frame, so they live in two meshes that are rewritten.
+    let (mut opaque, mut alpha) = (GMesh::default(), GMesh::default());
+    game.build_dynamic(&mut opaque, &mut alpha);
+    let (opaque, alpha) = (meshes.add(opaque.to_bevy()), meshes.add(alpha.to_bevy()));
+    commands.spawn((Mesh3d(opaque.clone()), MeshMaterial3d(mats.add(unlit(None, false, 0.0, WHITE))), NoFrustumCulling));
+    commands.spawn((Mesh3d(alpha.clone()), MeshMaterial3d(mats.add(unlit(None, true, 0.0, WHITE))), NoFrustumCulling));
+    commands.insert_resource(Dynamic { opaque, alpha });
+}
+
+fn unlit(tex: Option<Handle<Image>>, blend: bool, bias: f32, col: Color) -> StandardMaterial {
+    StandardMaterial {
+        base_color: col.bevy(),
+        base_color_texture: tex,
+        unlit: true,
+        cull_mode: None,
+        double_sided: true,
+        alpha_mode: if blend { AlphaMode::Blend } else { AlphaMode::Opaque },
+        depth_bias: bias,
+        ..default()
+    }
+}
+
+#[derive(Resource)]
+struct Dynamic {
+    opaque: Handle<Mesh>,
+    alpha: Handle<Mesh>,
+}
+
+#[derive(Component)]
+struct TrackPart;
+
+#[derive(Component)]
+struct HudItem;
+
+fn game_update(mut game: ResMut<Game>, time: Res<Time>, keys: Res<ButtonInput<KeyCode>>) {
+    game.update(time.delta_secs().min(0.05), &keys);
+}
+
+/// Upload the land, road, barriers and water whenever a new track was generated.
+fn sync_track(
+    mut commands: Commands,
+    mut game: ResMut<Game>,
+    old: Query<Entity, With<TrackPart>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    if !game.track_dirty {
+        return;
+    }
+    game.track_dirty = false;
+    for e in &old {
+        commands.entity(e).despawn();
+    }
+    let t = &game.track;
+    let bytes: Vec<u8> = t.map.iter().flatten().copied().collect();
+    let mut map = Image::new(
+        Extent3d { width: SCREEN_W as u32, height: SCREEN_H as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        bytes,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    map.sampler = ImageSampler::nearest();
+    let map = images.add(map);
+
+    let parts = [(&t.textured, Some(map), false, 0.0), (&t.plain, None, false, 0.0), (&t.water, None, true, 1.0)];
+    for (mesh, tex, blend, bias) in parts {
+        if mesh.idx.is_empty() {
+            continue; // e.g. no water on this map
+        }
+        commands.spawn((Mesh3d(meshes.add(mesh.to_bevy())), MeshMaterial3d(mats.add(unlit(tex, blend, bias, WHITE))), NoFrustumCulling, TrackPart));
+    }
+}
+
+fn render_dynamic(game: Res<Game>, dynamic: Res<Dynamic>, mut meshes: ResMut<Assets<Mesh>>, mut scratch: Local<(GMesh, GMesh)>) {
+    let (opaque, alpha) = &mut *scratch;
+    game.build_dynamic(opaque, alpha);
+    if let Some(mut m) = meshes.get_mut(&dynamic.opaque) {
+        opaque.write(&mut m);
+    }
+    if let Some(mut m) = meshes.get_mut(&dynamic.alpha) {
+        alpha.write(&mut m);
+    }
+}
+
+/// Rebuild the on-screen text each frame; it is only a handful of items.
+fn hud(mut commands: Commands, game: Res<Game>, old: Query<Entity, With<HudItem>>) {
+    for e in &old {
+        commands.entity(e).despawn();
+    }
+    for item in game.hud() {
+        match item {
+            Hud::Dim => {
+                commands.spawn((
+                    HudItem,
+                    Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+                    BackgroundColor(Color::new(0.0, 0.0, 0.0, 0.65).bevy()),
+                ));
+            }
+            Hud::Text { s, x, y, size, col } => {
+                commands.spawn((
+                    HudItem,
+                    Text::new(s),
+                    TextFont { font_size: size.into(), ..default() },
+                    TextColor(col.bevy()),
+                    Node { position_type: PositionType::Absolute, left: Val::Px(x), top: Val::Px(y - size * 0.8), ..default() },
+                ));
+            }
+            Hud::Center { s, size } => {
+                commands
+                    .spawn((
+                        HudItem,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Percent(100.0),
+                            top: Val::Px(200.0 - size * 0.8),
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                    ))
+                    .with_child((Text::new(s), TextFont { font_size: size.into(), ..default() }, TextColor(WHITE.bevy())));
+            }
         }
     }
 }
 
-fn dim() {
-    draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.65));
+/// Debug helper: save a screenshot after a number of frames and quit.
+#[derive(Resource)]
+struct Shot {
+    path: String,
+    frame: u32,
 }
 
-fn center(text: &str, size: f32) {
-    let d = measure_text(text, None, size as u16, 1.0);
-    draw_text(text, (screen_width() - d.width) / 2.0, 200.0, size, WHITE);
+fn shot(mut commands: Commands, cfg: Option<Res<Shot>>, mut frame: Local<u32>) {
+    let Some(cfg) = cfg else { return };
+    *frame += 1;
+    if *frame == cfg.frame {
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(cfg.path.clone()));
+    }
+    if *frame == cfg.frame + 30 {
+        std::process::exit(0);
+    }
 }
 
-#[macroquad::main(window_conf)]
-async fn main() {
+fn main() {
     // Debug helpers: MICROTOYS_SEED fixes the random map, MICROTOYS_SHOT=<file.png> saves a
     // screenshot after MICROTOYS_FRAMES frames (default 60) and quits.
     let env = |k: &str| std::env::var(k).ok();
-    let seed = env("MICROTOYS_SEED").and_then(|s| s.parse().ok()).unwrap_or(macroquad::miniquad::date::now() as u64);
-    rand::srand(seed);
-    let shot = env("MICROTOYS_SHOT");
-    let shot_frame: u32 = env("MICROTOYS_FRAMES").and_then(|s| s.parse().ok()).unwrap_or(60);
-    let mut game = Game::new();
-    let mut frame = 0;
-    loop {
-        game.update();
-        game.draw();
-        frame += 1;
-        if let Some(path) = &shot {
-            if frame == shot_frame {
-                get_screen_data().export_png(path);
-                break;
-            }
-        }
-        next_frame().await;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+    rand::srand(env("MICROTOYS_SEED").and_then(|s| s.parse().ok()).unwrap_or(now));
+
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window { title: "MicroToys".into(), resolution: (1024, 880).into(), ..default() }),
+        ..default()
+    }))
+    .insert_resource(Game::new())
+    .add_systems(Startup, setup)
+    .add_systems(Update, (game_update, sync_track, render_dynamic, hud, shot).chain());
+    if let Some(path) = env("MICROTOYS_SHOT") {
+        app.insert_resource(Shot { path, frame: env("MICROTOYS_FRAMES").and_then(|s| s.parse().ok()).unwrap_or(60) });
     }
+    app.run();
 }

@@ -1,6 +1,7 @@
 use crate::car::Car;
+use crate::gfx::{rng as rand, Color, GMesh};
 use crate::track::{draw_poly, Surface, Track};
-use macroquad::prelude::*;
+use bevy::math::{vec2, vec3, Vec2, Vec3};
 use std::collections::VecDeque;
 
 /// A puff of dust drifting up from a wheel.
@@ -145,15 +146,15 @@ impl Fx {
 
     /// Tracks are drawn flat on the road before the cars, dust as round puffs after them. Both are
     /// called while the scene's depth buffer is on.
-    pub fn draw_marks(&self) {
+    pub fn draw_marks(&self, out: &mut GMesh) {
         for m in &self.marks {
             let d = m.b - m.a;
             let n = vec2(-d.y, d.x).normalize_or_zero() * 1.3;
-            draw_poly(&[vec3(m.a.x - n.x, m.a.y - n.y, m.za), vec3(m.a.x + n.x, m.a.y + n.y, m.za), vec3(m.b.x + n.x, m.b.y + n.y, m.zb), vec3(m.b.x - n.x, m.b.y - n.y, m.zb)], m.col);
+            draw_poly(out, &[vec3(m.a.x - n.x, m.a.y - n.y, m.za), vec3(m.a.x + n.x, m.a.y + n.y, m.za), vec3(m.b.x + n.x, m.b.y + n.y, m.zb), vec3(m.b.x - n.x, m.b.y - n.y, m.zb)], m.col);
         }
     }
 
-    pub fn draw_dust(&self) {
+    pub fn draw_dust(&self, out: &mut GMesh) {
         for p in &self.puffs {
             let age = 1.0 - p.life / p.total;
             let r = p.size * (1.0 + 1.6 * age);
@@ -165,7 +166,7 @@ impl Fx {
                     vec3(p.pos.x + r * a.cos(), p.pos.y, p.z + r + r * a.sin())
                 })
                 .collect();
-            draw_poly(&ring, col);
+            draw_poly(out, &ring, col);
         }
     }
 }

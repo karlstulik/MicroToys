@@ -1,0 +1,149 @@
+//! Small drawing helpers shared by the game code: a plain RGBA colour, a CPU-side triangle mesh
+//! that is uploaded to Bevy, and a tiny random number generator.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::Mesh;
+
+/// Plain sRGB colour with components in 0..=1.
+#[derive(Clone, Copy, Debug)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Color { r, g, b, a }
+    }
+
+    pub fn from_rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0)
+    }
+
+    /// As a Bevy colour, for UI and clear colours.
+    pub fn bevy(self) -> bevy::prelude::Color {
+        bevy::prelude::Color::srgba(self.r, self.g, self.b, self.a)
+    }
+
+    /// Vertex colours are linear in Bevy; ours are sRGB, so convert to keep the look unchanged.
+    fn linear(self) -> [f32; 4] {
+        let f = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        [f(self.r), f(self.g), f(self.b), self.a]
+    }
+}
+
+pub const WHITE: Color = Color::new(1.0, 1.0, 1.0, 1.0);
+pub const RED: Color = Color::new(0.90, 0.16, 0.22, 1.0);
+pub const GREEN: Color = Color::new(0.0, 0.89, 0.19, 1.0);
+pub const BLUE: Color = Color::new(0.0, 0.47, 0.95, 1.0);
+pub const YELLOW: Color = Color::new(0.99, 0.98, 0.0, 1.0);
+pub const ORANGE: Color = Color::new(1.0, 0.63, 0.0, 1.0);
+pub const LIGHTGRAY: Color = Color::new(0.78, 0.78, 0.78, 1.0);
+
+/// A triangle mesh built on the CPU. Positions are already in screen space (see `track::project3`).
+#[derive(Default)]
+pub struct GMesh {
+    pub pos: Vec<[f32; 3]>,
+    pub uv: Vec<[f32; 2]>,
+    pub col: Vec<[f32; 4]>,
+    pub idx: Vec<u32>,
+}
+
+impl GMesh {
+    pub fn clear(&mut self) {
+        self.pos.clear();
+        self.uv.clear();
+        self.col.clear();
+        self.idx.clear();
+    }
+
+    /// Add one vertex; returns its index.
+    pub fn push(&mut self, pos: [f32; 3], uv: [f32; 2], col: Color) -> u32 {
+        self.pos.push(pos);
+        self.uv.push(uv);
+        self.col.push(col.linear());
+        (self.pos.len() - 1) as u32
+    }
+
+    /// Triangulate the vertices from `first` to the end as a fan.
+    pub fn fan_from(&mut self, first: u32) {
+        let last = self.pos.len() as u32;
+        for k in first + 1..last - 1 {
+            self.idx.extend([first, k, k + 1]);
+        }
+    }
+
+    pub fn to_bevy(&self) -> Mesh {
+        let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        self.write(&mut m);
+        m
+    }
+
+    /// Replace the contents of an existing Bevy mesh.
+    pub fn write(&self, m: &mut Mesh) {
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.pos.clone());
+        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uv.clone());
+        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.col.clone());
+        m.insert_indices(Indices::U32(self.idx.clone()));
+    }
+}
+
+/// Random numbers with a global seed, same shape as macroquad's `rand` module.
+pub mod rng {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+
+    pub fn srand(seed: u64) {
+        STATE.store(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ 0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+    }
+
+    fn next() -> u64 {
+        // xorshift64*
+        let mut x = STATE.load(Ordering::Relaxed);
+        if x == 0 {
+            x = 0x9E37_79B9_7F4A_7C15;
+        }
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        STATE.store(x, Ordering::Relaxed);
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn unit() -> f32 {
+        (next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    pub trait RandomRange: Sized {
+        fn gen_range(low: Self, high: Self) -> Self;
+    }
+
+    macro_rules! int_range {
+        ($($t:ty),*) => {$(
+            impl RandomRange for $t {
+                fn gen_range(low: $t, high: $t) -> $t {
+                    if high <= low {
+                        return low;
+                    }
+                    let span = (high as i128 - low as i128) as u128;
+                    (low as i128 + (next() as u128 % span) as i128) as $t
+                }
+            }
+        )*};
+    }
+    int_range!(i32, u32, usize, u16, u8, i64);
+
+    impl RandomRange for f32 {
+        fn gen_range(low: f32, high: f32) -> f32 {
+            low + (high - low) * unit()
+        }
+    }
+
+    pub fn gen_range<T: RandomRange>(low: T, high: T) -> T {
+        T::gen_range(low, high)
+    }
+}

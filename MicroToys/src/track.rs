@@ -1,5 +1,5 @@
-use crate::car::Car;
-use macroquad::prelude::*;
+use crate::gfx::{rng as rand, Color, GMesh};
+use bevy::math::{vec2, vec3, Vec2, Vec3};
 
 // The map is a grid of square cells. Each road shape holds a bit of road plus its own barriers
 // and covers one or more cells:
@@ -133,10 +133,14 @@ impl Part {
 /// A randomly generated circuit built from rotated road shapes, smoothed into one flowing road
 /// laid over rolling land.
 pub struct Track {
-    /// Land, road and barriers, prebuilt into a few big meshes.
-    solid: Vec<Mesh>,
+    /// Land and road, draped with the map picture (see `map`).
+    pub textured: GMesh,
+    /// Barriers and anything else in plain colours.
+    pub plain: GMesh,
     /// See-through water, drawn after everything else.
-    water: Vec<Mesh>,
+    pub water: GMesh,
+    /// The top-down picture of the whole map (SCREEN_W x SCREEN_H, RGBA).
+    pub map: Vec<[u8; 4]>,
     road: Road,
     /// Waypoints round the circuit (for the AI and lap counting), starting at the start line.
     pub points: Vec<Vec2>,
@@ -917,35 +921,26 @@ pub fn depth_z(p: Vec2, h: f32) -> f32 {
     ((p.y + 1.1 * h) - SCREEN_H * 0.55) / (SCREEN_H * 1.1)
 }
 
-fn vertex(v: Vec3, col: Color) -> Vertex {
+/// Add a world point to a mesh. The mesh is in screen space: x right, y up (so screen y is negated)
+/// and z is the depth used by the depth buffer.
+fn vertex(m: &mut GMesh, v: Vec3, col: Color) -> u32 {
     let s = project3(vec2(v.x, v.y), v.z);
-    Vertex::new(s.x, s.y, depth_z(vec2(v.x, v.y), v.z), v.x / SCREEN_W, v.y / SCREEN_H, col)
+    m.push([s.x, -s.y, depth_z(vec2(v.x, v.y), v.z)], [v.x / SCREEN_W, v.y / SCREEN_H], col)
 }
 
-/// Collects polygons into a few big meshes (each under the per-draw-call size limit) so the whole
-/// track draws in a handful of calls.
+/// Collects polygons into one big mesh so the whole track draws in a handful of calls.
 struct Builder {
-    texture: Option<Texture2D>,
-    meshes: Vec<Mesh>,
+    mesh: GMesh,
 }
 
 impl Builder {
-    fn new(texture: Option<Texture2D>) -> Self {
-        Builder { texture, meshes: vec![] }
+    fn new() -> Self {
+        Builder { mesh: GMesh::default() }
     }
 
     /// A flat polygon (3 or 4 corners, in order round the edge), all one colour.
     fn poly(&mut self, v: &[Vec3], col: Color) {
-        let tris = (v.len() - 2) * 3;
-        if self.meshes.last().map_or(true, |m| m.vertices.len() + v.len() > 9000 || m.indices.len() + tris > 4800) {
-            self.meshes.push(Mesh { vertices: vec![], indices: vec![], texture: self.texture.clone() });
-        }
-        let m = self.meshes.last_mut().unwrap();
-        let base = m.vertices.len() as u16;
-        m.vertices.extend(v.iter().map(|&p| vertex(p, col)));
-        for k in 1..v.len() as u16 - 1 {
-            m.indices.extend([base, base + k, base + k + 1]);
-        }
+        draw_poly(&mut self.mesh, v, col);
     }
 }
 
@@ -1123,7 +1118,7 @@ fn mix_px(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
 /// Paint the top-down picture of the whole map once: grass, the road surface with its markings,
 /// a worn dirt shoulder fading out from the barriers, and pit lanes. The land and the road are
 /// both draped with this one image.
-fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Image {
+fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[u8; 4]> {
     let (w, hgt) = (SCREEN_W as usize, SCREEN_H as usize);
     let road_pats: Vec<Vec<Pixels>> = Surface::ALL.iter().map(|&s| (0..3).map(|v| road_pattern(s, v)).collect()).collect();
     let grass: Vec<Pixels> = (0..4).map(grass_pattern).collect();
@@ -1151,8 +1146,7 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Image
         }
     }
 
-    let mut img = Image::gen_image_color(w as u16, hgt as u16, BLACK);
-    let data = img.get_image_data_mut();
+    let mut data = vec![[0u8, 0, 0, 255]; w * hgt];
     let soil = |gx: usize, gy: usize| rgb((122, 90, 56), 0).map(|v| v.saturating_sub((hash01(gx, gy) * 18.0) as u8));
     for gy in 0..hgt {
         for gx in 0..w {
@@ -1244,39 +1238,25 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Image
             data[gy * w + gx] = px_col;
         }
     }
-    img
-}
-
-/// Draws with the depth buffer on, using plain screen coordinates.
-struct DepthCamera;
-
-impl Camera for DepthCamera {
-    fn matrix(&self) -> Mat4 {
-        Mat4::orthographic_rh_gl(0.0, screen_width(), screen_height(), 0.0, -1.0, 1.0)
-    }
-    fn depth_enabled(&self) -> bool {
-        true
-    }
-    fn render_pass(&self) -> Option<RenderPass> {
-        None
-    }
-    fn viewport(&self) -> Option<(i32, i32, i32, i32)> {
-        None
-    }
+    data
 }
 
 /// Like `draw_poly`, but each corner has its own colour (blended across the face).
-pub fn draw_poly_shaded(v: &[Vec3], cols: &[Color]) {
-    let vertices: Vec<Vertex> = v.iter().zip(cols).map(|(&p, &c)| vertex(p, c)).collect();
-    let indices: Vec<u16> = (1..v.len() as u16 - 1).flat_map(|k| [0, k, k + 1]).collect();
-    draw_mesh(&Mesh { vertices, indices, texture: None });
+pub fn draw_poly_shaded(out: &mut GMesh, v: &[Vec3], cols: &[Color]) {
+    let first = out.pos.len() as u32;
+    for (&p, &c) in v.iter().zip(cols) {
+        vertex(out, p, c);
+    }
+    out.fan_from(first);
 }
 
-/// Draw a flat polygon in the world (for the cars), depth tested against the scene.
-pub fn draw_poly(v: &[Vec3], col: Color) {
-    let vertices: Vec<Vertex> = v.iter().map(|&p| vertex(p, col)).collect();
-    let indices: Vec<u16> = (1..v.len() as u16 - 1).flat_map(|k| [0, k, k + 1]).collect();
-    draw_mesh(&Mesh { vertices, indices, texture: None });
+/// Add a flat polygon in the world (for the cars and effects) to a mesh.
+pub fn draw_poly(out: &mut GMesh, v: &[Vec3], col: Color) {
+    let first = out.pos.len() as u32;
+    for &p in v {
+        vertex(out, p, col);
+    }
+    out.fan_from(first);
 }
 
 impl Track {
@@ -1339,15 +1319,12 @@ impl Track {
         let every = (40.0 / STEP) as usize;
         let points: Vec<Vec2> = (0..road.n() / every).map(|k| road.pos[k * every]).collect();
 
-        let map = Texture2D::from_image(&paint_map(&parts, &road, &owner));
-        map.set_filter(FilterMode::Nearest);
+        let map = paint_map(&parts, &road, &owner);
 
-        let (mut textured, mut plain, mut water) = (Builder::new(Some(map)), Builder::new(None), Builder::new(None));
+        let (mut textured, mut plain, mut water) = (Builder::new(), Builder::new(), Builder::new());
         build_terrain(&land, &road, &pit_cells, &mut textured, &mut plain, &mut water);
         build_road_meshes(&road, &mut textured, &mut plain);
-        let mut solid = textured.meshes;
-        solid.extend(plain.meshes);
-        Track { solid, water: water.meshes, road, points, half_width: 36.0 }
+        Track { textured: textured.mesh, plain: plain.mesh, water: water.mesh, map, road, points, half_width: 36.0 }
     }
 
     /// Closest point on the road's centre line: (distance, point, segment, t).
@@ -1390,24 +1367,4 @@ impl Track {
         (self.height_at(p + dir * 8.0) - self.height_at(p - dir * 8.0)) / 16.0
     }
 
-    /// Draw the whole scene with the depth buffer, so near hills, walls and cars hide whatever is
-    /// behind them pixel by pixel.
-    pub fn draw_scene(&self, cars: &[Car], fx: &crate::fx::Fx) {
-        clear_background(Color::from_rgba(30, 62, 30, 255));
-        draw_rectangle(0.0, 0.0, screen_width(), project(vec2(0.0, 0.0)).0.y, Color::from_rgba(120, 170, 215, 255));
-
-        set_camera(&DepthCamera);
-        for m in &self.solid {
-            draw_mesh(m);
-        }
-        fx.draw_marks();
-        for car in cars {
-            car.draw(self);
-        }
-        fx.draw_dust();
-        for m in &self.water {
-            draw_mesh(m);
-        }
-        set_default_camera();
-    }
 }

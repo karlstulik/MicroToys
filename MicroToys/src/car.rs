@@ -1,5 +1,6 @@
+use crate::gfx::{Color, GMesh, ORANGE};
 use crate::track::{draw_poly, draw_poly_shaded, Track, GRAVITY};
-use macroquad::prelude::*;
+use bevy::math::{vec2, vec3, Vec2, Vec3};
 
 pub const LAPS: u32 = 4;
 pub const WAYPOINT_RADIUS: f32 = 45.0;
@@ -217,7 +218,7 @@ impl Car {
     /// Draw the car as a small model sitting on the road: it tips forwards, back and sideways with
     /// the slope under each wheel. Drawn with the depth buffer, so walls and hills in front of it
     /// hide it properly.
-    pub fn draw(&self, track: &Track) {
+    pub fn draw(&self, track: &Track, opaque: &mut GMesh, alpha: &mut GMesh) {
         const HALF_LEN: f32 = 14.0;
         const HALF_WID: f32 = 8.0;
 
@@ -265,14 +266,14 @@ impl Car {
 
         // Shadow, cast away from the light.
         let sh: Vec<Vec3> = corners.iter().map(|&(l, w)| { let p = world(l, w); vec3(p.x + 4.0, p.y + 4.0, track.height_at(p) + 0.6) }).collect();
-        draw_poly(&sh, Color::new(0.0, 0.0, 0.0, 0.35));
+        draw_poly(alpha, &sh, Color::new(0.0, 0.0, 0.0, 0.35));
 
         // One face of a car part. Shaded from its real tilt in 3D against the sun, so a roof, a
         // windscreen and a side all light differently whichever way the car points or leans. Side
         // faces fade darker towards the ground, which also grounds the car on the road.
         // `hint` is roughly which way the face looks outwards; `grad` makes the first two corners
         // (the bottom edge) darker.
-        let face = |v: [Vec3; 4], p: Paint, hint: Vec3, grad: bool| {
+        let mut face = |v: [Vec3; 4], p: Paint, hint: Vec3, grad: bool| {
             let mut n = (v[1] - v[0]).cross(v[3] - v[0]);
             if n.length_squared() < 1e-6 {
                 n = (v[2] - v[1]).cross(v[0] - v[1]);
@@ -285,12 +286,12 @@ impl Car {
             let k = 0.38 + 0.8 * n.dot(sun).max(0.0);
             let low = if grad { 0.6 } else { 1.0 };
             let cols = [paint(p, k * low), paint(p, k * low), paint(p, k), paint(p, k)];
-            draw_poly_shaded(&v, &cols);
+            draw_poly_shaded(opaque, &v, &cols);
         };
 
         // Draw one solid built from cross-sections along the car, each (length position, centre
         // across, half width, bottom, top): the sides, the top and both end caps.
-        let loft = |secs: &[Sec], sp: Paint, tp: Paint| {
+        let mut loft = |secs: &[Sec], sp: Paint, tp: Paint| {
             let n = secs.len();
             for k in 0..n - 1 {
                 let (a, b) = (secs[k], secs[k + 1]);
@@ -327,7 +328,7 @@ impl Car {
                     pt(-HALF_LEN - 6.0 + 6.0 * a.cos(), 0.0, 4.0 + 5.0 * a.sin())
                 })
                 .collect();
-            draw_poly(&flame, ORANGE);
+            draw_poly(opaque, &flame, ORANGE);
         }
     }
 }
