@@ -479,6 +479,9 @@ fn dvec(d: usize) -> Vec2 {
     vec2(DIRS[d].0 as f32, DIRS[d].1 as f32)
 }
 
+/// Grid row nearest the camera, where the start line always goes.
+const BOTTOM: i32 = ROWS as i32 - 1;
+
 /// Random closed loop of grid cells: start from a rectangle, then push random edges outwards
 /// or inwards into free cells to make it wander.
 fn random_loop() -> Vec<(i32, i32)> {
@@ -528,18 +531,19 @@ impl Land {
         let bumps = |count: usize, rlo: f32, rhi: f32, hlo: f32, hhi: f32, ylo: f32, yhi: f32| -> Vec<(Vec2, f32, f32)> {
             (0..count).map(|_| (vec2(rand::gen_range(0.0, SCREEN_W), rand::gen_range(ylo, yhi) * SCREEN_H), rand::gen_range(rlo, rhi), rand::gen_range(hlo, hhi))).collect()
         };
-        // Hills sit towards the back of the map and dips towards the front, so a low stretch of
-        // road is never hidden behind a higher one in front of it.
+        // All the hills sit in the back third of the map (or beyond it) and dips towards the
+        // front, so the back always holds most of the height and a low stretch of road is never
+        // hidden behind a higher one in front of it.
         Land {
             phases: (rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU)),
             hills: {
                 // A few ordinary hills, plus one huge mountain the whole track sits on the flank
                 // of. Its peak lies far beyond the top of the window, so only the slope shows.
-                let mut v = bumps(rand::gen_range(8, 13), 100.0, 230.0, 60.0, 170.0, 0.0, 0.7);
+                let mut v = bumps(rand::gen_range(8, 13), 100.0, 230.0, 60.0, 170.0, -0.3, 0.3);
                 v.push((vec2(rand::gen_range(0.3, 0.7) * SCREEN_W, -900.0), 1900.0, 320.0));
                 v
             },
-            dips: bumps(rand::gen_range(3, 6), 60.0, 130.0, 25.0, 55.0, 0.55, 1.0),
+            dips: bumps(rand::gen_range(3, 6), 60.0, 130.0, 25.0, 55.0, 0.6, 1.0),
         }
     }
 
@@ -547,7 +551,7 @@ impl Land {
     fn natural(&self, p: Vec2) -> f32 {
         let (f1, f2, f3) = self.phases;
         let broad = 30.0 * ((p.x * 0.007 + f1).sin() * (p.y * 0.010 + f2).cos() + 0.4 * (p.x * 0.019 + p.y * 0.011 + f3).sin()) + 8.0
-            + 130.0 * (1.0 - p.y / SCREEN_H); // the whole map tilts: high at the back, low at the front
+            + 200.0 * (1.0 - p.y / SCREEN_H); // the whole map tilts: high at the back, low at the front
         let bump = |&(c, r, h): &(Vec2, f32, f32)| {
             let d = p.distance(c) / r;
             if d < 1.0 { h * (1.0 - d * d) * (1.0 - d * d) } else { 0.0 }
@@ -1256,21 +1260,27 @@ impl Track {
         for _ in 0..30 {
             let path = random_loop();
             let (entries, score) = plan(&path);
-            let has_start = entries.iter().any(|e| matches!(e, Entry::Single(i) if is_straight(&path, *i)));
+            let has_start = entries.iter().any(|e| matches!(e, Entry::Single(i) if is_straight(&path, *i) && path[*i].1 == BOTTOM));
             if has_start && best.as_ref().is_none_or(|b| score > b.2) {
                 best = Some((path, entries, score));
             }
         }
         let (path, entries, _) = best.unwrap_or_else(|| {
-            // Fallback: a plain loop of single pieces (always has straights).
-            let path = random_loop();
+            // Fallback: a plain loop of single pieces with a straight along the bottom row.
+            let path = loop {
+                let path = random_loop();
+                if (0..path.len()).any(|i| is_straight(&path, i) && path[i].1 == BOTTOM) {
+                    break path;
+                }
+            };
             let entries = (0..path.len()).map(Entry::Single).collect();
             (path, entries, 0)
         });
         let mut parts: Vec<Part> = entries.iter().map(|e| build_part(&path, e)).collect();
 
-        // The start line goes on a random plain straight; rotate the loop so it comes first.
-        let straights: Vec<usize> = (0..parts.len()).filter(|&i| parts[i].plain_straight).collect();
+        // The start line goes on a random plain straight along the bottom row of the map (nearest
+        // the camera); rotate the loop so it comes first.
+        let straights: Vec<usize> = (0..parts.len()).filter(|&i| parts[i].plain_straight && parts[i].cells.iter().all(|c| c.1 == BOTTOM)).collect();
         let start = straights[rand::gen_range(0, straights.len())];
         parts.rotate_left(start);
 
