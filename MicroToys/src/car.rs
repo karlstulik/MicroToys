@@ -43,6 +43,10 @@ pub struct Car {
     pub steer: f32,
     pub trail: Option<[Vec2; 2]>,
     pub landed: bool,
+    /// How the body is tipped, as slopes (height per pixel): nose up along the car, and right
+    /// side up across it. Eased towards the road under the wheels so the car tilts smoothly.
+    pub pitch: f32,
+    pub roll: f32,
 }
 
 /// Downward pull on a car in the air (px/s^2).
@@ -71,6 +75,8 @@ impl Car {
             steer: 0.0,
             trail: None,
             landed: false,
+            pitch: 0.0,
+            roll: 0.0,
         }
     }
 
@@ -184,6 +190,21 @@ impl Car {
             self.landed = was_air;
         }
 
+        // Tip the body to match the road under the axles (or the flight path in the air), eased
+        // so small bumps in the height lookup do not make the car shake.
+        let fwd = vec2(self.angle.cos(), self.angle.sin());
+        let side = vec2(-fwd.y, fwd.x);
+        let (target_pitch, target_roll, rate) = if self.air {
+            ((self.vz / self.speed.max(80.0)).clamp(-0.6, 0.6), 0.0, 3.0)
+        } else {
+            let pitch = (track.height_at(self.pos + fwd * 9.0) - track.height_at(self.pos - fwd * 9.0)) / 18.0;
+            let roll = (track.height_at(self.pos + side * 7.0) - track.height_at(self.pos - side * 7.0)) / 14.0;
+            (pitch.clamp(-0.8, 0.8), roll.clamp(-0.4, 0.4), if self.landed { 60.0 } else { 14.0 })
+        };
+        let k = 1.0 - (-rate * dt).exp();
+        self.pitch += (target_pitch - self.pitch) * k;
+        self.roll += (target_roll - self.roll) * k;
+
         // Waypoint / lap tracking.
         if self.pos.distance(track.points[self.next_wp]) < WAYPOINT_RADIUS {
             if self.next_wp == 0 {
@@ -225,33 +246,25 @@ impl Car {
         let fwd = vec2(self.angle.cos(), self.angle.sin());
         let side = vec2(-fwd.y, fwd.x);
         let world = |l: f32, w: f32| self.pos + fwd * l + side * w;
-        // Road height under each corner; points in between are blended from these.
         let corners = [(HALF_LEN, -HALF_WID), (HALF_LEN, HALF_WID), (-HALF_LEN, HALF_WID), (-HALF_LEN, -HALF_WID)];
-        let ground: Vec<f32> = corners.iter().map(|&(l, w)| track.height_at(world(l, w))).collect();
-        let ground_at = |l: f32, w: f32| {
-            let (u, v) = ((l + HALF_LEN) / (2.0 * HALF_LEN), (w + HALF_WID) / (2.0 * HALF_WID));
-            let front = ground[0] * (1.0 - v) + ground[1] * v;
-            let back = ground[3] * (1.0 - v) + ground[2] * v;
-            let flat = (ground[0] + ground[1] + ground[2] + ground[3]) / 4.0;
-            // Tilt is exaggerated so the car visibly pitches on hills and ramps.
-            flat + (back * (1.0 - u) + front * u - flat) * 1.8
-        };
-        // How far the car is above the road (zero unless it is in the air).
-        let air = (self.z - track.height_at(self.pos)).clamp(0.0, 30.0);
-        // The car's tilted underside is a flat plane fitted to four corners, so over a crest or a
-        // ramp lip the middle of the road can poke through it. Lift the car just enough that no
-        // part of the footprint sinks into the road.
+        // The car is a rigid model: one frame (forward, across, up) tipped by the car's pitch and
+        // roll, so every part tilts together instead of the body being stretched to fit the road.
+        let f3 = vec3(fwd.x, fwd.y, self.pitch).normalize();
+        let up = f3.cross(vec3(side.x, side.y, self.roll)).normalize();
+        let s3 = up.cross(f3);
+        let base = self.z.max(track.height_at(self.pos));
+        let origin = vec3(self.pos.x, self.pos.y, base);
+        // Over a dip or a crest the flat underside can meet the road somewhere other than the
+        // middle; lift the car just enough that the wheels never sink into it.
         let mut sink = 0.0f32;
-        for l in [-14.0, -7.0, 0.0, 7.0, 14.0] {
-            for w in [-8.0, 0.0, 8.0] {
-                sink = sink.max(track.height_at(world(l, w)) - ground_at(l, w));
+        for l in [-HALF_LEN, -9.0, 0.0, 9.0, HALF_LEN] {
+            for w in [-HALF_WID, 0.0, HALF_WID] {
+                let q = origin + f3 * l + s3 * w;
+                sink = sink.max(track.height_at(vec2(q.x, q.y)) - q.z);
             }
         }
-        let lift = air + sink + 0.5;
-        let pt = |l: f32, w: f32, h: f32| {
-            let p = world(l, w);
-            vec3(p.x, p.y, ground_at(l, w) + h * 1.3 + lift)
-        };
+        let lift = vec3(0.0, 0.0, sink + 0.3);
+        let pt = |l: f32, w: f32, h: f32| origin + f3 * l + s3 * w + up * (h * 1.3) + lift;
         let paint = |p: Paint, k: f32| -> Color {
             let (r, g, b) = match p {
                 Paint::Body => (self.color.r, self.color.g, self.color.b),
