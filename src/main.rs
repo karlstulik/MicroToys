@@ -1240,7 +1240,7 @@ fn sync_track(
 /// The scene is centred and zoomed so the whole circuit area is always visible; a window with a
 /// different shape shows extra land around it (up to the edge of the land, past which the view
 /// zooms in instead so no empty border ever shows). The UI is scaled to match.
-fn fit_view(windows: Query<&Window, With<PrimaryWindow>>, mut proj: Query<&mut Projection>, mut ui_scale: ResMut<UiScale>) {
+fn fit_view(windows: Query<&Window, With<PrimaryWindow>>, mut proj: Query<&mut Projection, Without<ShowCam>>, mut ui_scale: ResMut<UiScale>) {
     let (Ok(w), Ok(mut proj)) = (windows.single(), proj.single_mut()) else { return };
     if w.width() < 1.0 || w.height() < 1.0 {
         return;
