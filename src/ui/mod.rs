@@ -56,13 +56,28 @@ pub fn shop_hit(p: Vec2) -> Option<usize> {
     in_centered_rect(p, RACE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some(UPGRADE_COUNT)
 }
 
+/// Main menu entries: text baseline of item `i` and the text size.
+pub const MENU_Y: (f32, f32) = (440.0, 60.0); // first baseline, pitch
+pub const MENU_SIZE: f32 = 44.0;
+
+/// Which of the `n` menu entries is under the point, if any.
+pub fn menu_hit(p: Vec2, n: usize) -> Option<usize> {
+    (0..n).find(|&i| {
+        let y = MENU_Y.0 + MENU_Y.1 * i as f32;
+        p.y >= y - MENU_SIZE * 0.8
+            && p.y <= y + MENU_SIZE * 0.3
+            && (p.x - SCREEN_W / 2.0).abs() < 300.0
+    })
+}
+
 pub const MENU_ITEMS: [&str; 5] = ["Quick Play", "Career", "Options", "Help", "Quit"];
-pub const HELP_LINES: [&str; 5] = [
-    "Up: gas",
-    "Left / Right: steer",
-    "Shift: nitro",
-    "Ctrl: brake",
-    "+ / -: zoom",
+pub const HELP_LINES: [&str; 6] = [
+    "Up / W: gas",
+    "Left / Right or A / D: steer",
+    "Down / S / Ctrl: brake",
+    "Shift: nitro   + / -: zoom   Esc: pause",
+    "Gamepad: A or RT gas, B or LT brake, Y nitro,",
+    "stick or d-pad steer, bumpers zoom, Start pause",
 ];
 pub const CUP_ROW_Y: f32 = 272.0;
 pub const CUP_ROW: (f32, f32, f32) = (112.0, 760.0, 98.0); // pitch, w, h
@@ -207,5 +222,18 @@ mod tests {
         let back = Vec2::new(SCREEN_W / 2.0, CUP_BACK_Y + 10.0);
         assert_eq!(cup_hit(back), Some(CUPS.len()));
         assert_eq!(cup_hit(Vec2::new(2.0, 2.0)), None);
+    }
+
+    #[test]
+    fn every_menu_item_hits_itself() {
+        let n = MENU_ITEMS.len();
+        for i in 0..n {
+            let p = Vec2::new(
+                SCREEN_W / 2.0,
+                MENU_Y.0 + MENU_Y.1 * i as f32 - MENU_SIZE * 0.3,
+            );
+            assert_eq!(menu_hit(p, n), Some(i));
+        }
+        assert_eq!(menu_hit(Vec2::new(2.0, 2.0), n), None);
     }
 }

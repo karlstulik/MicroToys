@@ -86,11 +86,15 @@ pub struct Game {
     /// Mouse position in game (UI) pixels, and whether the left button was clicked this frame.
     pub mouse: Option<Vec2>,
     pub click: bool,
+    /// The mouse moved this frame (hovering only changes the selection when it does).
+    pub mouse_moved: bool,
     /// Race camera: zoom factor (1 = whole map) and the view centre in screen pixels.
     pub zoom: f32,
     pub cam: Vec2,
     /// Sounds queued by the game logic, played by `play_sfx`.
     pub sfx: Vec<sfx::Sfx>,
+    /// Debug: MICROTOYS_AUTO lets the AI drive the player's car.
+    pub autopilot: bool,
 }
 
 impl Game {
@@ -166,9 +170,11 @@ impl Game {
             shop_last: 0,
             mouse: None,
             click: false,
+            mouse_moved: false,
             zoom: 1.0,
             cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
             sfx: vec![],
+            autopilot: std::env::var("MICROTOYS_AUTO").is_ok(),
         };
         g.start_race();
         g
@@ -285,16 +291,21 @@ impl Game {
         let mut sel = sel;
         let mut chosen = false;
         if !self.menu_open {
-            // Title screen: any key reveals the menu.
-            self.menu_open = keys.get_just_pressed().any(|k| *k != KeyCode::F5);
+            // Title screen: any key or a click reveals the menu.
+            self.menu_open = self.click || keys.get_just_pressed().any(|k| *k != KeyCode::F5);
         } else {
+            // The mouse highlights the item under it; a click chooses it.
+            if let Some(i) = self.pointer().and_then(|p| menu_hit(p, n)) {
+                sel = i;
+                chosen |= self.click;
+            }
             if keys.just_pressed(KeyCode::ArrowDown) {
                 sel = (sel + 1) % n;
             }
             if keys.just_pressed(KeyCode::ArrowUp) {
                 sel = (sel + n - 1) % n;
             }
-            chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+            chosen |= keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
             if keys.just_pressed(KeyCode::Escape) {
                 match self.page {
                     Page::Main => {
@@ -470,8 +481,8 @@ impl Game {
         if let Some(sel) = self.menu {
             return self.update_menu(sel, dt, keys);
         }
-        // Debug cheat: F6 opens the upgrade shop and grants 100000 money.
-        if keys.just_pressed(KeyCode::F6) {
+        // Debug cheat (debug builds only): F6 opens the upgrade shop and grants 100000 money.
+        if cfg!(debug_assertions) && keys.just_pressed(KeyCode::F6) {
             self.money += 100_000;
             self.paused = false;
             self.shop_sel = 0;
@@ -488,7 +499,7 @@ impl Game {
                 self.pause_sel = 1 - self.pause_sel;
             }
             let mut chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
-            if let Some(p) = self.mouse {
+            if let Some(p) = self.pointer() {
                 if let Some(i) = PAUSE_ITEMS.iter().position(|&(y, size)| {
                     p.y >= y - size * 0.8
                         && p.y <= y + size * 0.3
@@ -559,7 +570,7 @@ impl Game {
                     self.cup_sel = (self.cup_sel + n - 1) % n;
                 }
                 let mut go = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
-                if let Some(hit) = self.mouse.and_then(cup_hit) {
+                if let Some(hit) = self.pointer().and_then(cup_hit) {
                     self.cup_sel = hit;
                     go |= self.click;
                 }
@@ -625,7 +636,7 @@ impl Game {
                         buy = Some(i);
                     }
                 }
-                if let Some(hit) = self.mouse.and_then(shop_hit) {
+                if let Some(hit) = self.pointer().and_then(shop_hit) {
                     self.shop_sel = hit;
                     if self.click {
                         if hit == UPGRADE_COUNT {
@@ -660,6 +671,12 @@ impl Game {
             }
         }
         false
+    }
+
+    /// The mouse position when it should pick what is under it: it moved or clicked this frame,
+    /// so a cursor resting over a menu doesn't fight the arrow keys.
+    pub fn pointer(&self) -> Option<Vec2> {
+        self.mouse.filter(|_| self.mouse_moved || self.click)
     }
 
     /// How loud a sound at `at` is: full at the player's car, fading with distance.
@@ -703,13 +720,15 @@ impl Game {
             (self.zoom * (1.0 + 1.2 * dt * (zin as i32 - zout as i32) as f32)).clamp(1.0, 3.0);
         if !demo
             && self.cars[0].place.is_none()
-            && (keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight))
+            && (keys.pressed(KeyCode::ArrowDown)
+                || keys.pressed(KeyCode::ControlLeft)
+                || keys.pressed(KeyCode::ControlRight))
         {
             self.cars[0].brake(dt);
         }
 
         for i in 0..self.cars.len() {
-            let auto = self.cars[i].is_player && (demo || std::env::var("MICROTOYS_AUTO").is_ok()); // menu demo / debug autopilot
+            let auto = self.cars[i].is_player && (demo || self.autopilot); // menu demo / debug autopilot
             let (t, s) = if self.cars[i].is_player && !auto {
                 (throttle, steer)
             } else {

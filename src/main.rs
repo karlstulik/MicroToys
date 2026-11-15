@@ -7,6 +7,7 @@ mod career;
 mod fx;
 mod game;
 mod gfx;
+mod input;
 mod minimap;
 mod sfx;
 mod showroom;
@@ -268,6 +269,8 @@ fn game_update(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    pads: Query<&Gamepad>,
+    mut merged: Local<input::Merged>,
     mut exit: MessageWriter<AppExit>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
 ) {
@@ -282,14 +285,21 @@ fn game_update(
         }
     }
     // Cursor in game pixels (the UI is scaled by min(w/SCREEN_W, h/SCREEN_H) from the top-left).
-    game.mouse = windows.iter().next().and_then(|w| {
+    let cursor = windows.iter().next().and_then(|w| {
         let scale = (w.width() / SCREEN_W).min(w.height() / SCREEN_H).max(0.01);
         let off_x = (w.width() / scale - SCREEN_W) / 2.0;
         w.cursor_position()
             .map(|p| p / scale - Vec2::new(off_x, 0.0))
     });
+    game.mouse_moved = cursor.is_some() && cursor != game.mouse;
+    game.mouse = cursor;
     game.click = mouse.just_pressed(MouseButton::Left);
-    if game.update(time.delta_secs().min(0.05), &keys) {
+    // Gamepads drive the car while racing and navigate everywhere else.
+    let racing = game.menu.is_none()
+        && !game.paused
+        && matches!(game.state, State::Race | State::Countdown(_));
+    merged.update(&keys, pads.iter(), racing);
+    if game.update(time.delta_secs().min(0.05), &merged.keys) {
         exit.write(AppExit::Success);
     }
 }
@@ -442,13 +452,17 @@ fn shot(mut commands: Commands, cfg: Option<Res<Shot>>, mut frame: Local<u32>) {
     }
 }
 
-/// Debug start-ups: MICROTOYS_START=career|menu|shop|race|results|cupresults jumps straight to
+/// Debug start-ups: MICROTOYS_START=career|menu|help|shop|race|results|cupresults jumps straight to
 /// that screen, MICROTOYS_BUY=i replays the purchase animation in the shop, and MICROTOYS_LEVEL=n
 /// gives the player's car every upgrade at level n.
 fn apply_debug_start(game: &mut Game) {
     // Debug: MICROTOYS_START=career jumps straight into a new career (cup screen).
     match env("MICROTOYS_START").as_deref() {
         Some("career") => game.new_career(),
+        Some("help") => {
+            game.menu_open = true;
+            game.page = Page::Help;
+        }
         Some("menu") => {
             game.menu_open = true;
             game.page = Page::Career;

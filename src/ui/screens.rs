@@ -96,8 +96,8 @@ impl Game {
                     for (i, line) in HELP_LINES.iter().enumerate() {
                         out.push(Hud::CenterAt {
                             s: line.to_string(),
-                            y: 520.0 + 30.0 * i as f32,
-                            size: 26.0,
+                            y: 505.0 + 26.0 * i as f32,
+                            size: 22.0,
                             col: WHITE,
                         });
                     }
@@ -112,17 +112,11 @@ impl Game {
                 };
                 out.push(Hud::CenterAt {
                     s,
-                    y: 440.0 + 60.0 * i as f32,
-                    size: 44.0,
+                    y: MENU_Y.0 + MENU_Y.1 * i as f32,
+                    size: MENU_SIZE,
                     col,
                 });
             }
-            out.push(Hud::CenterAt {
-                s: "Up/Down: choose   Enter: select".into(),
-                y: 660.0,
-                size: 22.0,
-                col: LIGHTGRAY,
-            });
             return out;
         }
         let t = |s: String, x: f32, y: f32, size: f32, col: Color| Hud::Text { s, x, y, size, col };
