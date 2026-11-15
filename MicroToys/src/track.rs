@@ -22,7 +22,7 @@ pub const SCREEN_H: f32 = (ROWS * PIECE) as f32;
 pub const WALL_H: f32 = 16.0;
 const VIEW_CY: f32 = 440.0; // screen y of the middle of the map (the window is 1024 x 880)
 const VIEW_H: f32 = 500.0; // screen height of the whole map before zooming
-const FAR_SCALE: f32 = 0.62; // width of the far edge relative to the near edge
+const FAR_SCALE: f32 = 1.0; // width of the far edge relative to the near edge (1.0 = no perspective, so cars stay the same size)
 /// The circuit fills this much of the window; land fills the rest.
 const ZOOM: f32 = 0.85;
 
@@ -56,7 +56,7 @@ pub fn project3(p: Vec2, h: f32) -> Vec2 {
 }
 
 /// Road half-width and barrier thickness inside a piece (pixels).
-const ROAD_HALF: f32 = 44.0;
+const ROAD_HALF: f32 = 50.0;
 const BARRIER: f32 = 12.0;
 
 /// Directions are numbered clockwise on screen: 0 = East, 1 = South, 2 = West, 3 = North.
@@ -533,9 +533,10 @@ impl Land {
         Land {
             phases: (rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU)),
             hills: {
-                // A few ordinary hills, plus one or two huge mountains the road can climb.
+                // A few ordinary hills, plus one huge mountain the whole track sits on the flank
+                // of. Its peak lies far beyond the top of the window, so only the slope shows.
                 let mut v = bumps(rand::gen_range(8, 13), 100.0, 230.0, 60.0, 170.0, 0.0, 0.7);
-                v.extend(bumps(rand::gen_range(1, 3), 380.0, 520.0, 180.0, 280.0, 0.1, 0.5));
+                v.push((vec2(rand::gen_range(0.3, 0.7) * SCREEN_W, -900.0), 1900.0, 320.0));
                 v
             },
             dips: bumps(rand::gen_range(3, 6), 60.0, 130.0, 25.0, 55.0, 0.55, 1.0),
@@ -812,7 +813,7 @@ fn build_road(parts: &[Part], land: &Land) -> Road {
     // 5b. Keep the road on screen: a stretch near the back of the map must not be lifted so high
     //     that it (or its barriers, or a ramp on it) rides off the top of the window. The ceiling
     //     is applied, then the road is re-smoothed so it does not form a cliff, and re-applied.
-    const TOP_MARGIN: f32 = 44.0;
+    const TOP_MARGIN: f32 = 70.0;
     let ceiling: Vec<f32> = pos
         .iter()
         .map(|&p| {
@@ -1311,7 +1312,7 @@ impl Track {
         let (mut textured, mut plain, mut water) = (Builder::new(), Builder::new(), Builder::new());
         build_terrain(&land, &road, &pit_cells, &mut textured, &mut water);
         build_road_meshes(&road, &mut textured, &mut plain);
-        Track { textured: textured.mesh, plain: plain.mesh, water: water.mesh, map, road, points, half_width: 36.0 }
+        Track { textured: textured.mesh, plain: plain.mesh, water: water.mesh, map, road, points, half_width: 42.0 }
     }
 
     /// Closest point on the road's centre line: (distance, point, segment, t).

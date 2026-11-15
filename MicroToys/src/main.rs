@@ -39,11 +39,19 @@ struct Game {
     fx: fx::Fx,
     /// The track was replaced and its meshes need uploading.
     track_dirty: bool,
+    /// `Some(selected item)` while the intro menu is up; a demo race of AI cars runs behind it.
+    menu: Option<usize>,
+    /// The menu items only appear once a key has been pressed on the title screen.
+    menu_open: bool,
 }
+
+const MENU_ITEMS: [&str; 2] = ["New Game", "Quit"];
 
 /// What to show on top of the scene.
 enum Hud {
-    Dim,
+    Dim(f32),
+    /// Text centred across the window with its baseline at `y`.
+    CenterAt { s: String, y: f32, size: f32, col: Color },
     /// Text with its baseline at (x, y), like a classic 2D draw call.
     Text { s: String, x: f32, y: f32, size: f32, col: Color },
     /// Text centred across the window at a fixed height.
@@ -63,9 +71,63 @@ impl Game {
             last_prize: 0,
             fx: fx::Fx::new(),
             track_dirty: true,
+            menu: Some(0),
+            menu_open: false,
         };
         g.start_race();
         g
+    }
+
+    /// Back to the intro menu, with a fresh demo race running behind it.
+    fn open_menu(&mut self) {
+        self.menu = Some(0);
+        self.menu_open = true;
+        self.start_race();
+    }
+
+    fn new_game(&mut self) {
+        self.menu = None;
+        self.upgrades = Upgrades::default();
+        self.money = 0;
+        self.race_no = 0;
+        self.last_prize = 0;
+        self.start_race();
+    }
+
+    /// Menu input plus the demo race. Returns true when the player chose Quit.
+    fn update_menu(&mut self, sel: usize, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
+        let n = MENU_ITEMS.len();
+        let mut sel = sel;
+        let mut chosen = false;
+        if !self.menu_open {
+            // Title screen: any key reveals the menu.
+            self.menu_open = keys.get_just_pressed().next().is_some();
+        } else {
+            if keys.just_pressed(KeyCode::ArrowDown) {
+                sel = (sel + 1) % n;
+            }
+            if keys.just_pressed(KeyCode::ArrowUp) {
+                sel = (sel + n - 1) % n;
+            }
+            chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+        }
+        self.menu = Some(sel);
+        if chosen {
+            if sel == 0 {
+                self.new_game();
+            } else {
+                return true;
+            }
+            return false;
+        }
+        match self.state {
+            State::Countdown(t) => {
+                let t = t - dt;
+                self.state = if t <= 0.0 { State::Race } else { State::Countdown(t) };
+            }
+            _ => self.update_race(dt, &ButtonInput::default()),
+        }
+        false
     }
 
     fn start_race(&mut self) {
@@ -92,7 +154,15 @@ impl Game {
         self.state = State::Countdown(3.0);
     }
 
-    fn update(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
+    /// Returns true when the game should quit.
+    fn update(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
+        if let Some(sel) = self.menu {
+            return self.update_menu(sel, dt, keys);
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            self.open_menu();
+            return false;
+        }
         match self.state {
             State::Countdown(t) => {
                 let t = t - dt;
@@ -127,6 +197,7 @@ impl Game {
                 }
             }
         }
+        false
     }
 
     fn cost(&self, level: u32) -> u32 {
@@ -139,16 +210,17 @@ impl Game {
         if keys.just_pressed(KeyCode::Space) {
             self.cars[0].use_nitro();
         }
+        let demo = self.menu.is_some();
 
         for i in 0..self.cars.len() {
-            let auto = self.cars[i].is_player && std::env::var("MICROTOYS_AUTO").is_ok(); // debug autopilot
+            let auto = self.cars[i].is_player && (demo || std::env::var("MICROTOYS_AUTO").is_ok()); // menu demo / debug autopilot
             let (t, s) = if self.cars[i].is_player && !auto { (throttle, steer) } else { self.cars[i].ai_controls(&self.track) };
             if self.cars[i].place.is_some() {
                 // Finished: roll to a stop.
                 self.cars[i].update(dt, 0.0, 0.0, &self.track);
             } else {
                 self.cars[i].update(dt, t, s, &self.track);
-                if i != 0 && self.cars[i].nitro_charges > 0 && rand::gen_range(0.0, 1.0) < 0.004 {
+                if (i != 0 || demo) && self.cars[i].nitro_charges > 0 && rand::gen_range(0.0, 1.0) < 0.004 {
                     self.cars[i].use_nitro();
                 }
                 if self.cars[i].lap >= LAPS {
@@ -164,6 +236,13 @@ impl Game {
         }
         self.fx.update(dt, &mut self.cars, &self.track);
 
+        if demo {
+            // Keep the background action going: start a new demo race on a new map.
+            if self.cars.iter().any(|c| c.place.is_some()) {
+                self.start_race();
+            }
+            return;
+        }
         if let Some(place) = self.cars[0].place {
             // End once the player has finished; award cash by finish order.
             self.last_prize = PRIZES[(place - 1).min(PRIZES.len() - 1)];
@@ -187,12 +266,25 @@ impl Game {
     /// What to show on top of the scene this frame.
     fn hud(&self) -> Vec<Hud> {
         let mut out = vec![];
+        if let Some(sel) = self.menu {
+            if !self.menu_open {
+                return out; // just the race until a key is pressed
+            }
+            out.push(Hud::Dim(0.35));
+            out.push(Hud::CenterAt { s: "MicroToys".into(), y: 280.0, size: 110.0, col: YELLOW });
+            for (i, item) in MENU_ITEMS.iter().enumerate() {
+                let (s, col) = if i == sel { (format!("> {} <", item), WHITE) } else { (item.to_string(), LIGHTGRAY) };
+                out.push(Hud::CenterAt { s, y: 420.0 + 70.0 * i as f32, size: 48.0, col });
+            }
+            out.push(Hud::CenterAt { s: "Up/Down: choose   Enter: select".into(), y: 640.0, size: 22.0, col: LIGHTGRAY });
+            return out;
+        }
         let t = |s: String, x: f32, y: f32, size: f32, col: Color| Hud::Text { s, x, y, size, col };
         let player = &self.cars[0];
         let order = self.standings();
         let pos = order.iter().position(|&i| i == 0).unwrap() + 1;
         if matches!(self.state, State::Results | State::Shop) {
-            out.push(Hud::Dim);
+            out.push(Hud::Dim(0.65));
         }
         out.push(t(format!("Race {}  Lap {}/{}  Pos {}/4  Nitro {}  ${}", self.race_no + 1, (player.lap + 1).min(LAPS), LAPS, pos, player.nitro_charges, self.money), 10.0, 24.0, 28.0, WHITE));
 
@@ -282,8 +374,10 @@ struct TrackPart;
 #[derive(Component)]
 struct HudItem;
 
-fn game_update(mut game: ResMut<Game>, time: Res<Time>, keys: Res<ButtonInput<KeyCode>>) {
-    game.update(time.delta_secs().min(0.05), &keys);
+fn game_update(mut game: ResMut<Game>, time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit>) {
+    if game.update(time.delta_secs().min(0.05), &keys) {
+        exit.write(AppExit::Success);
+    }
 }
 
 /// Upload the land, road, barriers and water whenever a new track was generated.
@@ -341,12 +435,20 @@ fn hud(mut commands: Commands, game: Res<Game>, old: Query<Entity, With<HudItem>
     }
     for item in game.hud() {
         match item {
-            Hud::Dim => {
+            Hud::Dim(a) => {
                 commands.spawn((
                     HudItem,
                     Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
-                    BackgroundColor(Color::new(0.0, 0.0, 0.0, 0.65).bevy()),
+                    BackgroundColor(Color::new(0.0, 0.0, 0.0, a).bevy()),
                 ));
+            }
+            Hud::CenterAt { s, y, size, col } => {
+                commands
+                    .spawn((
+                        HudItem,
+                        Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Px(y - size * 0.8), justify_content: JustifyContent::Center, ..default() },
+                    ))
+                    .with_child((Text::new(s), TextFont { font_size: size.into(), ..default() }, TextColor(col.bevy())));
             }
             Hud::Text { s, x, y, size, col } => {
                 commands.spawn((
