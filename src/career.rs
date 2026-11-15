@@ -123,16 +123,33 @@ pub struct Career {
 
 impl Career {
     pub fn new() -> Self {
-        Career { unlocked: 1, ..Default::default() }
+        Career {
+            unlocked: 1,
+            ..Default::default()
+        }
     }
 
     pub fn exists() -> bool {
         std::path::Path::new(SAVE_FILE).exists()
     }
 
-    pub fn save(&self) {
-        let list = |v: &[u32]| v.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
-        let s = format!(
+    /// Write the career to the save file. The text goes to a temporary file first and is then
+    /// renamed over the old save, so a crash mid-write never leaves a half-written save.
+    pub fn save(&self) -> std::io::Result<()> {
+        let tmp = format!("{SAVE_FILE}.tmp");
+        std::fs::write(&tmp, self.to_save_text())?;
+        std::fs::rename(&tmp, SAVE_FILE)
+    }
+
+    /// The save file's contents: one `key=value` line per field.
+    fn to_save_text(&self) -> String {
+        let list = |v: &[u32]| {
+            v.iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        format!(
             "unlocked={}\nbest={}\nactive={}\nrace={}\npoints={}\nmoney={}\nupgrades={}\n",
             self.unlocked,
             list(&self.best),
@@ -141,12 +158,17 @@ impl Career {
             list(&self.points),
             self.money,
             list(&self.upgrades)
-        );
-        let _ = std::fs::write(SAVE_FILE, s);
+        )
     }
 
+    /// Read the save file; `None` if there is none or it is damaged.
     pub fn load() -> Option<Career> {
-        let text = std::fs::read_to_string(SAVE_FILE).ok()?;
+        Career::parse(&std::fs::read_to_string(SAVE_FILE).ok()?)
+    }
+
+    /// Parse save text, clamping values into range. Unknown keys are ignored; a malformed line
+    /// rejects the whole save.
+    fn parse(text: &str) -> Option<Career> {
         let mut c = Career::new();
         let arr = |v: &str| -> Option<[u32; 4]> {
             let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -157,7 +179,13 @@ impl Career {
             match k {
                 "unlocked" => c.unlocked = v.parse::<usize>().ok()?.clamp(1, CUPS.len()),
                 "best" => c.best = arr(v)?,
-                "active" => c.active = v.parse::<i32>().ok().filter(|&n| n >= 0 && (n as usize) < CUPS.len()).map(|n| n as usize),
+                "active" => {
+                    c.active = v
+                        .parse::<i32>()
+                        .ok()
+                        .filter(|&n| n >= 0 && (n as usize) < CUPS.len())
+                        .map(|n| n as usize)
+                }
                 "race" => c.race = v.parse().ok()?,
                 "points" => c.points = arr(v)?,
                 "money" => c.money = v.parse().ok()?,
@@ -171,6 +199,10 @@ impl Career {
                 _ => {}
             }
         }
+        // A race count past the end of the active cup would never finish it.
+        if let Some(cup) = c.active {
+            c.race = c.race.min(CUPS[cup].races);
+        }
         Some(c)
     }
 
@@ -183,7 +215,10 @@ impl Career {
 
     /// The player's rank in the cup, 1..=4.
     pub fn rank(&self) -> u32 {
-        self.order().iter().position(|&i| i == 0).unwrap() as u32 + 1
+        self.order()
+            .iter()
+            .position(|&i| i == 0)
+            .map_or(1, |p| p as u32 + 1)
     }
 }
 
@@ -200,9 +235,17 @@ pub fn rival_skill(cup: usize, race: u32, i: usize) -> f32 {
     (cup as f32 * 0.28 + ramp * 0.12 + [0.0, 0.04, 0.02][i % 3]).clamp(0.0, 1.0)
 }
 
+/// Base cash for 1st..4th place (quick play pays exactly this).
+pub const PRIZES: [u32; 4] = [1000, 600, 300, 100];
+
+/// Base cash for finishing in `place` (1-based); places past the table pay the last entry.
+pub fn base_prize(place: usize) -> u32 {
+    PRIZES[place.saturating_sub(1).min(PRIZES.len() - 1)]
+}
+
 /// Cash for finishing in `place` (1-based) in a race of cup `cup`.
 pub fn prize(cup: usize, place: usize) -> u32 {
-    crate::PRIZES[(place - 1).min(crate::PRIZES.len() - 1)] * (2 + cup as u32) / 2
+    base_prize(place) * (2 + cup as u32) / 2
 }
 
 /// Bonus cash for finishing a cup in `rank`.
@@ -214,6 +257,140 @@ pub fn cup_bonus(cup: usize, rank: u32) -> u32 {
     }
 }
 
+/// "1st".."4th" for a place; "" for 0 (no result yet).
 pub fn ordinal(n: u32) -> &'static str {
     ["", "1st", "2nd", "3rd", "4th"][n.min(4) as usize]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_text_round_trips() {
+        let c = Career {
+            unlocked: 3,
+            best: [1, 2, 0, 0],
+            active: Some(2),
+            race: 1,
+            points: [16, 12, 6, 3],
+            money: 4321,
+            upgrades: [1, 2, 3, 4, 5, 0, 1, 2],
+        };
+        let back = Career::parse(&c.to_save_text()).expect("parses");
+        assert_eq!(back.unlocked, 3);
+        assert_eq!(back.best, c.best);
+        assert_eq!(back.active, Some(2));
+        assert_eq!(back.race, 1);
+        assert_eq!(back.points, c.points);
+        assert_eq!(back.money, 4321);
+        assert_eq!(back.upgrades, c.upgrades);
+    }
+
+    #[test]
+    fn parse_clamps_out_of_range_values() {
+        let c = Career::parse(
+            "unlocked=99
+active=7
+race=50
+upgrades=9,9,9,9,9,9,9,9
+",
+        )
+        .expect("parses");
+        assert_eq!(c.unlocked, CUPS.len());
+        assert_eq!(c.active, None, "unknown cup is dropped");
+        assert!(c.upgrades.iter().all(|&l| l == MAX_LEVEL));
+
+        let c = Career::parse(
+            "unlocked=0
+active=0
+race=50
+",
+        )
+        .expect("parses");
+        assert_eq!(c.unlocked, 1, "the first cup is always open");
+        assert_eq!(c.race, CUPS[0].races);
+    }
+
+    #[test]
+    fn parse_accepts_old_saves_with_four_upgrades() {
+        let c = Career::parse(
+            "upgrades=1,2,3,4
+",
+        )
+        .expect("parses");
+        assert_eq!(c.upgrades, [1, 2, 3, 4, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn parse_rejects_damaged_saves() {
+        assert!(
+            Career::parse(
+                "unlocked
+"
+            )
+            .is_none(),
+            "line without '='"
+        );
+        assert!(
+            Career::parse(
+                "money=lots
+"
+            )
+            .is_none(),
+            "non-numeric value"
+        );
+        assert!(
+            Career::parse(
+                "points=1,2,3
+"
+            )
+            .is_none(),
+            "too few points"
+        );
+    }
+
+    #[test]
+    fn standings_favour_the_player_on_ties() {
+        let mut c = Career::new();
+        c.points = [6, 10, 6, 1];
+        assert_eq!(c.order(), [1, 0, 2, 3]);
+        assert_eq!(c.rank(), 2);
+    }
+
+    #[test]
+    fn prizes_scale_with_cup_and_never_underflow() {
+        assert_eq!(base_prize(1), 1000);
+        assert_eq!(base_prize(4), 100);
+        assert_eq!(
+            base_prize(9),
+            100,
+            "places past the table pay the last entry"
+        );
+        assert_eq!(base_prize(0), 1000, "place 0 does not underflow");
+        assert_eq!(prize(0, 1), 1000);
+        assert_eq!(prize(2, 1), 2000);
+        assert_eq!(cup_bonus(1, 1), 3000);
+        assert_eq!(cup_bonus(1, 3), 0);
+    }
+
+    #[test]
+    fn rivals_get_harder_but_stay_in_range() {
+        for (cup, info) in CUPS.iter().enumerate() {
+            for race in 0..info.races {
+                for i in 0..3 {
+                    assert!(rival_level(cup, race, i) <= MAX_LEVEL);
+                    assert!((0.0..=1.0).contains(&rival_skill(cup, race, i)));
+                }
+            }
+        }
+        assert!(rival_skill(3, 0, 0) > rival_skill(0, 0, 0));
+    }
+
+    #[test]
+    fn ordinals() {
+        assert_eq!(ordinal(0), "");
+        assert_eq!(ordinal(2), "2nd");
+        assert_eq!(ordinal(10), "4th");
+    }
 }

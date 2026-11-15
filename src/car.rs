@@ -27,20 +27,40 @@ pub const UPGRADE_COUNT: usize = 8;
 
 impl Upgrades {
     pub fn to_array(self) -> [u32; UPGRADE_COUNT] {
-        [self.accel, self.top_speed, self.tires, self.nitro, self.suspension, self.armor, self.boost, self.traction]
+        [
+            self.accel,
+            self.top_speed,
+            self.tires,
+            self.nitro,
+            self.suspension,
+            self.armor,
+            self.boost,
+            self.traction,
+        ]
     }
 
     pub fn from_array(a: [u32; UPGRADE_COUNT]) -> Self {
-        Upgrades { accel: a[0], top_speed: a[1], tires: a[2], nitro: a[3], suspension: a[4], armor: a[5], boost: a[6], traction: a[7] }
+        Upgrades {
+            accel: a[0],
+            top_speed: a[1],
+            tires: a[2],
+            nitro: a[3],
+            suspension: a[4],
+            armor: a[5],
+            boost: a[6],
+            traction: a[7],
+        }
     }
 
+    /// Level of upgrade `i` (in shop order).
     pub fn get(&self, i: usize) -> u32 {
         self.to_array()[i]
     }
 
+    /// Raise upgrade `i` by one level, up to `MAX_LEVEL`.
     pub fn add(&mut self, i: usize) {
         let mut a = self.to_array();
-        a[i] += 1;
+        a[i] = (a[i] + 1).min(MAX_LEVEL);
         *self = Upgrades::from_array(a);
     }
 }
@@ -247,12 +267,20 @@ impl Car {
             // Hills: climbing slows the car, rolling downhill speeds it up.
             let heading = vec2(self.angle.cos(), self.angle.sin());
             let slope = track.slope_at(self.pos, heading).clamp(-0.5, 0.5);
-            let hill = if slope > 0.0 { 1.0 - 0.12 * self.upgrades.traction as f32 } else { 1.0 };
+            let hill = if slope > 0.0 {
+                1.0 - 0.12 * self.upgrades.traction as f32
+            } else {
+                1.0
+            };
             self.speed = (self.speed - slope * hill * GRAVITY * dt).max(0.0);
         }
 
         // No steering or grip while in the air.
-        let grip = if self.air { 0.0 } else { (self.speed / 80.0).clamp(0.0, 1.0) * surf_grip };
+        let grip = if self.air {
+            0.0
+        } else {
+            (self.speed / 80.0).clamp(0.0, 1.0) * surf_grip
+        };
         self.angle += steer * self.turn_rate() * grip * dt;
         self.steer = steer;
         if self.air {
@@ -273,7 +301,11 @@ impl Car {
         if let Some(along) = wall.filter(|_| !self.air) {
             self.speed *= 1.0 - 1.5 * dt * (1.0 - 0.15 * self.upgrades.armor as f32);
             let heading = vec2(self.angle.cos(), self.angle.sin());
-            let along = if along.dot(heading) < 0.0 { -along } else { along };
+            let along = if along.dot(heading) < 0.0 {
+                -along
+            } else {
+                along
+            };
             let mut diff = along.y.atan2(along.x) - self.angle;
             while diff > std::f32::consts::PI {
                 diff -= std::f32::consts::TAU;
@@ -307,9 +339,17 @@ impl Car {
         let (target_pitch, target_roll, rate) = if self.air {
             ((self.vz / self.speed.max(80.0)).clamp(-0.6, 0.6), 0.0, 3.0)
         } else {
-            let pitch = (track.height_at(self.pos + fwd * 9.0) - track.height_at(self.pos - fwd * 9.0)) / 18.0;
-            let roll = (track.height_at(self.pos + side * 7.0) - track.height_at(self.pos - side * 7.0)) / 14.0;
-            (pitch.clamp(-0.8, 0.8), roll.clamp(-0.4, 0.4), if self.landed { 60.0 } else { 14.0 })
+            let pitch = (track.height_at(self.pos + fwd * 9.0)
+                - track.height_at(self.pos - fwd * 9.0))
+                / 18.0;
+            let roll = (track.height_at(self.pos + side * 7.0)
+                - track.height_at(self.pos - side * 7.0))
+                / 14.0;
+            (
+                pitch.clamp(-0.8, 0.8),
+                roll.clamp(-0.4, 0.4),
+                if self.landed { 60.0 } else { 14.0 },
+            )
         };
         let k = 1.0 - (-rate * dt).exp();
         self.pitch += (target_pitch - self.pitch) * k;
@@ -326,7 +366,9 @@ impl Car {
         for k in 0..look {
             let wp = (self.next_wp + k) % n;
             let past_line = wp != 0 || (self.pos - track.points[0]).dot(finish_dir) >= 0.0;
-            if past_line && self.pos.distance(track.points[wp]) < WAYPOINT_RADIUS * (1.0 + k as f32 * 0.5) {
+            if past_line
+                && self.pos.distance(track.points[wp]) < WAYPOINT_RADIUS * (1.0 + k as f32 * 0.5)
+            {
                 hit = Some(k);
             }
         }
@@ -381,7 +423,12 @@ impl Car {
         let fwd = vec2(self.angle.cos(), self.angle.sin());
         let side = vec2(-fwd.y, fwd.x);
         let world = |l: f32, w: f32| self.pos + fwd * l + side * w;
-        let corners = [(HALF_LEN, -HALF_WID), (HALF_LEN, HALF_WID), (-HALF_LEN, HALF_WID), (-HALF_LEN, -HALF_WID)];
+        let corners = [
+            (HALF_LEN, -HALF_WID),
+            (HALF_LEN, HALF_WID),
+            (-HALF_LEN, HALF_WID),
+            (-HALF_LEN, -HALF_WID),
+        ];
         // The car is a rigid model: one frame (forward, across, up) tipped by the car's pitch and
         // roll, so every part tilts together instead of the body being stretched to fit the road.
         let f3 = vec3(fwd.x, fwd.y, self.pitch).normalize();
@@ -403,7 +450,11 @@ impl Car {
         let paint = |p: Paint, k: f32| -> Color {
             let (r, g, b) = match p {
                 Paint::Body => (self.color.r, self.color.g, self.color.b),
-                Paint::Trim => (self.color.r * 0.55, self.color.g * 0.55, self.color.b * 0.55),
+                Paint::Trim => (
+                    self.color.r * 0.55,
+                    self.color.g * 0.55,
+                    self.color.b * 0.55,
+                ),
                 Paint::Dark => (0.12, 0.12, 0.14),
                 Paint::Glass => (0.16, 0.24, 0.36),
                 Paint::Lamp => (1.0, 0.95, 0.6),
@@ -415,7 +466,13 @@ impl Car {
         };
 
         // Shadow, cast away from the light.
-        let sh: Vec<Vec3> = corners.iter().map(|&(l, w)| { let p = world(l, w); vec3(p.x + 4.0, p.y + 4.0, ground(p) + 0.6) }).collect();
+        let sh: Vec<Vec3> = corners
+            .iter()
+            .map(|&(l, w)| {
+                let p = world(l, w);
+                vec3(p.x + 4.0, p.y + 4.0, ground(p) + 0.6)
+            })
+            .collect();
         draw_poly(alpha, &sh, Color::new(0.0, 0.0, 0.0, 0.35));
 
         // One face of a car part. Shaded from its real tilt in 3D against the sun, so a roof, a
@@ -435,7 +492,12 @@ impl Car {
             let sun = vec3(-0.37, -0.46, 0.80).normalize();
             let k = 0.38 + 0.8 * n.dot(sun).max(0.0);
             let low = if grad { 0.6 } else { 1.0 };
-            let cols = [paint(p, k * low), paint(p, k * low), paint(p, k), paint(p, k)];
+            let cols = [
+                paint(p, k * low),
+                paint(p, k * low),
+                paint(p, k),
+                paint(p, k),
+            ];
             draw_poly_shaded(opaque, &v, &cols);
         };
 
@@ -447,14 +509,48 @@ impl Car {
                 let (a, b) = (secs[k], secs[k + 1]);
                 for s in [-1.0f32, 1.0] {
                     let (wa, wb) = (a.1 + s * a.2, b.1 + s * b.2);
-                    face([pt(a.0, wa, a.3), pt(b.0, wb, b.3), pt(b.0, wb, b.4), pt(a.0, wa, a.4)], sp, vec3(side.x * s, side.y * s, 0.0), true);
+                    face(
+                        [
+                            pt(a.0, wa, a.3),
+                            pt(b.0, wb, b.3),
+                            pt(b.0, wb, b.4),
+                            pt(a.0, wa, a.4),
+                        ],
+                        sp,
+                        vec3(side.x * s, side.y * s, 0.0),
+                        true,
+                    );
                 }
                 // The steep front of a cabin is the windscreen.
-                let top = if matches!(sp, Paint::Glass) && (a.4 - b.4).abs() > 1.2 { Paint::Glass } else { tp };
-                face([pt(a.0, a.1 - a.2, a.4), pt(a.0, a.1 + a.2, a.4), pt(b.0, b.1 + b.2, b.4), pt(b.0, b.1 - b.2, b.4)], top, vec3(0.0, 0.0, 1.0), false);
+                let top = if matches!(sp, Paint::Glass) && (a.4 - b.4).abs() > 1.2 {
+                    Paint::Glass
+                } else {
+                    tp
+                };
+                face(
+                    [
+                        pt(a.0, a.1 - a.2, a.4),
+                        pt(a.0, a.1 + a.2, a.4),
+                        pt(b.0, b.1 + b.2, b.4),
+                        pt(b.0, b.1 - b.2, b.4),
+                    ],
+                    top,
+                    vec3(0.0, 0.0, 1.0),
+                    false,
+                );
             }
             for (s, out) in [(secs[0], -fwd), (secs[n - 1], fwd)] {
-                face([pt(s.0, s.1 - s.2, s.3), pt(s.0, s.1 + s.2, s.3), pt(s.0, s.1 + s.2, s.4), pt(s.0, s.1 - s.2, s.4)], sp, vec3(out.x, out.y, 0.0), true);
+                face(
+                    [
+                        pt(s.0, s.1 - s.2, s.3),
+                        pt(s.0, s.1 + s.2, s.3),
+                        pt(s.0, s.1 + s.2, s.4),
+                        pt(s.0, s.1 - s.2, s.4),
+                    ],
+                    sp,
+                    vec3(out.x, out.y, 0.0),
+                    true,
+                );
             }
         };
 
@@ -463,10 +559,20 @@ impl Car {
         // Suspension lifts the body off the wheels; bigger tyres are wider, taller and set wider apart.
         let raise = 0.5 * u.suspension as f32;
         let t = u.tires as f32;
-        let wheels = (wheels.0, wheels.1, wheels.2 + 0.25 * t, wheels.3 * (1.0 + 0.04 * t), wheels.4 * (1.0 + 0.12 * t));
+        let wheels = (
+            wheels.0,
+            wheels.1,
+            wheels.2 + 0.25 * t,
+            wheels.3 * (1.0 + 0.04 * t),
+            wheels.4 * (1.0 + 0.12 * t),
+        );
         let (wl_front, wl_back, wc, wr, whw) = wheels;
         let (body_parts, ground_parts) = upgrade_parts(&parts, u, raise, wheels);
-        let lifted = |secs: &[Sec]| -> Vec<Sec> { secs.iter().map(|&(l, c, w, b, t)| (l, c, w, b + raise, t + raise)).collect() };
+        let lifted = |secs: &[Sec]| -> Vec<Sec> {
+            secs.iter()
+                .map(|&(l, c, w, b, t)| (l, c, w, b + raise, t + raise))
+                .collect()
+        };
         for (secs, sp, tp) in parts.iter().chain(&body_parts) {
             loft(&lifted(secs), *sp, *tp);
         }
@@ -478,7 +584,16 @@ impl Car {
             for s in [-1.0f32, 1.0] {
                 let c = s * wc;
                 let (r, d) = (wr, 2.0 * wr);
-                loft(&[(l - r, c, whw, r * 0.6, r * 1.4), (l - r * 0.6, c, whw, 0.1, d - 0.1), (l + r * 0.6, c, whw, 0.1, d - 0.1), (l + r, c, whw, r * 0.6, r * 1.4)], Paint::Dark, Paint::Dark);
+                loft(
+                    &[
+                        (l - r, c, whw, r * 0.6, r * 1.4),
+                        (l - r * 0.6, c, whw, 0.1, d - 0.1),
+                        (l + r * 0.6, c, whw, 0.1, d - 0.1),
+                        (l + r, c, whw, r * 0.6, r * 1.4),
+                    ],
+                    Paint::Dark,
+                    Paint::Dark,
+                );
             }
         }
 
@@ -486,9 +601,27 @@ impl Car {
             // Boost upgrades make the flame longer and hotter (orange towards blue).
             let b = u.boost as f32;
             let k = b / MAX_LEVEL as f32;
-            let mix = |c: Color, t: Color| Color::new(c.r + (t.r - c.r) * k, c.g + (t.g - c.g) * k, c.b + (t.b - c.b) * k, 1.0);
+            let mix = |c: Color, t: Color| {
+                Color::new(
+                    c.r + (t.r - c.r) * k,
+                    c.g + (t.g - c.g) * k,
+                    c.b + (t.b - c.b) * k,
+                    1.0,
+                )
+            };
             // Three nested, flickering layers: outer fire, bright middle, white-hot core.
-            let layers = [(1.0, 1.0, mix(ORANGE, Color::new(0.2, 0.5, 1.0, 1.0))), (0.7, 0.7, mix(Color::new(1.0, 0.85, 0.2, 1.0), Color::new(0.4, 0.8, 1.0, 1.0))), (0.4, 0.45, Color::new(1.0, 1.0, 0.95, 1.0))];
+            let layers = [
+                (1.0, 1.0, mix(ORANGE, Color::new(0.2, 0.5, 1.0, 1.0))),
+                (
+                    0.7,
+                    0.7,
+                    mix(
+                        Color::new(1.0, 0.85, 0.2, 1.0),
+                        Color::new(0.4, 0.8, 1.0, 1.0),
+                    ),
+                ),
+                (0.4, 0.45, Color::new(1.0, 1.0, 0.95, 1.0)),
+            ];
             for (lk, wk, col) in layers {
                 let len = (12.0 + 1.5 * b) * lk * rand::gen_range(0.8, 1.25);
                 let wid = (5.0 + 0.4 * b) * wk;
@@ -497,7 +630,11 @@ impl Car {
                     .map(|j| {
                         let a = j as f32 * std::f32::consts::TAU / 8.0;
                         let t = (1.0 - a.cos()) * 0.5; // 0 at the exhaust, 1 at the tip
-                        pt(-HALF_LEN + 1.0 - len * t, 0.0, 4.0 + raise + wid * a.sin() * (1.0 - t * 0.7))
+                        pt(
+                            -HALF_LEN + 1.0 - len * t,
+                            0.0,
+                            4.0 + raise + wid * a.sin() * (1.0 - t * 0.7),
+                        )
                     })
                     .collect();
                 draw_poly(opaque, &flame, col);
@@ -528,21 +665,36 @@ fn top_at(secs: &[Sec], l: f32) -> f32 {
     for w in secs.windows(2) {
         let (a, b) = (w[0], w[1]);
         if l >= a.0 && l <= b.0 {
-            let k = if b.0 > a.0 { (l - a.0) / (b.0 - a.0) } else { 1.0 };
+            let k = if b.0 > a.0 {
+                (l - a.0) / (b.0 - a.0)
+            } else {
+                1.0
+            };
             return a.4 + (b.4 - a.4) * k;
         }
     }
-    if l < secs[0].0 { secs[0].4 } else { secs[secs.len() - 1].4 }
+    if l < secs[0].0 {
+        secs[0].4
+    } else {
+        secs[secs.len() - 1].4
+    }
 }
 
 /// Visible add-ons for a car's upgrades, so you can see what a car has bought. The first list
 /// rides on the suspension with the body; the second sits on the wheels (already allowing for the
 /// body being raised by `raise`).
-fn upgrade_parts(parts: &[Part], u: Upgrades, raise: f32, wheels: (f32, f32, f32, f32, f32)) -> (Vec<Part>, Vec<Part>) {
+fn upgrade_parts(
+    parts: &[Part],
+    u: Upgrades,
+    raise: f32,
+    wheels: (f32, f32, f32, f32, f32),
+) -> (Vec<Part>, Vec<Part>) {
     use Paint::*;
     let (wl_front, wl_back, wc, wr, whw) = wheels;
     let lv = |n: u32| n as f32;
-    let block = |l0: f32, l1: f32, c: f32, hw: f32, lo: f32, hi: f32| vec![(l0, c, hw, lo, hi), (l1, c, hw, lo, hi)];
+    let block = |l0: f32, l1: f32, c: f32, hw: f32, lo: f32, hi: f32| {
+        vec![(l0, c, hw, lo, hi), (l1, c, hw, lo, hi)]
+    };
     let mut body: Vec<Part> = vec![];
     let mut ground: Vec<Part> = vec![];
     let main = &parts[0].0;
@@ -550,7 +702,11 @@ fn upgrade_parts(parts: &[Part], u: Upgrades, raise: f32, wheels: (f32, f32, f32
     let all = || parts.iter().flat_map(|(s, _, _)| s.iter().copied());
 
     // Armor: steel bumpers that get deeper and taller, then side skirts from level 3.
-    let bumper = if u.armor > 0 { 0.6 + 0.4 * lv(u.armor) } else { 0.0 };
+    let bumper = if u.armor > 0 {
+        0.6 + 0.4 * lv(u.armor)
+    } else {
+        0.0
+    };
     if u.armor > 0 {
         let hi = 3.0 + 0.35 * lv(u.armor);
         body.push((block(f.0, f.0 + bumper, 0.0, 7.6, 1.6, hi), Metal, Metal));
@@ -558,7 +714,18 @@ fn upgrade_parts(parts: &[Part], u: Upgrades, raise: f32, wheels: (f32, f32, f32
         if u.armor >= 3 {
             let hw = 0.3 + 0.1 * lv(u.armor);
             for s in [-1.0, 1.0] {
-                body.push((block(wl_back + wr + 0.5, wl_front - wr - 0.5, s * (8.0 + hw), hw, 1.8, 4.4), Metal, Metal));
+                body.push((
+                    block(
+                        wl_back + wr + 0.5,
+                        wl_front - wr - 0.5,
+                        s * (8.0 + hw),
+                        hw,
+                        1.8,
+                        4.4,
+                    ),
+                    Metal,
+                    Metal,
+                ));
             }
         }
     }
@@ -575,20 +742,34 @@ fn upgrade_parts(parts: &[Part], u: Upgrades, raise: f32, wheels: (f32, f32, f32
         }
         if u.accel >= 4 {
             let top = top_at(main, 9.0);
-            body.push((block(7.0, 10.5, 0.0, 1.7, top - 0.3, top + 1.6 + 0.3 * a), Metal, Dark));
+            body.push((
+                block(7.0, 10.5, 0.0, 1.7, top - 0.3, top + 1.6 + 0.3 * a),
+                Metal,
+                Dark,
+            ));
         }
     }
 
     // Top speed: a rear wing above the roofline at the back, taller and wider each level.
     if u.top_speed > 0 {
         let t = lv(u.top_speed);
-        let base = all().filter(|s| s.0 <= -10.0).map(|s| s.4).fold(b.4, f32::max);
+        let base = all()
+            .filter(|s| s.0 <= -10.0)
+            .map(|s| s.4)
+            .fold(b.4, f32::max);
         let h = base + 1.6 + 0.4 * t;
         let span = 5.5 + 0.5 * t;
         for s in [-1.0, 1.0] {
             body.push((block(-12.8, -12.0, s * 3.0, 0.35, b.4 - 0.5, h), Dark, Dark));
         }
-        body.push((vec![(-14.0 - 0.2 * t, 0.0, span, h, h + 0.5), (-11.0, 0.0, span, h + 0.3, h + 0.9)], Rgb(0.35, 0.65, 1.0), Rgb(0.35, 0.65, 1.0)));
+        body.push((
+            vec![
+                (-14.0 - 0.2 * t, 0.0, span, h, h + 0.5),
+                (-11.0, 0.0, span, h + 0.3, h + 0.9),
+            ],
+            Rgb(0.35, 0.65, 1.0),
+            Rgb(0.35, 0.65, 1.0),
+        ));
     }
 
     // Nitro: one red bottle per level strapped along the roof.
@@ -600,14 +781,26 @@ fn upgrade_parts(parts: &[Part], u: Upgrades, raise: f32, wheels: (f32, f32, f32
         for i in 0..n {
             let c = (i as f32 - (n as f32 - 1.0) / 2.0) * 1.5;
             let r = 0.6;
-            body.push((vec![(mid - 2.6, c, r * 0.6, top, top + 0.9), (mid - 2.2, c, r, top, top + 1.3), (mid + 2.2, c, r, top, top + 1.3), (mid + 2.6, c, r * 0.6, top, top + 0.9)], Rgb(1.0, 0.35, 0.2), Rgb(1.0, 0.45, 0.25)));
+            body.push((
+                vec![
+                    (mid - 2.6, c, r * 0.6, top, top + 0.9),
+                    (mid - 2.2, c, r, top, top + 1.3),
+                    (mid + 2.2, c, r, top, top + 1.3),
+                    (mid + 2.6, c, r * 0.6, top, top + 0.9),
+                ],
+                Rgb(1.0, 0.35, 0.2),
+                Rgb(1.0, 0.45, 0.25),
+            ));
         }
     }
 
     // Boost: a cyan racing stripe down the middle of the body, wider each level.
     if u.boost > 0 {
         let hw = 0.4 + 0.35 * lv(u.boost);
-        let stripe: Vec<Sec> = main.iter().map(|s| (s.0, 0.0, hw.min(s.2), s.4, s.4 + 0.12)).collect();
+        let stripe: Vec<Sec> = main
+            .iter()
+            .map(|s| (s.0, 0.0, hw.min(s.2), s.4, s.4 + 0.12))
+            .collect();
         let cyan = Rgb(0.3, 0.9, 0.95);
         body.push((stripe, cyan, cyan));
     }
@@ -617,7 +810,18 @@ fn upgrade_parts(parts: &[Part], u: Upgrades, raise: f32, wheels: (f32, f32, f32
         let k = 0.3 + 0.06 * lv(u.tires);
         for l in [wl_front, wl_back] {
             for s in [-1.0, 1.0] {
-                ground.push((block(l - wr * k * 1.4, l + wr * k * 1.4, s * (wc + whw), 0.15, wr - wr * k * 1.4, wr + wr * k * 1.4), Metal, Metal));
+                ground.push((
+                    block(
+                        l - wr * k * 1.4,
+                        l + wr * k * 1.4,
+                        s * (wc + whw),
+                        0.15,
+                        wr - wr * k * 1.4,
+                        wr + wr * k * 1.4,
+                    ),
+                    Metal,
+                    Metal,
+                ));
             }
         }
     }
@@ -626,7 +830,18 @@ fn upgrade_parts(parts: &[Part], u: Upgrades, raise: f32, wheels: (f32, f32, f32
     if u.suspension > 0 {
         for l in [wl_front, wl_back] {
             for s in [-1.0, 1.0] {
-                ground.push((block(l - 0.7, l + 0.7, s * (wc - whw - 0.5), 0.5, wr * 0.8, 2.5 + raise), Rgb(0.75, 0.5, 1.0), Rgb(0.75, 0.5, 1.0)));
+                ground.push((
+                    block(
+                        l - 0.7,
+                        l + 0.7,
+                        s * (wc - whw - 0.5),
+                        0.5,
+                        wr * 0.8,
+                        2.5 + raise,
+                    ),
+                    Rgb(0.75, 0.5, 1.0),
+                    Rgb(0.75, 0.5, 1.0),
+                ));
             }
         }
     }
@@ -634,11 +849,19 @@ fn upgrade_parts(parts: &[Part], u: Upgrades, raise: f32, wheels: (f32, f32, f32
     // Traction: mud flaps behind the rear wheels, then the front ones too from level 3.
     if u.traction > 0 {
         let hi = 2.6 + raise + 0.3 * lv(u.traction);
-        let axles: &[f32] = if u.traction >= 3 { &[wl_back, wl_front] } else { &[wl_back] };
+        let axles: &[f32] = if u.traction >= 3 {
+            &[wl_back, wl_front]
+        } else {
+            &[wl_back]
+        };
         for &l in axles {
             for s in [-1.0, 1.0] {
                 let l0 = l - wr - 0.9;
-                ground.push((block(l0, l0 + 0.45, s * wc, whw + 0.3, 0.4, hi), Dark, Rgb(0.85, 0.6, 0.35)));
+                ground.push((
+                    block(l0, l0 + 0.45, s * wc, whw + 0.3, 0.4, hi),
+                    Dark,
+                    Rgb(0.85, 0.6, 0.35),
+                ));
             }
         }
     }
@@ -649,57 +872,200 @@ fn upgrade_parts(parts: &[Part], u: Upgrades, raise: f32, wheels: (f32, f32, f32
 /// How many different car designs there are.
 pub const KINDS: usize = 5;
 
+/// One solid of a car: cross-sections, side paint, top paint.
+type Solid = (Vec<Sec>, Paint, Paint);
+/// Wheel layout: front position, rear position, distance from centre, radius, half width.
+type Wheels = (f32, f32, f32, f32, f32);
+
 /// The shape of each kind of car: solids (cross-sections, side paint, top paint) and the wheels
 /// (front position, rear position, distance from centre, radius, half width). The car is about 28
 /// long and 16 wide, facing +length.
-fn model(kind: usize) -> (Vec<(Vec<Sec>, Paint, Paint)>, (f32, f32, f32, f32, f32)) {
+fn model(kind: usize) -> (Vec<Solid>, Wheels) {
     use Paint::*;
-    let mut p: Vec<(Vec<Sec>, Paint, Paint)> = vec![];
-    
+    let mut p: Vec<Solid> = vec![];
+
     let wheels = match kind % KINDS {
         // Sports coupe: low, wide, with a swooping cabin and a rear wing.
         0 => {
-            p.push((vec![(-14.0, 0.0, 7.0, 2.0, 5.0), (-10.0, 0.0, 8.0, 2.0, 6.0), (7.0, 0.0, 8.0, 2.0, 6.0), (14.0, 0.0, 6.5, 2.5, 3.8)], Body, Body));
-            p.push((vec![(-8.0, 0.0, 6.0, 6.0, 6.0), (-5.0, 0.0, 5.5, 6.0, 9.0), (1.0, 0.0, 5.0, 6.0, 9.0), (5.5, 0.0, 6.0, 6.0, 6.0)], Glass, Body));
-            p.push((vec![(-14.0, 0.0, 8.0, 7.6, 8.2), (-11.0, 0.0, 8.0, 7.6, 8.2)], Trim, Trim));
+            p.push((
+                vec![
+                    (-14.0, 0.0, 7.0, 2.0, 5.0),
+                    (-10.0, 0.0, 8.0, 2.0, 6.0),
+                    (7.0, 0.0, 8.0, 2.0, 6.0),
+                    (14.0, 0.0, 6.5, 2.5, 3.8),
+                ],
+                Body,
+                Body,
+            ));
+            p.push((
+                vec![
+                    (-8.0, 0.0, 6.0, 6.0, 6.0),
+                    (-5.0, 0.0, 5.5, 6.0, 9.0),
+                    (1.0, 0.0, 5.0, 6.0, 9.0),
+                    (5.5, 0.0, 6.0, 6.0, 6.0),
+                ],
+                Glass,
+                Body,
+            ));
+            p.push((
+                vec![(-14.0, 0.0, 8.0, 7.6, 8.2), (-11.0, 0.0, 8.0, 7.6, 8.2)],
+                Trim,
+                Trim,
+            ));
             for s in [-1.0, 1.0] {
-                p.push((vec![(-13.0, s * 5.5, 0.6, 5.0, 7.6), (-12.0, s * 5.5, 0.6, 5.0, 7.6)], Dark, Dark));
+                p.push((
+                    vec![
+                        (-13.0, s * 5.5, 0.6, 5.0, 7.6),
+                        (-12.0, s * 5.5, 0.6, 5.0, 7.6),
+                    ],
+                    Dark,
+                    Dark,
+                ));
             }
             (9.0, -9.0, 8.4, 3.0, 1.8)
         }
         // Pickup truck: tall cab at the front, open bed behind it.
         1 => {
-            p.push((vec![(-14.0, 0.0, 8.0, 2.0, 4.0), (-2.0, 0.0, 8.0, 2.0, 4.0), (-2.0, 0.0, 8.0, 2.0, 5.2), (14.0, 0.0, 8.0, 2.0, 4.4)], Body, Body));
-            p.push((vec![(-3.0, 0.0, 7.0, 5.2, 9.8), (3.0, 0.0, 7.0, 5.2, 9.8), (7.0, 0.0, 7.0, 5.2, 5.4)], Glass, Body));
+            p.push((
+                vec![
+                    (-14.0, 0.0, 8.0, 2.0, 4.0),
+                    (-2.0, 0.0, 8.0, 2.0, 4.0),
+                    (-2.0, 0.0, 8.0, 2.0, 5.2),
+                    (14.0, 0.0, 8.0, 2.0, 4.4),
+                ],
+                Body,
+                Body,
+            ));
+            p.push((
+                vec![
+                    (-3.0, 0.0, 7.0, 5.2, 9.8),
+                    (3.0, 0.0, 7.0, 5.2, 9.8),
+                    (7.0, 0.0, 7.0, 5.2, 5.4),
+                ],
+                Glass,
+                Body,
+            ));
             for s in [-1.0, 1.0] {
-                p.push((vec![(-14.0, s * 7.2, 0.8, 4.0, 6.4), (-3.0, s * 7.2, 0.8, 4.0, 6.4)], Trim, Trim));
+                p.push((
+                    vec![
+                        (-14.0, s * 7.2, 0.8, 4.0, 6.4),
+                        (-3.0, s * 7.2, 0.8, 4.0, 6.4),
+                    ],
+                    Trim,
+                    Trim,
+                ));
             }
-            p.push((vec![(-14.0, 0.0, 8.0, 4.0, 6.4), (-13.2, 0.0, 8.0, 4.0, 6.4)], Trim, Trim));
+            p.push((
+                vec![(-14.0, 0.0, 8.0, 4.0, 6.4), (-13.2, 0.0, 8.0, 4.0, 6.4)],
+                Trim,
+                Trim,
+            ));
             (9.0, -9.0, 8.4, 3.6, 2.0)
         }
         // Hatchback: short, boxy and upright.
         2 => {
-            p.push((vec![(-13.5, 0.0, 7.5, 2.0, 5.5), (11.0, 0.0, 7.5, 2.0, 5.5), (14.0, 0.0, 7.0, 2.0, 4.4)], Body, Body));
-            p.push((vec![(-12.5, 0.0, 7.0, 5.5, 6.5), (-11.0, 0.0, 6.8, 5.5, 10.2), (1.0, 0.0, 6.8, 5.5, 10.2), (6.0, 0.0, 7.0, 5.5, 5.8)], Glass, Body));
+            p.push((
+                vec![
+                    (-13.5, 0.0, 7.5, 2.0, 5.5),
+                    (11.0, 0.0, 7.5, 2.0, 5.5),
+                    (14.0, 0.0, 7.0, 2.0, 4.4),
+                ],
+                Body,
+                Body,
+            ));
+            p.push((
+                vec![
+                    (-12.5, 0.0, 7.0, 5.5, 6.5),
+                    (-11.0, 0.0, 6.8, 5.5, 10.2),
+                    (1.0, 0.0, 6.8, 5.5, 10.2),
+                    (6.0, 0.0, 7.0, 5.5, 5.8),
+                ],
+                Glass,
+                Body,
+            ));
             (9.0, -9.0, 8.0, 2.8, 1.7)
         }
         // Open-wheel racer: narrow body, big wings, exposed wheels.
         3 => {
-            p.push((vec![(-9.0, 0.0, 3.2, 3.0, 6.0), (0.0, 0.0, 3.2, 3.0, 6.5), (10.0, 0.0, 2.6, 3.0, 4.5), (15.0, 0.0, 1.6, 3.0, 3.6)], Body, Body));
-            p.push((vec![(-5.0, 0.0, 2.4, 6.0, 6.0), (-3.0, 0.0, 2.2, 6.0, 8.4), (1.0, 0.0, 2.2, 6.0, 8.4), (3.0, 0.0, 2.4, 6.0, 6.0)], Dark, Dark));
-            p.push((vec![(13.5, 0.0, 9.0, 2.5, 3.6), (15.5, 0.0, 9.0, 2.5, 3.6)], Trim, Trim));
-            p.push((vec![(-14.0, 0.0, 8.0, 7.0, 8.6), (-11.0, 0.0, 8.0, 7.0, 8.6)], Trim, Trim));
-            p.push((vec![(-13.0, 0.0, 0.8, 3.0, 7.0), (-12.0, 0.0, 0.8, 3.0, 7.0)], Dark, Dark));
-            p.push((vec![(8.6, 0.0, 8.0, 3.2, 4.2), (9.4, 0.0, 8.0, 3.2, 4.2)], Dark, Dark));
-            p.push((vec![(-9.4, 0.0, 8.0, 3.2, 4.2), (-8.6, 0.0, 8.0, 3.2, 4.2)], Dark, Dark));
+            p.push((
+                vec![
+                    (-9.0, 0.0, 3.2, 3.0, 6.0),
+                    (0.0, 0.0, 3.2, 3.0, 6.5),
+                    (10.0, 0.0, 2.6, 3.0, 4.5),
+                    (15.0, 0.0, 1.6, 3.0, 3.6),
+                ],
+                Body,
+                Body,
+            ));
+            p.push((
+                vec![
+                    (-5.0, 0.0, 2.4, 6.0, 6.0),
+                    (-3.0, 0.0, 2.2, 6.0, 8.4),
+                    (1.0, 0.0, 2.2, 6.0, 8.4),
+                    (3.0, 0.0, 2.4, 6.0, 6.0),
+                ],
+                Dark,
+                Dark,
+            ));
+            p.push((
+                vec![(13.5, 0.0, 9.0, 2.5, 3.6), (15.5, 0.0, 9.0, 2.5, 3.6)],
+                Trim,
+                Trim,
+            ));
+            p.push((
+                vec![(-14.0, 0.0, 8.0, 7.0, 8.6), (-11.0, 0.0, 8.0, 7.0, 8.6)],
+                Trim,
+                Trim,
+            ));
+            p.push((
+                vec![(-13.0, 0.0, 0.8, 3.0, 7.0), (-12.0, 0.0, 0.8, 3.0, 7.0)],
+                Dark,
+                Dark,
+            ));
+            p.push((
+                vec![(8.6, 0.0, 8.0, 3.2, 4.2), (9.4, 0.0, 8.0, 3.2, 4.2)],
+                Dark,
+                Dark,
+            ));
+            p.push((
+                vec![(-9.4, 0.0, 8.0, 3.2, 4.2), (-8.6, 0.0, 8.0, 3.2, 4.2)],
+                Dark,
+                Dark,
+            ));
             (9.0, -9.0, 8.8, 3.4, 2.2)
         }
         // Muscle car: long hood with a scoop, small cabin set back, ducktail spoiler.
         _ => {
-            p.push((vec![(-14.0, 0.0, 8.0, 2.0, 6.0), (-3.0, 0.0, 8.0, 2.0, 6.4), (13.0, 0.0, 8.0, 2.0, 5.2), (14.5, 0.0, 7.5, 2.5, 4.0)], Body, Body));
-            p.push((vec![(-9.0, 0.0, 7.0, 6.4, 6.4), (-6.5, 0.0, 6.2, 6.4, 9.6), (-2.0, 0.0, 6.2, 6.4, 9.6), (1.5, 0.0, 7.0, 6.4, 6.4)], Glass, Body));
-            p.push((vec![(3.0, 0.0, 3.0, 5.9, 7.4), (8.0, 0.0, 3.0, 5.6, 7.0)], Dark, Dark));
-            p.push((vec![(-14.0, 0.0, 7.5, 6.0, 6.6), (-12.0, 0.0, 7.5, 6.0, 6.8)], Trim, Trim));
+            p.push((
+                vec![
+                    (-14.0, 0.0, 8.0, 2.0, 6.0),
+                    (-3.0, 0.0, 8.0, 2.0, 6.4),
+                    (13.0, 0.0, 8.0, 2.0, 5.2),
+                    (14.5, 0.0, 7.5, 2.5, 4.0),
+                ],
+                Body,
+                Body,
+            ));
+            p.push((
+                vec![
+                    (-9.0, 0.0, 7.0, 6.4, 6.4),
+                    (-6.5, 0.0, 6.2, 6.4, 9.6),
+                    (-2.0, 0.0, 6.2, 6.4, 9.6),
+                    (1.5, 0.0, 7.0, 6.4, 6.4),
+                ],
+                Glass,
+                Body,
+            ));
+            p.push((
+                vec![(3.0, 0.0, 3.0, 5.9, 7.4), (8.0, 0.0, 3.0, 5.6, 7.0)],
+                Dark,
+                Dark,
+            ));
+            p.push((
+                vec![(-14.0, 0.0, 7.5, 6.0, 6.6), (-12.0, 0.0, 7.5, 6.0, 6.8)],
+                Trim,
+                Trim,
+            ));
             (9.5, -9.5, 8.4, 3.2, 1.9)
         }
     };
@@ -708,8 +1074,22 @@ fn model(kind: usize) -> (Vec<(Vec<Sec>, Paint, Paint)>, (f32, f32, f32, f32, f3
         let body = &p[0].0;
         let (b, f) = (body[0], body[body.len() - 1]);
         for s in [-1.0, 1.0] {
-            p.push((vec![(f.0 - 0.6, s * 5.0, 1.6, f.4 - 1.8, f.4 - 0.5), (f.0 + 0.1, s * 5.0, 1.6, f.4 - 1.8, f.4 - 0.5)], Lamp, Lamp));
-            p.push((vec![(b.0 - 0.1, s * 5.0, 1.8, b.4 - 2.0, b.4 - 0.8), (b.0 + 0.6, s * 5.0, 1.8, b.4 - 2.0, b.4 - 0.8)], Tail, Tail));
+            p.push((
+                vec![
+                    (f.0 - 0.6, s * 5.0, 1.6, f.4 - 1.8, f.4 - 0.5),
+                    (f.0 + 0.1, s * 5.0, 1.6, f.4 - 1.8, f.4 - 0.5),
+                ],
+                Lamp,
+                Lamp,
+            ));
+            p.push((
+                vec![
+                    (b.0 - 0.1, s * 5.0, 1.8, b.4 - 2.0, b.4 - 0.8),
+                    (b.0 + 0.6, s * 5.0, 1.8, b.4 - 2.0, b.4 - 0.8),
+                ],
+                Tail,
+                Tail,
+            ));
         }
     }
     (p, wheels)
@@ -757,4 +1137,101 @@ pub fn collide(cars: &mut [Car]) -> Vec<(Vec2, f32)> {
         }
     }
     hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx::WHITE;
+
+    fn car_at(pos: Vec2, angle: f32) -> Car {
+        Car::new(pos, angle, WHITE, false, Upgrades::default())
+    }
+
+    #[test]
+    fn upgrades_round_trip_and_cap() {
+        let a = [0, 1, 2, 3, 4, 5, 0, 1];
+        assert_eq!(Upgrades::from_array(a).to_array(), a);
+        let mut u = Upgrades::default();
+        for _ in 0..MAX_LEVEL + 3 {
+            u.add(2);
+        }
+        assert_eq!(u.get(2), MAX_LEVEL, "levels stop at the maximum");
+        assert_eq!(u.tires, MAX_LEVEL);
+        assert_eq!(u.get(0), 0, "other upgrades are untouched");
+    }
+
+    #[test]
+    fn upgrades_make_the_car_faster() {
+        let base = car_at(Vec2::ZERO, 0.0);
+        let u = Upgrades {
+            top_speed: 3,
+            ..Default::default()
+        };
+        let fast = Car::new(Vec2::ZERO, 0.0, WHITE, false, u);
+        assert!(fast.top_speed() > base.top_speed());
+    }
+
+    #[test]
+    fn braking_stops_at_zero() {
+        let mut c = car_at(Vec2::ZERO, 0.0);
+        c.speed = 50.0;
+        c.brake(1.0);
+        assert_eq!(c.speed, 0.0);
+        c.air = true;
+        c.speed = 50.0;
+        c.brake(1.0);
+        assert_eq!(c.speed, 50.0, "no braking in the air");
+    }
+
+    #[test]
+    fn nitro_burns_down_and_runs_out() {
+        let mut c = car_at(Vec2::ZERO, 0.0);
+        let full = c.nitro_charges();
+        assert!(full > 0.0);
+        assert!(c.burn_nitro(0.5));
+        assert!(c.nitro_charges() < full);
+        while c.burn_nitro(1.0) {}
+        assert_eq!(c.nitro_fuel, 0.0);
+        assert!(!c.burn_nitro(0.1), "an empty tank gives no boost");
+        c.use_nitro();
+        assert_eq!(
+            c.nitro_burst, 0.0,
+            "AI cannot start a burst on an empty tank"
+        );
+    }
+
+    #[test]
+    fn shove_from_behind_adds_speed() {
+        let mut c = car_at(Vec2::ZERO, 0.0);
+        c.speed = 10.0;
+        c.shove(vec2(20.0, 0.0), c.pos);
+        assert!((c.speed - 30.0).abs() < 1e-3);
+        assert!(c.knock.length() < 1e-3);
+        assert_eq!(
+            c.spin, 0.0,
+            "a hit through the centre does not spin the car"
+        );
+    }
+
+    #[test]
+    fn collide_pushes_overlapping_cars_apart() {
+        let mut cars = vec![car_at(vec2(0.0, 0.0), 0.0), car_at(vec2(14.0, 0.0), 0.0)];
+        cars[0].speed = 100.0; // rear car runs into the one in front
+        let before = cars[0].pos.distance(cars[1].pos);
+        let hits = collide(&mut cars);
+        assert_eq!(hits.len(), 1);
+        assert!(cars[0].pos.distance(cars[1].pos) > before);
+        assert!(cars[1].speed > 0.0, "the car in front is shoved forwards");
+        assert!(cars[0].speed < 100.0, "the car behind loses speed");
+    }
+
+    #[test]
+    fn collide_ignores_distant_and_airborne_cars() {
+        let mut far = vec![car_at(vec2(0.0, 0.0), 0.0), car_at(vec2(100.0, 0.0), 0.0)];
+        assert!(collide(&mut far).is_empty());
+        let mut above = vec![car_at(vec2(0.0, 0.0), 0.0), car_at(vec2(5.0, 0.0), 0.0)];
+        above[1].z = 20.0;
+        assert!(collide(&mut above).is_empty());
+    }
 }

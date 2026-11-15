@@ -106,7 +106,15 @@ fn track_colour(s: Surface, alpha: f32) -> Color {
 
 impl Fx {
     pub fn new() -> Self {
-        Fx { puffs: vec![], marks: VecDeque::new(), drops: vec![], ripples: vec![], splats: VecDeque::new(), sparks: vec![], wet: vec![] }
+        Fx {
+            puffs: vec![],
+            marks: VecDeque::new(),
+            drops: vec![],
+            ripples: vec![],
+            splats: VecDeque::new(),
+            sparks: vec![],
+            wet: vec![],
+        }
     }
 
     pub fn clear(&mut self) {
@@ -123,7 +131,13 @@ impl Fx {
         if self.ripples.len() >= MAX_RIPPLES {
             self.ripples.remove(0);
         }
-        self.ripples.push(Ripple { pos, z, age: 0.0, life: rand::gen_range(0.7, 1.1), speed });
+        self.ripples.push(Ripple {
+            pos,
+            z,
+            age: 0.0,
+            life: rand::gen_range(0.7, 1.1),
+            speed,
+        });
     }
 
     fn splat(&mut self, pos: Vec2, z: f32, r: f32) {
@@ -131,7 +145,13 @@ impl Fx {
             self.splats.pop_front();
         }
         let total = rand::gen_range(5.0, 9.0);
-        self.splats.push_back(Splat { pos, z, r, life: total, total });
+        self.splats.push_back(Splat {
+            pos,
+            z,
+            r,
+            life: total,
+            total,
+        });
     }
 
     /// Throw `count` droplets out low across the water from `pos`, mainly along `base`.
@@ -142,7 +162,14 @@ impl Fx {
             }
             let a = rand::gen_range(0.0, std::f32::consts::TAU);
             let vel = base + vec2(a.cos(), a.sin()) * rand::gen_range(3.0, 12.0) * power;
-            self.drops.push(Drop { pos, z, vel, vz: rand::gen_range(8.0, 20.0) * power, size: rand::gen_range(1.1, 2.0), clod: None });
+            self.drops.push(Drop {
+                pos,
+                z,
+                vel,
+                vz: rand::gen_range(8.0, 20.0) * power,
+                size: rand::gen_range(1.1, 2.0),
+                clod: None,
+            });
         }
     }
 
@@ -151,7 +178,14 @@ impl Fx {
         if self.drops.len() >= MAX_DROPS {
             self.drops.remove(0);
         }
-        self.drops.push(Drop { pos, z, vel, vz, size, clod });
+        self.drops.push(Drop {
+            pos,
+            z,
+            vel,
+            vz,
+            size,
+            clod,
+        });
     }
 
     fn puff(&mut self, pos: Vec2, z: f32, vel: Vec2, col: Color, size: f32) {
@@ -159,7 +193,16 @@ impl Fx {
             self.puffs.remove(0);
         }
         let total = rand::gen_range(0.5, 1.0);
-        self.puffs.push(Puff { pos, z, vel, vz: rand::gen_range(12.0, 40.0), life: total, total, size, col });
+        self.puffs.push(Puff {
+            pos,
+            z,
+            vel,
+            vz: rand::gen_range(12.0, 40.0),
+            life: total,
+            total,
+            size,
+            col,
+        });
     }
 
     /// A burst of dust where cars bump or land.
@@ -214,7 +257,9 @@ impl Fx {
             d.z += d.vz * dt;
         }
         self.drops.retain(|d| {
-            let ground = track.puddle_z(d.pos).unwrap_or_else(|| track.height_at(d.pos));
+            let ground = track
+                .puddle_z(d.pos)
+                .unwrap_or_else(|| track.height_at(d.pos));
             if d.z <= ground + 0.5 && d.vz < 0.0 {
                 landed.push((d.pos, ground, track.puddle_z(d.pos), d.clod));
                 false
@@ -244,7 +289,10 @@ impl Fx {
             let side = vec2(-fwd.y, fwd.x);
             let surf = track.surface_at(car.pos);
             let loose = surf != Surface::Asphalt;
-            let wheels = [car.pos - fwd * 9.0 - side * 8.4, car.pos - fwd * 9.0 + side * 8.4];
+            let wheels = [
+                car.pos - fwd * 9.0 - side * 8.4,
+                car.pos - fwd * 9.0 + side * 8.4,
+            ];
 
             let water = track.puddle_z(car.pos);
             if car.landed {
@@ -253,10 +301,20 @@ impl Fx {
                     // Landing in a puddle: a big splash and rings spreading out.
                     for _ in 0..14 {
                         let a = rand::gen_range(0.0, std::f32::consts::TAU);
-                        self.spray(car.pos, z + 0.5, vec2(a.cos(), a.sin()) * rand::gen_range(35.0, 60.0), 1, 1.3);
+                        self.spray(
+                            car.pos,
+                            z + 0.5,
+                            vec2(a.cos(), a.sin()) * rand::gen_range(35.0, 60.0),
+                            1,
+                            1.3,
+                        );
                     }
                     for _ in 0..3 {
-                        self.ripple(car.pos + vec2(rand::gen_range(-6.0, 6.0), rand::gen_range(-6.0, 6.0)), z, rand::gen_range(30.0, 50.0));
+                        self.ripple(
+                            car.pos + vec2(rand::gen_range(-6.0, 6.0), rand::gen_range(-6.0, 6.0)),
+                            z,
+                            rand::gen_range(30.0, 50.0),
+                        );
                     }
                     self.wet[ci] = 1.0;
                 } else {
@@ -279,16 +337,35 @@ impl Fx {
                 let base = car.pos - fwd * 14.0;
                 let z0 = track.height_at(car.pos) + car.z + 4.0;
                 for _ in 0..count {
-                    let v = -fwd * (car.speed * 0.4 + rand::gen_range(80.0, 170.0)) + side * rand::gen_range(-30.0, 30.0);
+                    let v = -fwd * (car.speed * 0.4 + rand::gen_range(80.0, 170.0))
+                        + side * rand::gen_range(-30.0, 30.0);
                     let g = rand::gen_range(0.45, 1.0);
-                    let col = Color::new(1.0 - 0.6 * hot * g, g * (0.8 + 0.2 * hot), 0.15 + 0.85 * hot + 0.4 * g * (1.0 - hot), 1.0);
+                    let col = Color::new(
+                        1.0 - 0.6 * hot * g,
+                        g * (0.8 + 0.2 * hot),
+                        0.15 + 0.85 * hot + 0.4 * g * (1.0 - hot),
+                        1.0,
+                    );
                     if self.sparks.len() < 400 {
-                        self.sparks.push(Spark { pos: base, z: z0 + rand::gen_range(-2.0, 2.0), vel: v, vz: rand::gen_range(-10.0, 30.0), life: rand::gen_range(0.15, 0.4), col });
+                        self.sparks.push(Spark {
+                            pos: base,
+                            z: z0 + rand::gen_range(-2.0, 2.0),
+                            vel: v,
+                            vz: rand::gen_range(-10.0, 30.0),
+                            life: rand::gen_range(0.15, 0.4),
+                            col,
+                        });
                     }
                 }
                 // A puff of heat haze/smoke behind the flame.
                 if rand::gen_range(0.0, 1.0) < 0.5 {
-                    self.puff(base - fwd * 8.0, z0, -fwd * car.speed * 0.2, Color::new(1.0, 0.7 - 0.3 * hot, 0.3 + 0.7 * hot, 1.0), rand::gen_range(2.5, 4.0));
+                    self.puff(
+                        base - fwd * 8.0,
+                        z0,
+                        -fwd * car.speed * 0.2,
+                        Color::new(1.0, 0.7 - 0.3 * hot, 0.3 + 0.7 * hot, 1.0),
+                        rand::gen_range(2.5, 4.0),
+                    );
                 }
             }
             if car.air || car.speed < 25.0 {
@@ -312,7 +389,15 @@ impl Fx {
                     }
                     // Wet tyres leave dark damp tracks that dry slowly; otherwise the usual marks.
                     let (col, life) = if wet > 0.05 {
-                        (Color::from_rgba(14, 22, 36, (255.0 * (0.25 + 0.4 * wet).max(alpha.min(0.6))) as u8), 1.0 + 7.0 * wet)
+                        (
+                            Color::from_rgba(
+                                14,
+                                22,
+                                36,
+                                (255.0 * (0.25 + 0.4 * wet).max(alpha.min(0.6))) as u8,
+                            ),
+                            1.0 + 7.0 * wet,
+                        )
                     } else if alpha > 0.12 {
                         (track_colour(surf, alpha), f32::MAX)
                     } else {
@@ -321,7 +406,14 @@ impl Fx {
                     if self.marks.len() >= MAX_MARKS {
                         self.marks.pop_front();
                     }
-                    self.marks.push_back(Mark { a, b, za: track.height_at(a) + 0.7, zb: track.height_at(b) + 0.7, col, life });
+                    self.marks.push_back(Mark {
+                        a,
+                        b,
+                        za: track.height_at(a) + 0.7,
+                        zb: track.height_at(b) + 0.7,
+                        col,
+                        life,
+                    });
                 }
             }
             car.trail = Some(wheels);
@@ -337,7 +429,8 @@ impl Fx {
                 for _ in 0..rate(28.0) {
                     let wi = rand::gen_range(0, 2);
                     let out = if wi == 0 { -side } else { side };
-                    let v = out * rand::gen_range(25.0, 45.0) * (0.6 + 0.4 * k) + fwd * car.speed * 0.15;
+                    let v = out * rand::gen_range(25.0, 45.0) * (0.6 + 0.4 * k)
+                        + fwd * car.speed * 0.15;
                     self.spray(wheels[wi], z + 0.5, v, 1, 1.0);
                 }
                 for _ in 0..rate(16.0) {
@@ -350,7 +443,7 @@ impl Fx {
             {
                 let k = (car.speed / 230.0).min(1.3);
                 // (particles/sec, kick, size range, colour); None colour means water.
-                let (per_sec, kick, sz, col) = if let Some(_) = water {
+                let (per_sec, kick, sz, col) = if water.is_some() {
                     (60.0, 1.0, (1.2, 2.2), None)
                 } else {
                     match surf {
@@ -367,7 +460,9 @@ impl Fx {
                     let wi = rand::gen_range(0, 2);
                     let out = if wi == 0 { -side } else { side };
                     let back = -fwd * (car.speed * 0.25 + rand::gen_range(15.0, 55.0)) * kick;
-                    let v = back + out * rand::gen_range(0.0, 18.0) + vec2(rand::gen_range(-8.0, 8.0), rand::gen_range(-8.0, 8.0));
+                    let v = back
+                        + out * rand::gen_range(0.0, 18.0)
+                        + vec2(rand::gen_range(-8.0, 8.0), rand::gen_range(-8.0, 8.0));
                     let vz = rand::gen_range(45.0, 95.0) * kick * (0.7 + 0.5 * k);
                     let w = wheels[wi];
                     let z = water.unwrap_or_else(|| track.height_at(w)) + 1.0;
@@ -381,8 +476,13 @@ impl Fx {
             let count = n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;
             for _ in 0..count {
                 let w = wheels[rand::gen_range(0, 2)];
-                let v = -fwd * car.speed * 0.12 + vec2(rand::gen_range(-18.0, 18.0), rand::gen_range(-18.0, 18.0));
-                let c = if loose { dust_colour(surf) } else { Color::from_rgba(200, 200, 205, 255) };
+                let v = -fwd * car.speed * 0.12
+                    + vec2(rand::gen_range(-18.0, 18.0), rand::gen_range(-18.0, 18.0));
+                let c = if loose {
+                    dust_colour(surf)
+                } else {
+                    Color::from_rgba(200, 200, 205, 255)
+                };
                 self.puff(w, track.height_at(w) + 1.0, v, c, rand::gen_range(2.5, 4.5));
             }
         }
@@ -395,7 +495,16 @@ impl Fx {
             let d = m.b - m.a;
             let n = vec2(-d.y, d.x).normalize_or_zero() * 1.3;
             let col = Color::new(m.col.r, m.col.g, m.col.b, m.col.a * (m.life / 1.5).min(1.0));
-            draw_poly(out, &[vec3(m.a.x - n.x, m.a.y - n.y, m.za), vec3(m.a.x + n.x, m.a.y + n.y, m.za), vec3(m.b.x + n.x, m.b.y + n.y, m.zb), vec3(m.b.x - n.x, m.b.y - n.y, m.zb)], col);
+            draw_poly(
+                out,
+                &[
+                    vec3(m.a.x - n.x, m.a.y - n.y, m.za),
+                    vec3(m.a.x + n.x, m.a.y + n.y, m.za),
+                    vec3(m.b.x + n.x, m.b.y + n.y, m.zb),
+                    vec3(m.b.x - n.x, m.b.y - n.y, m.zb),
+                ],
+                col,
+            );
         }
 
         // Wet spots where splashes landed.
@@ -420,7 +529,11 @@ impl Fx {
             let fade = (1.0 - t) * (1.0 - t) * (t * 8.0).min(1.0);
             let w = 0.9 + 0.8 * t;
             let bands = [
-                (rad - w * 2.2, rad - w, Color::new(0.05, 0.16, 0.3, 0.28 * fade)),
+                (
+                    rad - w * 2.2,
+                    rad - w,
+                    Color::new(0.05, 0.16, 0.3, 0.28 * fade),
+                ),
                 (rad - w, rad, Color::new(0.88, 0.96, 1.0, 0.6 * fade)),
             ];
             for (inner, outer, col) in bands {
@@ -429,9 +542,18 @@ impl Fx {
                     continue;
                 }
                 for k in 0..SEG {
-                    let (a0, a1) = (k as f32 * std::f32::consts::TAU / SEG as f32, (k + 1) as f32 * std::f32::consts::TAU / SEG as f32);
-                    let pt = |a: f32, rd: f32| vec3(r.pos.x + rd * a.cos(), r.pos.y + rd * a.sin(), r.z + 0.6);
-                    draw_poly(out, &[pt(a0, inner), pt(a0, outer), pt(a1, outer), pt(a1, inner)], col);
+                    let (a0, a1) = (
+                        k as f32 * std::f32::consts::TAU / SEG as f32,
+                        (k + 1) as f32 * std::f32::consts::TAU / SEG as f32,
+                    );
+                    let pt = |a: f32, rd: f32| {
+                        vec3(r.pos.x + rd * a.cos(), r.pos.y + rd * a.sin(), r.z + 0.6)
+                    };
+                    draw_poly(
+                        out,
+                        &[pt(a0, inner), pt(a0, outer), pt(a1, outer), pt(a1, inner)],
+                        col,
+                    );
                 }
             }
         }
@@ -442,13 +564,23 @@ impl Fx {
         // front, so the spray reads as flicked-out water rather than dots.
         for d in &self.drops {
             let head = vec3(d.pos.x, d.pos.y, d.z);
-            let tail = vec3(d.pos.x - d.vel.x * 0.05, d.pos.y - d.vel.y * 0.05, d.z - d.vz * 0.05);
+            let tail = vec3(
+                d.pos.x - d.vel.x * 0.05,
+                d.pos.y - d.vel.y * 0.05,
+                d.z - d.vz * 0.05,
+            );
             let dir = vec2(head.x - tail.x, head.y - tail.y - (head.z - tail.z));
             let across = vec2(-dir.y, dir.x).normalize_or_zero() * d.size * 0.5;
             let side = vec3(across.x, across.y, 0.0);
             let (streak, bead) = match d.clod {
-                Some(c) => (Color::new(c.r, c.g, c.b, 0.55), Color::new(c.r * 0.9, c.g * 0.9, c.b * 0.9, 0.95)),
-                None => (Color::new(0.75, 0.88, 1.0, 0.45), Color::new(0.92, 0.97, 1.0, 0.85)),
+                Some(c) => (
+                    Color::new(c.r, c.g, c.b, 0.55),
+                    Color::new(c.r * 0.9, c.g * 0.9, c.b * 0.9, 0.95),
+                ),
+                None => (
+                    Color::new(0.75, 0.88, 1.0, 0.45),
+                    Color::new(0.92, 0.97, 1.0, 0.85),
+                ),
             };
             draw_poly(out, &[tail, head - side, head + side], streak);
             let ring: Vec<Vec3> = (0..6)
@@ -462,12 +594,20 @@ impl Fx {
         }
         for p in &self.sparks {
             let head = vec3(p.pos.x, p.pos.y, p.z);
-            let tail = vec3(p.pos.x - p.vel.x * 0.06, p.pos.y - p.vel.y * 0.06, p.z - p.vz * 0.06);
+            let tail = vec3(
+                p.pos.x - p.vel.x * 0.06,
+                p.pos.y - p.vel.y * 0.06,
+                p.z - p.vz * 0.06,
+            );
             let dir = vec2(head.x - tail.x, head.y - tail.y - (head.z - tail.z));
             let across = vec2(-dir.y, dir.x).normalize_or_zero() * 0.9;
             let w = vec3(across.x, across.y, 0.0);
             let a = (p.life / 0.2).min(1.0);
-            draw_poly(out, &[tail, head - w, head + w], Color::new(p.col.r, p.col.g, p.col.b, a));
+            draw_poly(
+                out,
+                &[tail, head - w, head + w],
+                Color::new(p.col.r, p.col.g, p.col.b, a),
+            );
         }
         for p in &self.puffs {
             let age = 1.0 - p.life / p.total;

@@ -1,0 +1,814 @@
+//! The game state and its rules: menus, races, the shop and the career.
+
+use crate::car::*;
+use crate::career::{Career, CUPS};
+use crate::gfx::{rng as rand, Color, GMesh, BLUE, GREEN, RED, YELLOW};
+use crate::track::{Track, SCREEN_H, SCREEN_W};
+use crate::ui::*;
+use crate::{car, career, fx, sfx};
+use bevy::prelude::*;
+
+pub const RIVALS: [(&str, Color); 3] = [("Madman", RED), ("Hurricane", BLUE), ("Jammin'", YELLOW)];
+
+#[derive(Clone, Copy)]
+pub enum State {
+    Countdown(f32),
+    Race,
+    Results,
+    Shop,
+    /// Career: pick which cup to enter.
+    CupSelect,
+    /// Career: final standings of a finished cup.
+    CupResults,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Quick,
+    Career,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Page {
+    Main,
+    Career,
+    Options,
+    /// Quick play: choose how hard the rivals are.
+    Difficulty,
+    /// Key bindings.
+    Help,
+}
+
+#[derive(Resource)]
+pub struct Game {
+    pub track: Track,
+    pub cars: Vec<Car>, // cars[0] is the player
+    pub state: State,
+    pub upgrades: Upgrades,
+    pub money: u32,
+    pub race_no: u32,
+    pub next_place: usize,
+    pub last_prize: u32,
+    /// Car indices in finishing order, fixed when the player finishes (shown on the results screen).
+    pub race_order: Vec<usize>,
+    pub fx: fx::Fx,
+    /// The track was replaced and its meshes need uploading.
+    pub track_dirty: bool,
+    /// `Some(selected item)` while the intro menu is up; a demo race of AI cars runs behind it.
+    pub menu: Option<usize>,
+    /// The menu items only appear once a key has been pressed on the title screen.
+    pub menu_open: bool,
+    /// The game is paused (Esc); nothing advances and progress is kept.
+    pub paused: bool,
+    /// Highlighted pause-menu entry: 0 = Resume, 1 = Quit to main menu.
+    pub pause_sel: usize,
+    /// Which menu page is showing.
+    pub page: Page,
+    pub mode: Mode,
+    /// Quick-play difficulty: 0 Easy, 1 Normal, 2 Hard.
+    pub difficulty: usize,
+    pub career: Career,
+    /// A career save file exists (checked when the menu opens).
+    pub save_exists: bool,
+    pub save_info: String,
+    /// Selected row on the cup screen: 0..4 are cups, 4 is "Main Menu".
+    pub cup_sel: usize,
+    /// Summary lines shown on the cup results screen.
+    pub cup_msg: Vec<String>,
+    /// Chosen display mode (index into DISPLAY_MODES), applied to the window by `game_update`.
+    pub display: usize,
+    pub display_dirty: bool,
+    /// Shop selection: 0..=3 are the upgrade cards (2x2 grid), 4 is the Race button.
+    pub shop_sel: usize,
+    /// Seconds left of the "just upgraded" animation in the shop's showroom, and which upgrade.
+    pub shop_flash: f32,
+    pub shop_last: usize,
+    /// Mouse position in game (UI) pixels, and whether the left button was clicked this frame.
+    pub mouse: Option<Vec2>,
+    pub click: bool,
+    /// Race camera: zoom factor (1 = whole map) and the view centre in screen pixels.
+    pub zoom: f32,
+    pub cam: Vec2,
+    /// Sounds queued by the game logic, played by `play_sfx`.
+    pub sfx: Vec<sfx::Sfx>,
+}
+
+impl Game {
+    /// Number of entries in the menu currently showing (the options list ends with "Back").
+    pub fn menu_len(&self) -> usize {
+        self.menu_items().len()
+    }
+
+    pub fn menu_items(&self) -> Vec<String> {
+        match self.page {
+            Page::Main => MENU_ITEMS.iter().map(|s| s.to_string()).collect(),
+            Page::Help => vec!["Back".into()],
+            Page::Career if self.save_exists => vec![
+                "Continue Career".into(),
+                "New Career (erases save)".into(),
+                "Back".into(),
+            ],
+            Page::Career => vec!["New Career".into(), "Back".into()],
+            Page::Difficulty => {
+                let mut v: Vec<String> = DIFFICULTIES.iter().map(|s| s.to_string()).collect();
+                v.push("Back".into());
+                v
+            }
+            Page::Options => {
+                let mut v: Vec<String> = DISPLAY_MODES
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        if i == self.display {
+                            format!("{} (on)", m)
+                        } else {
+                            m.to_string()
+                        }
+                    })
+                    .collect();
+                v.push("Back".into());
+                v
+            }
+        }
+    }
+}
+
+impl Game {
+    pub fn new() -> Self {
+        let mut g = Game {
+            track: Track::generate(),
+            cars: vec![],
+            state: State::Shop,
+            upgrades: Upgrades::default(),
+            money: 0,
+            race_no: 0,
+            next_place: 1,
+            last_prize: 0,
+            race_order: vec![],
+            fx: fx::Fx::new(),
+            track_dirty: true,
+            menu: Some(0),
+            menu_open: false,
+            paused: false,
+            pause_sel: 0,
+            page: Page::Main,
+            mode: Mode::Quick,
+            difficulty: 1,
+            career: Career::new(),
+            save_exists: Career::exists(),
+            save_info: String::new(),
+            cup_sel: 0,
+            cup_msg: vec![],
+            display: 0,
+            display_dirty: false,
+            shop_sel: 0,
+            shop_flash: 0.0,
+            shop_last: 0,
+            mouse: None,
+            click: false,
+            zoom: 1.0,
+            cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
+            sfx: vec![],
+        };
+        g.start_race();
+        g
+    }
+
+    /// Back to the intro menu, with a fresh demo race running behind it.
+    pub fn open_menu(&mut self) {
+        self.menu = Some(0);
+        self.menu_open = true;
+        self.page = Page::Main;
+        self.save_exists = Career::exists();
+        self.start_race();
+    }
+
+    pub fn new_game(&mut self) {
+        self.mode = Mode::Quick;
+        self.menu = None;
+        self.upgrades = Upgrades::default();
+        self.money = 0;
+        self.race_no = 0;
+        self.last_prize = 0;
+        self.start_race();
+    }
+
+    /// Start a fresh career at the cup screen.
+    pub fn new_career(&mut self) {
+        self.mode = Mode::Career;
+        self.career = Career::new();
+        self.upgrades = Upgrades::default();
+        self.money = 0;
+        self.race_no = 0;
+        self.last_prize = 0;
+        self.cup_sel = 0;
+        self.menu = None;
+        self.start_race();
+        self.state = State::CupSelect;
+        self.save_career();
+    }
+
+    /// Resume the saved career: mid-cup goes to the shop before the next race, otherwise the cup screen.
+    pub fn continue_career(&mut self) {
+        let Some(c) = Career::load() else {
+            return self.new_career();
+        };
+        self.mode = Mode::Career;
+        self.upgrades = Upgrades::from_array(c.upgrades);
+        self.money = c.money;
+        self.race_no = 0;
+        self.last_prize = 0;
+        self.cup_sel = c.unlocked - 1;
+        self.shop_sel = 0;
+        self.career = c;
+        self.menu = None;
+        self.start_race();
+        self.state = if self.career.active.is_some() {
+            State::Shop
+        } else {
+            State::CupSelect
+        };
+        if self
+            .career
+            .active
+            .is_some_and(|c| self.career.race >= CUPS[c].races)
+        {
+            self.finish_cup(); // closed the game on the cup's last results screen
+        }
+    }
+
+    pub fn save_career(&mut self) {
+        self.career.money = self.money;
+        self.career.upgrades = self.upgrades.to_array();
+        if let Err(e) = self.career.save() {
+            warn!("could not save the career: {e}");
+        }
+    }
+
+    /// The cup finished: bonus cash, unlock the next cup for a top-two finish.
+    pub fn finish_cup(&mut self) {
+        let cup = self.career.active.take().unwrap_or(0);
+        let rank = self.career.rank();
+        let bonus = career::cup_bonus(cup, rank);
+        self.money += bonus;
+        let best = &mut self.career.best[cup];
+        *best = if *best == 0 { rank } else { (*best).min(rank) };
+        let mut msg = vec![format!(
+            "{} finished: {}",
+            CUPS[cup].name,
+            career::ordinal(rank)
+        )];
+        if bonus > 0 {
+            msg.push(format!("Cup bonus +${}", bonus));
+        }
+        if rank <= 2 && cup + 1 < CUPS.len() {
+            if self.career.unlocked < cup + 2 {
+                msg.push(format!("{} unlocked!", CUPS[cup + 1].name));
+            }
+            self.career.unlocked = self.career.unlocked.max(cup + 2);
+            self.cup_sel = cup + 1;
+        } else if rank <= 2 {
+            msg.push("You are the MicroToys CHAMPION!".into());
+            self.cup_sel = cup;
+        } else {
+            msg.push("Top two needed to advance - try again".into());
+            self.cup_sel = cup;
+        }
+        self.cup_msg = msg;
+        self.state = State::CupResults;
+        self.save_career();
+    }
+
+    /// Menu input plus the demo race. Returns true when the player chose Quit.
+    pub fn update_menu(&mut self, sel: usize, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
+        let n = self.menu_len();
+        let mut sel = sel;
+        let mut chosen = false;
+        if !self.menu_open {
+            // Title screen: any key reveals the menu.
+            self.menu_open = keys.get_just_pressed().any(|k| *k != KeyCode::F5);
+        } else {
+            if keys.just_pressed(KeyCode::ArrowDown) {
+                sel = (sel + 1) % n;
+            }
+            if keys.just_pressed(KeyCode::ArrowUp) {
+                sel = (sel + n - 1) % n;
+            }
+            chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+            if keys.just_pressed(KeyCode::Escape) {
+                match self.page {
+                    Page::Main => {
+                        self.menu_open = false; // hide the menu again, the demo race keeps running
+                        sel = 0;
+                    }
+                    Page::Career => {
+                        self.page = Page::Main;
+                        sel = 1;
+                    }
+                    Page::Options => {
+                        self.page = Page::Main;
+                        sel = 2;
+                    }
+                    Page::Difficulty => {
+                        self.page = Page::Main;
+                        sel = 0;
+                    }
+                    Page::Help => {
+                        self.page = Page::Main;
+                        sel = 3;
+                    }
+                }
+            }
+        }
+        self.menu = Some(sel);
+        if chosen {
+            match self.page {
+                Page::Options => {
+                    if sel < DISPLAY_MODES.len() {
+                        self.display = sel;
+                        self.display_dirty = true;
+                    } else {
+                        self.page = Page::Main;
+                        self.menu = Some(2);
+                    }
+                }
+                Page::Help => {
+                    self.page = Page::Main;
+                    self.menu = Some(3);
+                }
+                Page::Difficulty => {
+                    if sel < DIFFICULTIES.len() {
+                        self.difficulty = sel;
+                        self.new_game();
+                    } else {
+                        self.page = Page::Main;
+                        self.menu = Some(0);
+                    }
+                }
+                Page::Career => {
+                    let off = self.save_exists as usize;
+                    if self.save_exists && sel == 0 {
+                        self.continue_career();
+                    } else if sel == off {
+                        self.new_career();
+                    } else {
+                        self.page = Page::Main;
+                        self.menu = Some(1);
+                    }
+                }
+                Page::Main => match sel {
+                    0 => {
+                        self.page = Page::Difficulty;
+                        self.menu = Some(self.difficulty);
+                    }
+                    1 => {
+                        self.page = Page::Career;
+                        self.save_exists = Career::exists();
+                        self.save_info = self.save_summary();
+                        self.menu = Some(0);
+                    }
+                    2 => {
+                        self.page = Page::Options;
+                        self.menu = Some(self.display);
+                    }
+                    3 => {
+                        self.page = Page::Help;
+                        self.menu = Some(0);
+                    }
+                    _ => return true,
+                },
+            }
+            return false;
+        }
+        match self.state {
+            State::Countdown(t) => {
+                let t = t - dt;
+                self.state = if t <= 0.0 {
+                    State::Race
+                } else {
+                    State::Countdown(t)
+                };
+            }
+            _ => self.update_race(dt, &ButtonInput::default()),
+        }
+        false
+    }
+
+    pub fn start_race(&mut self) {
+        self.track = Track::generate(); // a new random map every race
+        self.track_dirty = true;
+        let p0 = self.track.points[0];
+        let dir = (self.track.points[1] - p0).normalize();
+        let nrm = Vec2::new(-dir.y, dir.x);
+        let angle = dir.y.atan2(dir.x);
+        let slot = |i: usize| {
+            p0 - dir * (20.0 + 28.0 * (i / 2) as f32)
+                + nrm * if i.is_multiple_of(2) { -16.0 } else { 16.0 }
+        };
+
+        self.cars.clear();
+        self.fx.clear();
+        self.cars
+            .push(Car::new(slot(3), angle, GREEN, true, self.upgrades));
+        for (i, (_, color)) in RIVALS.iter().enumerate() {
+            // Rivals get a little stronger each race; in a career they follow the cup's difficulty.
+            let (up, skill) = match (self.mode, self.career.active) {
+                (Mode::Career, Some(cup)) if self.menu.is_none() => {
+                    let lvl = career::rival_level(cup, self.career.race, i);
+                    (
+                        Upgrades {
+                            accel: lvl,
+                            top_speed: lvl,
+                            tires: lvl,
+                            nitro: cup as u32 / 2,
+                            armor: cup as u32 / 2,
+                            ..Default::default()
+                        },
+                        career::rival_skill(cup, self.career.race, i),
+                    )
+                }
+                _ => {
+                    // Quick play follows the chosen difficulty and still toughens up a little each race.
+                    let base = (self.race_no / 2 + i as u32) % 3;
+                    let (lvl, skill) = match self.difficulty {
+                        0 => (base / 2, 0.0),
+                        1 => (base, 0.5),
+                        _ => ((base + 2).min(car::MAX_LEVEL), 1.0),
+                    };
+                    let skill = (skill + 0.04 * self.race_no as f32 + 0.03 * i as f32).min(1.0);
+                    (
+                        Upgrades {
+                            accel: lvl,
+                            top_speed: lvl,
+                            tires: lvl,
+                            ..Default::default()
+                        },
+                        skill,
+                    )
+                }
+            };
+            let mut rival = Car::new(slot(i), angle, *color, false, up);
+            rival.skill = skill;
+            rival.kind = (i + 1) % car::KINDS;
+            self.cars.push(rival);
+        }
+        self.next_place = 1;
+        // The demo behind the menu drives off immediately; a real race gets the countdown.
+        self.state = if self.menu.is_some() {
+            State::Race
+        } else {
+            State::Countdown(3.0)
+        };
+    }
+
+    /// Returns true when the game should quit.
+    pub fn update(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
+        // F5 (new random map) only works behind the menu, never during a started game.
+        if self.menu.is_some() && keys.just_pressed(KeyCode::F5) {
+            self.start_race();
+        }
+        if let Some(sel) = self.menu {
+            return self.update_menu(sel, dt, keys);
+        }
+        // Debug cheat: F6 opens the upgrade shop and grants 100000 money.
+        if keys.just_pressed(KeyCode::F6) {
+            self.money += 100_000;
+            self.paused = false;
+            self.shop_sel = 0;
+            self.state = State::Shop;
+            return false;
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            self.paused = !self.paused; // pause / resume, progress is kept
+            self.pause_sel = 0;
+            return false;
+        }
+        if self.paused {
+            if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::ArrowUp) {
+                self.pause_sel = 1 - self.pause_sel;
+            }
+            let mut chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+            if let Some(p) = self.mouse {
+                if let Some(i) = PAUSE_ITEMS.iter().position(|&(y, size)| {
+                    p.y >= y - size * 0.8
+                        && p.y <= y + size * 0.3
+                        && (p.x - SCREEN_W / 2.0).abs() < 260.0
+                }) {
+                    self.pause_sel = i;
+                    chosen |= self.click;
+                }
+            }
+            if keys.just_pressed(KeyCode::KeyQ) {
+                self.pause_sel = 1;
+                chosen = true;
+            }
+            if chosen {
+                if self.pause_sel == 0 {
+                    self.paused = false;
+                } else {
+                    self.paused = false;
+                    self.open_menu(); // quit to the main menu (progress is lost)
+                }
+            }
+            return false;
+        }
+        match self.state {
+            State::Countdown(t) => {
+                let t = t - dt;
+                self.state = if t <= 0.0 {
+                    State::Race
+                } else {
+                    State::Countdown(t)
+                };
+            }
+            State::Race => self.update_race(dt, keys),
+            State::Results => {
+                let clicked = self.click
+                    && self.mouse.is_some_and(|p| {
+                        in_centered_rect(p, self.next_btn_y(), NEXT_BTN.1, NEXT_BTN.2)
+                    });
+                if keys.just_pressed(KeyCode::Enter) || clicked {
+                    let cup_done = self.mode == Mode::Career
+                        && self
+                            .career
+                            .active
+                            .is_some_and(|c| self.career.race >= CUPS[c].races);
+                    if cup_done {
+                        self.finish_cup();
+                    } else {
+                        self.state = State::Shop;
+                    }
+                }
+            }
+            State::CupResults => {
+                let clicked = self.click
+                    && self
+                        .mouse
+                        .is_some_and(|p| in_centered_rect(p, 560.0, NEXT_BTN.1, NEXT_BTN.2));
+                if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) || clicked
+                {
+                    self.state = State::CupSelect;
+                }
+            }
+            State::CupSelect => {
+                let n = CUPS.len() + 1;
+                if keys.just_pressed(KeyCode::ArrowDown) {
+                    self.cup_sel = (self.cup_sel + 1) % n;
+                }
+                if keys.just_pressed(KeyCode::ArrowUp) {
+                    self.cup_sel = (self.cup_sel + n - 1) % n;
+                }
+                let mut go = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+                if let Some(hit) = self.mouse.and_then(cup_hit) {
+                    self.cup_sel = hit;
+                    go |= self.click;
+                }
+                if go {
+                    if self.cup_sel == CUPS.len() {
+                        self.open_menu();
+                    } else if self.cup_sel < self.career.unlocked {
+                        self.career.active = Some(self.cup_sel);
+                        self.career.race = 0;
+                        self.career.points = [0; 4];
+                        self.shop_sel = 0;
+                        self.save_career();
+                        self.state = State::Shop;
+                    }
+                }
+            }
+            State::Shop => {
+                let digits = [
+                    KeyCode::Digit1,
+                    KeyCode::Digit2,
+                    KeyCode::Digit3,
+                    KeyCode::Digit4,
+                    KeyCode::Digit5,
+                    KeyCode::Digit6,
+                    KeyCode::Digit7,
+                    KeyCode::Digit8,
+                ];
+                let mut buy = None;
+                let mut go = false;
+                // Arrow keys move through the grid; Down from the bottom row reaches the Race button.
+                let s = self.shop_sel;
+                if keys.just_pressed(KeyCode::ArrowLeft)
+                    && s < UPGRADE_COUNT
+                    && !s.is_multiple_of(SHOP_COLS)
+                {
+                    self.shop_sel = s - 1;
+                }
+                if keys.just_pressed(KeyCode::ArrowRight)
+                    && s < UPGRADE_COUNT
+                    && s % SHOP_COLS < SHOP_COLS - 1
+                {
+                    self.shop_sel = s + 1;
+                }
+                if keys.just_pressed(KeyCode::ArrowDown) {
+                    self.shop_sel = if s + SHOP_COLS < UPGRADE_COUNT {
+                        s + SHOP_COLS
+                    } else {
+                        UPGRADE_COUNT
+                    };
+                }
+                if keys.just_pressed(KeyCode::ArrowUp) {
+                    self.shop_sel = if s == UPGRADE_COUNT {
+                        UPGRADE_COUNT - SHOP_COLS
+                    } else if s >= SHOP_COLS {
+                        s - SHOP_COLS
+                    } else {
+                        s
+                    };
+                }
+                for (i, key) in digits.iter().enumerate() {
+                    if keys.just_pressed(*key) {
+                        self.shop_sel = i;
+                        buy = Some(i);
+                    }
+                }
+                if let Some(hit) = self.mouse.and_then(shop_hit) {
+                    self.shop_sel = hit;
+                    if self.click {
+                        if hit == UPGRADE_COUNT {
+                            go = true
+                        } else {
+                            buy = Some(hit)
+                        }
+                    }
+                }
+                if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
+                    if self.shop_sel == UPGRADE_COUNT {
+                        go = true
+                    } else {
+                        buy = Some(self.shop_sel)
+                    }
+                }
+                if let Some(i) = buy {
+                    let level = self.upgrades.get(i);
+                    let cost = self.cost(level);
+                    if level < MAX_LEVEL && self.money >= cost {
+                        self.money -= cost;
+                        self.upgrades.add(i);
+                        self.shop_flash = FLASH_TIME;
+                        self.shop_last = i;
+                    }
+                }
+                if go {
+                    self.race_no += 1;
+                    self.shop_sel = 0;
+                    self.start_race();
+                }
+            }
+        }
+        false
+    }
+
+    /// How loud a sound at `at` is: full at the player's car, fading with distance.
+    pub fn loudness(&self, at: Vec2) -> f32 {
+        1.0 / (1.0 + self.cars[0].pos.distance(at) / 150.0)
+    }
+
+    /// Top of the button on the results screen (lower in a career, to make room for the standings).
+    pub fn next_btn_y(&self) -> f32 {
+        // Pinned to the bottom of the screen, leaving room for the hint line beneath.
+        SCREEN_H - NEXT_BTN.2 - 60.0
+    }
+
+    pub fn cost(&self, level: u32) -> u32 {
+        200 * (level + 1)
+    }
+
+    pub fn update_race(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
+        let throttle = if keys.pressed(KeyCode::ArrowUp) {
+            1.0
+        } else {
+            0.0
+        };
+        let steer = keys.pressed(KeyCode::ArrowRight) as i32 as f32
+            - keys.pressed(KeyCode::ArrowLeft) as i32 as f32;
+        // Nitro burns only while Shift is held, so a quick tap spends just a little.
+        let shift = |k: &ButtonInput<KeyCode>| {
+            k.pressed(KeyCode::ShiftLeft) || k.pressed(KeyCode::ShiftRight)
+        };
+        if shift(keys) && self.menu.is_none() && self.cars[0].place.is_none() {
+            let fresh =
+                keys.just_pressed(KeyCode::ShiftLeft) || keys.just_pressed(KeyCode::ShiftRight);
+            if self.cars[0].burn_nitro(dt) && fresh {
+                self.sfx.push(sfx::Sfx::Nitro { vol: 1.0 });
+            }
+        }
+        let demo = self.menu.is_some();
+        let zin = keys.pressed(KeyCode::Equal) || keys.pressed(KeyCode::NumpadAdd);
+        let zout = keys.pressed(KeyCode::Minus) || keys.pressed(KeyCode::NumpadSubtract);
+        self.zoom =
+            (self.zoom * (1.0 + 1.2 * dt * (zin as i32 - zout as i32) as f32)).clamp(1.0, 3.0);
+        if !demo
+            && self.cars[0].place.is_none()
+            && (keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight))
+        {
+            self.cars[0].brake(dt);
+        }
+
+        for i in 0..self.cars.len() {
+            let auto = self.cars[i].is_player && (demo || std::env::var("MICROTOYS_AUTO").is_ok()); // menu demo / debug autopilot
+            let (t, s) = if self.cars[i].is_player && !auto {
+                (throttle, steer)
+            } else {
+                self.cars[i].ai_controls(&self.track)
+            };
+            if self.cars[i].place.is_some() {
+                // Finished: roll to a stop.
+                self.cars[i].update(dt, 0.0, 0.0, &self.track);
+            } else {
+                self.cars[i].update(dt, t, s, &self.track);
+                if (i != 0 || demo)
+                    && self.cars[i].nitro_fuel > 0.0
+                    && self.cars[i].nitro_burst <= 0.0
+                    && rand::gen_range(0.0, 1.0) < 0.001 + 0.003 * self.cars[i].skill
+                {
+                    self.cars[i].use_nitro();
+                    let vol = self.loudness(self.cars[i].pos);
+                    self.sfx.push(sfx::Sfx::Nitro { vol });
+                }
+                if self.cars[i].lap >= LAPS {
+                    self.cars[i].place = Some(self.next_place);
+                    self.next_place += 1;
+                }
+            }
+        }
+        for i in 0..self.cars.len() {
+            if self.cars[i].landed {
+                let vol = self.loudness(self.cars[i].pos);
+                self.sfx.push(sfx::Sfx::Land { vol });
+            }
+        }
+        for (at, strength) in collide(&mut self.cars) {
+            let vol = self.loudness(at);
+            self.sfx.push(sfx::Sfx::Crash { strength, vol });
+            let z = self.track.height_at(at);
+            let col = Color::from_rgba(215, 205, 190, 255);
+            self.fx.burst(at, z + 3.0, strength * 3.0, col);
+        }
+        self.fx.update(dt, &mut self.cars, &self.track);
+
+        if demo {
+            // Keep the background action going: start a new demo race on a new map.
+            if self.cars.iter().any(|c| c.place.is_some()) {
+                self.start_race();
+            }
+            return;
+        }
+        if let Some(place) = self.cars[0].place {
+            // End once the player has finished; award cash by finish order.
+            self.last_prize = career::base_prize(place);
+            self.race_order = self.standings();
+            if let (Mode::Career, Some(cup)) = (self.mode, self.career.active) {
+                self.last_prize = career::prize(cup, place);
+                // Championship points for everyone by their current race order.
+                for (rank, &car) in self.race_order.clone().iter().enumerate() {
+                    self.career.points[car] += career::POINTS[rank.min(career::POINTS.len() - 1)];
+                }
+                self.career.race += 1;
+            }
+            self.money += self.last_prize;
+            self.state = State::Results;
+            if self.mode == Mode::Career {
+                self.save_career();
+            }
+        }
+    }
+
+    pub fn standings(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.cars.len()).collect();
+        order.sort_by(|&a, &b| {
+            let key = |i: usize| match self.cars[i].place {
+                Some(p) => 1000.0 - p as f32,
+                None => self.cars[i].progress(&self.track),
+            };
+            key(b).total_cmp(&key(a))
+        });
+        order
+    }
+
+    pub fn save_summary(&self) -> String {
+        match Career::load() {
+            Some(c) => format!(
+                "Cups unlocked {}/{}   Cash ${}",
+                c.unlocked,
+                CUPS.len(),
+                c.money
+            ),
+            None => String::new(),
+        }
+    }
+
+    /// Everything that moves, as triangles: tyre tracks, cars (opaque) with their shadows, dust.
+    pub fn build_dynamic(&self, opaque: &mut GMesh, alpha: &mut GMesh) {
+        opaque.clear();
+        alpha.clear();
+        self.fx.draw_marks(alpha);
+        for car in &self.cars {
+            car.draw(&self.track, opaque, alpha);
+        }
+        self.fx.draw_dust(alpha);
+    }
+}

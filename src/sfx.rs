@@ -12,9 +12,16 @@ const RATE: u32 = 22_050;
 #[derive(Clone, Copy)]
 pub enum Sfx {
     /// Car-to-car bump; strength roughly 0..=3+. `vol` is the loudness from distance to the player.
-    Crash { strength: f32, vol: f32 },
-    Nitro { vol: f32 },
-    Land { vol: f32 },
+    Crash {
+        strength: f32,
+        vol: f32,
+    },
+    Nitro {
+        vol: f32,
+    },
+    Land {
+        vol: f32,
+    },
 }
 
 #[derive(Resource)]
@@ -52,7 +59,9 @@ fn wav(samples: &[f32]) -> AudioSource {
     for s in samples {
         b.extend(((s.clamp(-1.0, 1.0) * 32000.0) as i16).to_le_bytes());
     }
-    AudioSource { bytes: Arc::from(b) }
+    AudioSource {
+        bytes: Arc::from(b),
+    }
 }
 
 struct Noise(u32);
@@ -77,10 +86,34 @@ struct Voice {
 
 /// Four different engines: a hatchback four-pot, a lumpy V8, a screaming high-revver, a rasping two-stroke.
 const VOICES: [Voice; 4] = [
-    Voice { fire: 48.0, pattern: &[1.0, 0.92, 0.97, 0.9], rolloff: 1.3, rumble: 0.25, noise: 0.10 },
-    Voice { fire: 34.0, pattern: &[1.0, 0.65, 0.85, 0.55, 0.95, 0.6, 0.8, 0.7], rolloff: 1.0, rumble: 0.6, noise: 0.14 },
-    Voice { fire: 105.0, pattern: &[1.0, 1.0, 0.98, 1.0, 1.0, 0.97], rolloff: 0.7, rumble: 0.0, noise: 0.08 },
-    Voice { fire: 72.0, pattern: &[1.0, 0.8], rolloff: 0.55, rumble: 0.1, noise: 0.28 },
+    Voice {
+        fire: 48.0,
+        pattern: &[1.0, 0.92, 0.97, 0.9],
+        rolloff: 1.3,
+        rumble: 0.25,
+        noise: 0.10,
+    },
+    Voice {
+        fire: 34.0,
+        pattern: &[1.0, 0.65, 0.85, 0.55, 0.95, 0.6, 0.8, 0.7],
+        rolloff: 1.0,
+        rumble: 0.6,
+        noise: 0.14,
+    },
+    Voice {
+        fire: 105.0,
+        pattern: &[1.0, 1.0, 0.98, 1.0, 1.0, 0.97],
+        rolloff: 0.7,
+        rumble: 0.0,
+        noise: 0.08,
+    },
+    Voice {
+        fire: 72.0,
+        pattern: &[1.0, 0.8],
+        rolloff: 0.55,
+        rumble: 0.1,
+        noise: 0.28,
+    },
 ];
 
 /// A looping engine note built from firing pulses. Whole firing cycles fit the loop, so it repeats cleanly.
@@ -191,10 +224,26 @@ fn land() -> AudioSource {
 }
 
 pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, cars: usize) {
-    let sounds = Sounds { splash: sources.add(splash()), engines: std::array::from_fn(|i| sources.add(engine(&VOICES[i], 0x51ED_270B ^ (i as u32 * 7919 + 1)))), crash: sources.add(crash()), nitro: sources.add(nitro()), land: sources.add(land()) };
+    let sounds = Sounds {
+        splash: sources.add(splash()),
+        engines: std::array::from_fn(|i| {
+            sources.add(engine(&VOICES[i], 0x51ED_270B ^ (i as u32 * 7919 + 1)))
+        }),
+        crash: sources.add(crash()),
+        nitro: sources.add(nitro()),
+        land: sources.add(land()),
+    };
     for i in 0..cars {
-        commands.spawn((Engine(i), AudioPlayer::new(sounds.engines[i % 4].clone()), PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0))));
-        commands.spawn((Puddle(i), AudioPlayer::new(sounds.splash.clone()), PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0))));
+        commands.spawn((
+            Engine(i),
+            AudioPlayer::new(sounds.engines[i % 4].clone()),
+            PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
+        ));
+        commands.spawn((
+            Puddle(i),
+            AudioPlayer::new(sounds.splash.clone()),
+            PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
+        ));
     }
     commands.insert_resource(sounds);
 }
@@ -203,14 +252,23 @@ pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, c
 pub fn play(commands: &mut Commands, sounds: &Sounds, events: Vec<Sfx>, master: f32) {
     for e in events {
         let (src, vol, speed) = match e {
-            Sfx::Crash { strength, vol } => (&sounds.crash, (0.05 + 0.06 * strength).min(0.2) * vol, 0.9 + 0.1 * strength.min(2.0)),
+            Sfx::Crash { strength, vol } => (
+                &sounds.crash,
+                (0.05 + 0.06 * strength).min(0.2) * vol,
+                0.9 + 0.1 * strength.min(2.0),
+            ),
             // Squared so a boost across the track is nearly inaudible.
             Sfx::Nitro { vol } => (&sounds.nitro, 0.6 * vol * vol, 1.0),
             Sfx::Land { vol } => (&sounds.land, 0.7 * vol, 1.0),
         };
         let vol = vol * master;
         if vol > 0.01 {
-            commands.spawn((AudioPlayer::new(src.clone()), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(vol)).with_speed(speed)));
+            commands.spawn((
+                AudioPlayer::new(src.clone()),
+                PlaybackSettings::DESPAWN
+                    .with_volume(Volume::Linear(vol))
+                    .with_speed(speed),
+            ));
         }
     }
 }

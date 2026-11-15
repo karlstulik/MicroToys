@@ -20,7 +20,12 @@ impl Color {
     }
 
     pub fn from_rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0)
+        Color::new(
+            r as f32 / 255.0,
+            g as f32 / 255.0,
+            b as f32 / 255.0,
+            a as f32 / 255.0,
+        )
     }
 
     /// As a Bevy colour, for UI and clear colours.
@@ -30,7 +35,13 @@ impl Color {
 
     /// Vertex colours are linear in Bevy; ours are sRGB, so convert to keep the look unchanged.
     fn linear(self) -> [f32; 4] {
-        let f = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        let f = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
         [f(self.r), f(self.g), f(self.b), self.a]
     }
 }
@@ -77,7 +88,10 @@ impl GMesh {
     }
 
     pub fn to_bevy(&self) -> Mesh {
-        let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        let mut m = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
         self.write(&mut m);
         m
     }
@@ -98,20 +112,36 @@ pub mod rng {
     static STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
 
     pub fn srand(seed: u64) {
-        STATE.store(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ 0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+        STATE.store(
+            seed.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ 0x9E37_79B9_7F4A_7C15,
+            Ordering::Relaxed,
+        );
     }
 
-    fn next() -> u64 {
+    /// Serialises tests that seed the shared generator, so each sees its own sequence.
+    #[cfg(test)]
+    pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn step(mut x: u64) -> u64 {
         // xorshift64*
-        let mut x = STATE.load(Ordering::Relaxed);
         if x == 0 {
             x = 0x9E37_79B9_7F4A_7C15;
         }
         x ^= x >> 12;
         x ^= x << 25;
         x ^= x >> 27;
-        STATE.store(x, Ordering::Relaxed);
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        x
+    }
+
+    fn next() -> u64 {
+        // Atomic read-modify-write, so systems on different threads never draw the same number.
+        let prev = STATE
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |x| Some(step(x)))
+            .unwrap_or_else(|x| x);
+        step(prev).wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
     fn unit() -> f32 {
@@ -145,5 +175,34 @@ pub mod rng {
 
     pub fn gen_range<T: RandomRange>(low: T, high: T) -> T {
         T::gen_range(low, high)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn same_seed_same_sequence() {
+            let _guard = test_lock();
+            srand(7);
+            let a: Vec<u32> = (0..16).map(|_| gen_range(0, 1000)).collect();
+            srand(7);
+            let b: Vec<u32> = (0..16).map(|_| gen_range(0, 1000)).collect();
+            assert_eq!(a, b);
+        }
+
+        #[test]
+        fn ranges_stay_in_bounds() {
+            let _guard = test_lock();
+            srand(3);
+            for _ in 0..1000 {
+                let i = gen_range(-5i32, 5);
+                assert!((-5..5).contains(&i));
+                let f = gen_range(1.0f32, 2.0);
+                assert!((1.0..=2.0).contains(&f));
+            }
+            assert_eq!(gen_range(4usize, 4), 4, "empty range returns the low end");
+            assert_eq!(gen_range(9u8, 2), 9, "reversed range returns the low end");
+        }
     }
 }

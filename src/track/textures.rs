@@ -1,0 +1,398 @@
+//! Tiled 32x32 texture patterns, map themes and the painted land picture.
+
+use super::*;
+
+pub(super) const PAT: usize = 32;
+pub(super) type Pixels = Vec<[u8; 4]>;
+
+pub(super) fn rgb(c: (i32, i32, i32), jitter: i32) -> [u8; 4] {
+    let j = if jitter > 0 {
+        rand::gen_range(-jitter, jitter + 1)
+    } else {
+        0
+    };
+    let f = |v: i32| (v + j).clamp(0, 255) as u8;
+    [f(c.0), f(c.1), f(c.2), 255]
+}
+
+pub(super) fn paint(f: impl Fn(usize, usize) -> [u8; 4]) -> Pixels {
+    (0..PAT * PAT).map(|i| f(i % PAT, i / PAT)).collect()
+}
+
+pub(super) fn spots(count: usize) -> Vec<(i32, i32)> {
+    (0..count)
+        .map(|_| {
+            (
+                rand::gen_range(0, PAT as i32),
+                rand::gen_range(0, PAT as i32),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn near_spot(sp: &[(i32, i32)], x: usize, y: usize, r: i32) -> bool {
+    sp.iter()
+        .any(|&(sx, sy)| (sx - x as i32).pow(2) + (sy - y as i32).pow(2) <= r * r)
+}
+
+pub(super) fn road_pattern(s: Surface, variant: usize) -> Pixels {
+    match s {
+        Surface::Dirt => {
+            let sp = spots(6);
+            paint(|x, y| match variant {
+                1 if near_spot(&sp, x, y, 1) => rgb((190, 150, 100), 6), // pebbles
+                2 if (x + y) % 11 < 2 => rgb((115, 78, 44), 6),          // ruts
+                _ => rgb((150, 105, 60), 9),
+            })
+        }
+        Surface::Sand => paint(|x, y| {
+            let ripple =
+                ((x as f32 * 0.35 + y as f32 * 0.5 + variant as f32 * 2.0).sin() * 10.0) as i32;
+            if variant == 2 && (x * 7 + y * 13) % 29 == 0 {
+                rgb((170, 140, 80), 4)
+            } else {
+                rgb((214 + ripple, 190 + ripple, 120 + ripple), 5)
+            }
+        }),
+        Surface::Mud => {
+            let sp = spots(3);
+            paint(|x, y| {
+                if variant > 0 && near_spot(&sp, x, y, 3 + variant as i32) {
+                    rgb((55, 38, 28), 4) // puddle
+                } else {
+                    rgb((95, 66, 42), 8)
+                }
+            })
+        }
+        Surface::Asphalt => paint(|x, y| {
+            let crack = variant == 1
+                && ((x as i32 - y as i32 * 2 + 20).rem_euclid(37) == 0 || x == y && y > 10);
+            let patch = variant == 2 && x > 6 && x < 24 && y > 8 && y < 22;
+            if crack {
+                rgb((40, 40, 46), 3)
+            } else if patch {
+                rgb((70, 70, 78), 3)
+            } else {
+                rgb((84, 84, 92), 5)
+            }
+        }),
+    }
+}
+
+/// A look for a whole map: ground colours, barrier stripes and water tint.
+pub(super) struct Theme {
+    pub(super) ground: (i32, i32, i32),
+    pub(super) tufts: (i32, i32, i32),
+    pub(super) flowers: (i32, i32, i32),
+    pub(super) rocks: (i32, i32, i32),
+    pub(super) soil: (i32, i32, i32),
+    pub(super) verge: [u8; 4],
+    pub(super) stripe_a: (u8, u8, u8),
+    pub(super) stripe_b: (u8, u8, u8),
+    pub(super) water: (f32, f32, f32),
+    /// A proper racetrack: all asphalt, clean edges, no mud, sand or puddles.
+    pub(super) paved: bool,
+}
+
+pub(super) const THEMES: [Theme; 5] = [
+    // Meadow
+    Theme {
+        ground: (52, 110, 48),
+        tufts: (80, 150, 60),
+        flowers: (220, 220, 90),
+        rocks: (120, 120, 120),
+        soil: (122, 90, 56),
+        verge: [50, 42, 34, 255],
+        stripe_a: (205, 45, 45),
+        stripe_b: (240, 240, 240),
+        water: (0.2, 0.45, 0.7),
+        paved: false,
+    },
+    // Racetrack
+    Theme {
+        ground: (58, 128, 52),
+        tufts: (74, 146, 60),
+        flowers: (58, 128, 52),
+        rocks: (58, 128, 52),
+        soil: (58, 128, 52),
+        verge: [96, 96, 100, 255],
+        stripe_a: (215, 30, 30),
+        stripe_b: (245, 245, 245),
+        water: (0.2, 0.45, 0.7),
+        paved: true,
+    },
+    // Desert
+    Theme {
+        ground: (206, 170, 105),
+        tufts: (180, 140, 80),
+        flowers: (200, 110, 70),
+        rocks: (140, 110, 90),
+        soil: (160, 110, 70),
+        verge: [70, 52, 36, 255],
+        stripe_a: (230, 120, 30),
+        stripe_b: (245, 235, 210),
+        water: (0.15, 0.55, 0.6),
+        paved: false,
+    },
+    // Snow
+    Theme {
+        ground: (225, 232, 240),
+        tufts: (190, 205, 222),
+        flowers: (150, 190, 230),
+        rocks: (130, 135, 150),
+        soil: (120, 112, 104),
+        verge: [60, 64, 74, 255],
+        stripe_a: (40, 90, 200),
+        stripe_b: (245, 245, 250),
+        water: (0.35, 0.6, 0.85),
+        paved: false,
+    },
+    // Autumn
+    Theme {
+        ground: (118, 92, 40),
+        tufts: (170, 100, 30),
+        flowers: (200, 60, 30),
+        rocks: (110, 100, 95),
+        soil: (100, 66, 40),
+        verge: [48, 36, 28, 255],
+        stripe_a: (200, 90, 20),
+        stripe_b: (235, 225, 200),
+        water: (0.25, 0.4, 0.5),
+        paved: false,
+    },
+];
+
+pub(super) fn grass_pattern(variant: usize, th: &Theme) -> Pixels {
+    let sp = spots(4);
+    paint(|x, y| match variant {
+        1 if (x * 5 + y * 3) % 17 == 0 => rgb(th.tufts, 5),
+        2 if near_spot(&sp, x, y, 1) => rgb(th.flowers, 8),
+        3 if near_spot(&sp, x, y, 3) => rgb(th.rocks, 10),
+        _ => rgb(th.ground, 8),
+    })
+}
+
+/// Small repeatable per-pixel noise in 0..1.
+pub(super) fn hash01(x: usize, y: usize) -> f32 {
+    let mut h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263);
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    (h ^ (h >> 16)) as f32 / u32::MAX as f32
+}
+
+pub(super) fn scale_px(c: [u8; 4], k: f32) -> [u8; 4] {
+    [
+        (c[0] as f32 * k).min(255.0) as u8,
+        (c[1] as f32 * k).min(255.0) as u8,
+        (c[2] as f32 * k).min(255.0) as u8,
+        255,
+    ]
+}
+
+pub(super) fn mix_px(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
+    [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2]), 255]
+}
+
+/// Paint the top-down picture of the whole map once: grass, the road surface with its markings,
+/// a worn dirt shoulder fading out from the barriers, and pit lanes. The land and the road are
+/// both draped with this one image.
+pub(super) fn paint_map(
+    parts: &[Part],
+    road: &Road,
+    th: &Theme,
+    owner: &[Vec<Option<usize>>],
+) -> Vec<[u8; 4]> {
+    let (w, hgt) = (LAND_W, LAND_H);
+    let off = -LAND_ORIGIN; // image pixel = world position + off
+    let road_pats: Vec<Vec<Pixels>> = Surface::ALL
+        .iter()
+        .map(|&s| (0..3).map(|v| road_pattern(s, v)).collect())
+        .collect();
+    let grass: Vec<Pixels> = (0..4).map(|v| grass_pattern(v, th)).collect();
+    let blocks = (w / PAT + 1) * (hgt / PAT + 1);
+    let variant: Vec<usize> = (0..blocks).map(|_| rand::gen_range(0, 100)).collect();
+    let var_at = |gx: usize, gy: usize| variant[(gy / PAT) * (w / PAT + 1) + gx / PAT];
+
+    // Nearest road segment for every pixel within reach of the road.
+    const REACH: f32 = ROAD_HALF + BARRIER + 40.0;
+    let mut best = vec![(f32::MAX, 0u32, 0.0f32); w * hgt];
+    let n = road.n();
+    for i in 0..n {
+        let (a, b) = (road.pos[i], road.pos[(i + 1) % n]);
+        let (lo, hi) = (
+            a.min(b) - Vec2::splat(REACH) + off,
+            a.max(b) + Vec2::splat(REACH) + off,
+        );
+        let (x0, x1) = (lo.x.max(0.0) as usize, (hi.x.ceil() as usize).min(w));
+        let (y0, y1) = (lo.y.max(0.0) as usize, (hi.y.ceil() as usize).min(hgt));
+        for gy in y0..y1 {
+            for gx in x0..x1 {
+                let (d, t) = road.seg_dist(vec2(gx as f32 + 0.5, gy as f32 + 0.5) - off, i);
+                let slot = &mut best[gy * w + gx];
+                if d < slot.0 && d < REACH {
+                    *slot = (d, i as u32, t);
+                }
+            }
+        }
+    }
+
+    let mut data = vec![[0u8, 0, 0, 255]; w * hgt];
+    let soil = |gx: usize, gy: usize| {
+        rgb(th.soil, 0).map(|v| v.saturating_sub((hash01(gx, gy) * 18.0) as u8))
+    };
+    for gy in 0..hgt {
+        for gx in 0..w {
+            let (px, py) = (gx % PAT, gy % PAT);
+            let v = var_at(gx, gy);
+            let grass_px = grass[if v < 85 { 0 } else { 1 + v % 3 }][py * PAT + px];
+            let (d, seg, t) = best[gy * w + gx];
+            let seg = seg as usize;
+            let p = vec2(gx as f32 + 0.5, gy as f32 + 0.5) - off; // world position
+
+            let hwl = road.hw_at(seg, t);
+            let px_col = if d < hwl + 2.0 {
+                let (pi, along) = road.part_at(seg, t);
+                let part = &parts[pi];
+                let len = part.length();
+                let i2 = (seg + 1) % n;
+                let q = road.pos[seg] + (road.pos[i2] - road.pos[seg]) * t;
+                let signed = (p - q).dot(road.lerp_nrm(seg, t));
+
+                // Surfaces change with a ragged edge instead of a straight cut.
+                let noise = hash01(gx / 2, gy / 2);
+                let mut surface = part.surface;
+                let prev = parts[(pi + parts.len() - 1) % parts.len()].surface;
+                let next = parts[(pi + 1) % parts.len()].surface;
+                if along < 32.0 && prev != surface && noise < 0.5 * (1.0 - along / 32.0) {
+                    surface = prev;
+                } else if len - along < 32.0
+                    && next != surface
+                    && noise < 0.5 * (1.0 - (len - along) / 32.0)
+                {
+                    surface = next;
+                }
+                // Mounds are plain, smooth earth: no ruts, stripes or wheel tracks.
+                let on_mound = road.mound[seg] > 0.0 || road.mound[i2] > 0.0;
+                let mut c = road_pats[surface.index()]
+                    [if on_mound || th.paved { 0 } else { v % 3 }][py * PAT + px];
+
+                if pi == 0 && (along - PIECE as f32 / 2.0).abs() < 12.0 {
+                    // Start line: a chequered strip across the middle of the start straight.
+                    c = if (gx / 8 + gy / 8) % 2 == 0 {
+                        [245, 245, 245, 255]
+                    } else {
+                        [20, 20, 20, 255]
+                    };
+                } else {
+                    match part.style {
+                        Style::Chevrons
+                            if signed.abs() < 24.0
+                                && along > 20.0
+                                && along < len - 20.0
+                                && (along + signed.abs() * 0.9).rem_euclid(56.0) < 7.0 =>
+                        {
+                            c = [235, 235, 205, 255]
+                        }
+                        Style::Rumble
+                            if along > len * 0.3
+                                && along < len * 0.7
+                                && (along / 6.0) as i32 % 2 == 0 =>
+                        {
+                            c = scale_px(c, 0.55)
+                        }
+                        _ => {
+                            // Worn wheel tracks along loose surfaces.
+                            if !on_mound
+                                && surface != Surface::Asphalt
+                                && ((signed.abs() - 16.0).abs() < 4.0)
+                                && noise < 0.7
+                            {
+                                c = scale_px(c, 0.88);
+                            }
+                        }
+                    }
+                    // Darker edges where the road meets the barriers.
+                    let edge = ((signed.abs() - (hwl - 8.0)) / 8.0).clamp(0.0, 1.0);
+                    c = scale_px(c, 1.0 - 0.25 * edge);
+                    // Thick mud patches: dark, lumpy and glossy in places.
+                    let mudy = road.mud_at(p);
+                    if mudy > 0.0 {
+                        let lump = hash01(gx / 3, gy / 3);
+                        let dark = if lump < 0.15 {
+                            [44, 30, 20, 255]
+                        } else {
+                            rgb((78, 54, 34), 6)
+                        };
+                        c = mix_px(c, dark, 0.92 * mudy);
+                    }
+                    // Wet, dark road under and around puddles.
+                    let wet = road.wetness(p);
+                    if wet > 0.0 {
+                        let ragged = 0.75 + 0.25 * hash01(gx / 3, gy / 3);
+                        c = mix_px(
+                            scale_px(c, 1.0 - 0.45 * wet * ragged),
+                            [30, 42, 60, 255],
+                            0.18 * wet,
+                        );
+                    }
+                }
+                c
+            } else if d < hwl + BARRIER {
+                th.verge
+            } else {
+                // Pit lane (with garages) beside a pit straight.
+                let (tx, ty) = (
+                    (p.x / PIECE as f32).floor() as i32,
+                    (p.y / PIECE as f32).floor() as i32,
+                );
+                let cell = if tx >= 0 && ty >= 0 && (tx as usize) < COLS && (ty as usize) < ROWS {
+                    owner[ty as usize][tx as usize]
+                } else {
+                    None
+                };
+                let pit = cell
+                    .map(|si| &parts[si])
+                    .filter(|part| part.style == Style::Pit)
+                    .and_then(|part| {
+                        let (_, along, signed) = part.nearest(p);
+                        let len = part.length();
+                        if along <= 20.0 || along >= len - 20.0 {
+                            return None;
+                        }
+                        let s2 = signed * part.pit_side;
+                        if (s2 - 128.0).abs() < 30.0 {
+                            Some(if (s2 - 128.0).abs() > 26.0 {
+                                [235, 235, 235, 255]
+                            } else {
+                                rgb((74, 74, 82), 4)
+                            })
+                        } else if s2 > 160.0 && s2 < 190.0 && (along as i32 % 56) < 46 {
+                            Some(if s2 > 182.0 {
+                                [110, 110, 125, 255]
+                            } else {
+                                rgb((170, 170, 182), 5)
+                            })
+                        } else {
+                            None
+                        }
+                    });
+                match pit {
+                    Some(c) => c,
+                    None if d < REACH => {
+                        // A worn shoulder of bare earth that frays out into the grass.
+                        let t = ((d - hwl - BARRIER) / (REACH - hwl - BARRIER)).clamp(0.0, 1.0);
+                        let wear = 1.0 - ease(t);
+                        if !th.paved && hash01(gx / 2, gy / 2) < wear * 0.95 {
+                            mix_px(grass_px, soil(gx, gy), 0.35 + 0.6 * wear)
+                        } else {
+                            grass_px
+                        }
+                    }
+                    None => grass_px,
+                }
+            };
+            data[gy * w + gx] = px_col;
+        }
+    }
+    data
+}

@@ -6,7 +6,10 @@
 //! things) before the terrain is finished; `Scenery::emit` then builds the solid shapes on top of
 //! the final terrain.
 
-use super::{depth_z, ease, hash01, lighting, project3, Builder, Part, Road, Style, BARRIER, GCOLS, GRID, GROWS, LAND_ORIGIN, STEP, WATER_H};
+use super::{
+    depth_z, ease, hash01, lighting, project3, Builder, Part, Road, Style, BARRIER, GCOLS, GRID,
+    GROWS, LAND_ORIGIN, STEP, WATER_H,
+};
 use crate::gfx::{rng as rand, Color};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -20,11 +23,21 @@ fn c8(r: u8, g: u8, b: u8) -> Color {
 }
 
 fn tint(c: Color, k: f32) -> Color {
-    Color::new((c.r * k).clamp(0.0, 1.0), (c.g * k).clamp(0.0, 1.0), (c.b * k).clamp(0.0, 1.0), 1.0)
+    Color::new(
+        (c.r * k).clamp(0.0, 1.0),
+        (c.g * k).clamp(0.0, 1.0),
+        (c.b * k).clamp(0.0, 1.0),
+        1.0,
+    )
 }
 
 fn mix(a: Color, b: Color, t: f32) -> Color {
-    Color::new(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1.0)
+    Color::new(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        1.0,
+    )
 }
 
 fn pal(p: &[(u8, u8, u8)], k: usize) -> Color {
@@ -48,10 +61,43 @@ fn v3(p: Vec2, z: f32) -> Vec3 {
     vec3(p.x, p.y, z)
 }
 
-const BRIGHT: [(u8, u8, u8); 7] = [(214, 48, 48), (44, 108, 214), (240, 196, 40), (44, 168, 92), (236, 236, 238), (232, 120, 32), (150, 60, 180)];
-const CAR_COLS: [(u8, u8, u8); 8] = [(230, 230, 232), (30, 30, 34), (150, 152, 160), (200, 40, 40), (40, 80, 170), (230, 190, 50), (50, 130, 80), (120, 120, 126)];
-const SHIRTS: [(u8, u8, u8); 8] = [(210, 50, 50), (50, 100, 210), (240, 220, 70), (240, 240, 240), (60, 170, 90), (240, 130, 40), (30, 30, 40), (160, 70, 190)];
-const WALLS: [(u8, u8, u8); 6] = [(236, 232, 218), (226, 200, 150), (214, 150, 120), (200, 206, 214), (232, 226, 190), (190, 170, 150)];
+const BRIGHT: [(u8, u8, u8); 7] = [
+    (214, 48, 48),
+    (44, 108, 214),
+    (240, 196, 40),
+    (44, 168, 92),
+    (236, 236, 238),
+    (232, 120, 32),
+    (150, 60, 180),
+];
+const CAR_COLS: [(u8, u8, u8); 8] = [
+    (230, 230, 232),
+    (30, 30, 34),
+    (150, 152, 160),
+    (200, 40, 40),
+    (40, 80, 170),
+    (230, 190, 50),
+    (50, 130, 80),
+    (120, 120, 126),
+];
+const SHIRTS: [(u8, u8, u8); 8] = [
+    (210, 50, 50),
+    (50, 100, 210),
+    (240, 220, 70),
+    (240, 240, 240),
+    (60, 170, 90),
+    (240, 130, 40),
+    (30, 30, 40),
+    (160, 70, 190),
+];
+const WALLS: [(u8, u8, u8); 6] = [
+    (236, 232, 218),
+    (226, 200, 150),
+    (214, 150, 120),
+    (200, 206, 214),
+    (232, 226, 190),
+    (190, 170, 150),
+];
 const ROOFS: [(u8, u8, u8); 4] = [(168, 62, 48), (122, 76, 56), (84, 90, 104), (150, 50, 40)];
 
 /// Brightness of an upright wall facing the horizontal direction `n`: the left side catches the
@@ -106,7 +152,12 @@ impl Rect {
     }
 
     fn corners(&self) -> [Vec2; 4] {
-        [self.at(-self.hw, -self.hd), self.at(self.hw, -self.hd), self.at(self.hw, self.hd), self.at(-self.hw, self.hd)]
+        [
+            self.at(-self.hw, -self.hd),
+            self.at(self.hw, -self.hd),
+            self.at(self.hw, self.hd),
+            self.at(-self.hw, self.hd),
+        ]
     }
 
     fn radius(&self) -> f32 {
@@ -121,7 +172,10 @@ fn overlaps(a: &Rect, b: &Rect, pad: f32) -> bool {
     for axis in [a.f, a.s, b.f, b.s] {
         let span = |r: &Rect| {
             let ps = r.corners().map(|p| p.dot(axis));
-            (ps.iter().cloned().fold(f32::MAX, f32::min), ps.iter().cloned().fold(f32::MIN, f32::max))
+            (
+                ps.iter().cloned().fold(f32::MAX, f32::min),
+                ps.iter().cloned().fold(f32::MIN, f32::max),
+            )
         };
         let ((amin, amax), (bmin, bmax)) = (span(a), span(b));
         if amax + pad < bmin || bmax + pad < amin {
@@ -157,13 +211,22 @@ fn extent(hgt: &Hgt, r: &Rect) -> (f32, f32) {
 /// Level the ground under `r` at height `z`, easing back to the old ground over `blend` pixels.
 fn flatten(hgt: &mut [Vec<f32>], r: &Rect, z: f32, blend: f32) {
     let reach = r.radius() + blend;
-    let (x0, x1) = (((r.c.x - reach - LAND_ORIGIN.x) / GRID).floor().max(0.0) as usize, (((r.c.x + reach - LAND_ORIGIN.x) / GRID).ceil() as usize).min(GCOLS));
-    let (y0, y1) = (((r.c.y - reach - LAND_ORIGIN.y) / GRID).floor().max(0.0) as usize, (((r.c.y + reach - LAND_ORIGIN.y) / GRID).ceil() as usize).min(GROWS));
+    let (x0, x1) = (
+        ((r.c.x - reach - LAND_ORIGIN.x) / GRID).floor().max(0.0) as usize,
+        (((r.c.x + reach - LAND_ORIGIN.x) / GRID).ceil() as usize).min(GCOLS),
+    );
+    let (y0, y1) = (
+        ((r.c.y - reach - LAND_ORIGIN.y) / GRID).floor().max(0.0) as usize,
+        (((r.c.y + reach - LAND_ORIGIN.y) / GRID).ceil() as usize).min(GROWS),
+    );
     for vy in y0..=y1 {
         for vx in x0..=x1 {
             let p = LAND_ORIGIN + vec2(vx as f32 * GRID, vy as f32 * GRID);
             let q = p - r.c;
-            let (a, b) = ((q.dot(r.f).abs() - r.hw).max(0.0), (q.dot(r.s).abs() - r.hd).max(0.0));
+            let (a, b) = (
+                (q.dot(r.f).abs() - r.hw).max(0.0),
+                (q.dot(r.s).abs() - r.hd).max(0.0),
+            );
             let w = 1.0 - ease(a.hypot(b) / blend);
             if w > 0.0 {
                 hgt[vy][vx] = hgt[vy][vx] * (1.0 - w) + z * w;
@@ -202,7 +265,10 @@ fn cuboid(out: &mut Builder, r: &Rect, z0: f32, z1: f32, wallc: Color, roof: Col
         }
     }
     let cs = r.corners();
-    out.poly(&[v3(cs[0], z1), v3(cs[1], z1), v3(cs[2], z1), v3(cs[3], z1)], roof);
+    out.poly(
+        &[v3(cs[0], z1), v3(cs[1], z1), v3(cs[2], z1), v3(cs[3], z1)],
+        roof,
+    );
 }
 
 /// Rows of little windows on the camera-facing walls of a building.
@@ -219,9 +285,21 @@ fn windows(out: &mut Builder, r: &Rect, z0: f32, z1: f32, seed: usize) {
         while z + 5.0 < z1 {
             for k in 0..cols {
                 let lit = h2(seed + wi * 7 + row * 31, k * 13 + 5) < 0.28;
-                let col = if lit { c8(255, 226, 140) } else { c8(52, 72, 104) };
+                let col = if lit {
+                    c8(255, 226, 140)
+                } else {
+                    c8(52, 72, 104)
+                };
                 let p = a + u * (3.0 + 7.0 * k as f32) + n * 0.4;
-                out.poly(&[v3(p, z), v3(p + u * 3.6, z), v3(p + u * 3.6, z + 3.8), v3(p, z + 3.8)], tint(col, side_k(n)));
+                out.poly(
+                    &[
+                        v3(p, z),
+                        v3(p + u * 3.6, z),
+                        v3(p + u * 3.6, z + 3.8),
+                        v3(p, z + 3.8),
+                    ],
+                    tint(col, side_k(n)),
+                );
             }
             row += 1;
             z += 7.0;
@@ -235,8 +313,29 @@ fn gable(out: &mut Builder, r: &Rect, z: f32, rise: f32, wallc: Color, roofc: Co
     let p = |a: f32, b: f32, zz: f32| v3(r.at(a, b), zz);
     let inside = p(0.0, 0.0, z * 0.5);
     for sg in [-1.0f32, 1.0] {
-        facet(out, &[p(-r.hw - o, sg * (r.hd + o), z), p(r.hw + o, sg * (r.hd + o), z), p(r.hw + o, 0.0, z + rise), p(-r.hw - o, 0.0, z + rise)], inside, roofc, 1.0);
-        facet(out, &[p(sg * r.hw, -r.hd, z), p(sg * r.hw, r.hd, z), p(sg * r.hw, 0.0, z + rise)], inside, wallc, 0.9);
+        facet(
+            out,
+            &[
+                p(-r.hw - o, sg * (r.hd + o), z),
+                p(r.hw + o, sg * (r.hd + o), z),
+                p(r.hw + o, 0.0, z + rise),
+                p(-r.hw - o, 0.0, z + rise),
+            ],
+            inside,
+            roofc,
+            1.0,
+        );
+        facet(
+            out,
+            &[
+                p(sg * r.hw, -r.hd, z),
+                p(sg * r.hw, r.hd, z),
+                p(sg * r.hw, 0.0, z + rise),
+            ],
+            inside,
+            wallc,
+            0.9,
+        );
     }
 }
 
@@ -256,14 +355,34 @@ fn blob(out: &mut Builder, c: Vec2, r: f32, z0: f32, z1: f32, n: usize, col: Col
     let zm = z0 + (z1 - z0) * 0.45;
     let ring = |rad: f32, z: f32, i: usize| {
         let a = TAU * i as f32 / n as f32;
-        v3(c + vec2(a.cos(), a.sin()) * rad * (0.85 + 0.3 * h2(seed + i, (z * 7.0) as usize)), z)
+        v3(
+            c + vec2(a.cos(), a.sin()) * rad * (0.85 + 0.3 * h2(seed + i, (z * 7.0) as usize)),
+            z,
+        )
     };
     let inside = v3(c, zm);
     let apex = v3(c, z1);
     for i in 0..n {
         let j = (i + 1) % n;
-        facet(out, &[ring(r * 0.6, z0, i), ring(r * 0.6, z0, j), ring(r, zm, j), ring(r, zm, i)], inside, col, 0.8 + 0.3 * h2(seed, i * 3));
-        facet(out, &[ring(r, zm, i), ring(r, zm, j), apex], inside, col, 0.9 + 0.3 * h2(seed, i * 5 + 1));
+        facet(
+            out,
+            &[
+                ring(r * 0.6, z0, i),
+                ring(r * 0.6, z0, j),
+                ring(r, zm, j),
+                ring(r, zm, i),
+            ],
+            inside,
+            col,
+            0.8 + 0.3 * h2(seed, i * 3),
+        );
+        facet(
+            out,
+            &[ring(r, zm, i), ring(r, zm, j), apex],
+            inside,
+            col,
+            0.9 + 0.3 * h2(seed, i * 5 + 1),
+        );
     }
 }
 
@@ -271,10 +390,29 @@ fn prism(out: &mut Builder, c: Vec2, r: f32, z0: f32, z1: f32, n: usize, col: Co
     let inside = v3(c, (z0 + z1) / 2.0);
     for i in 0..n {
         let (a0, a1) = (TAU * i as f32 / n as f32, TAU * (i + 1) as f32 / n as f32);
-        let (p0, p1) = (c + vec2(a0.cos(), a0.sin()) * r, c + vec2(a1.cos(), a1.sin()) * r);
-        facet(out, &[v3(p0, z0), v3(p1, z0), v3(p1, z1), v3(p0, z1)], inside, col, 1.0);
+        let (p0, p1) = (
+            c + vec2(a0.cos(), a0.sin()) * r,
+            c + vec2(a1.cos(), a1.sin()) * r,
+        );
+        facet(
+            out,
+            &[v3(p0, z0), v3(p1, z0), v3(p1, z1), v3(p0, z1)],
+            inside,
+            col,
+            1.0,
+        );
     }
-    let top: Vec<Vec3> = (0..n).map(|i| v3(c + vec2((TAU * i as f32 / n as f32).cos(), (TAU * i as f32 / n as f32).sin()) * r, z1)).collect();
+    let top: Vec<Vec3> = (0..n)
+        .map(|i| {
+            v3(
+                c + vec2(
+                    (TAU * i as f32 / n as f32).cos(),
+                    (TAU * i as f32 / n as f32).sin(),
+                ) * r,
+                z1,
+            )
+        })
+        .collect();
     out.poly(&top, tint(col, 1.1));
 }
 
@@ -282,23 +420,79 @@ fn prism(out: &mut Builder, c: Vec2, r: f32, z0: f32, z1: f32, n: usize, col: Co
 
 enum Prop {
     /// A plain box building, optionally with windows.
-    Block { r: Rect, h: f32, wall: Color, roof: Color, windows: bool },
+    Block {
+        r: Rect,
+        h: f32,
+        wall: Color,
+        roof: Color,
+        windows: bool,
+    },
     /// A house, barn or marquee with a pitched roof.
-    House { r: Rect, h: f32, rise: f32, wall: Color, roof: Color },
+    House {
+        r: Rect,
+        h: f32,
+        rise: f32,
+        wall: Color,
+        roof: Color,
+    },
     /// A pit garage; the door is on the side facing `-r.s`.
-    Garage { r: Rect, team: Color },
+    Garage {
+        r: Rect,
+        team: Color,
+    },
     /// Tiered seating that faces along `-r.s`, with a crowd, maybe under a canopy.
-    Stand { r: Rect, tiers: usize, canopy: bool, seed: usize },
+    Stand {
+        r: Rect,
+        tiers: usize,
+        canopy: bool,
+        seed: usize,
+    },
     /// A low strip: pit wall or advertising board.
-    Strip { r: Rect, h: f32, col: Color },
-    Lot { r: Rect, seed: usize },
-    Field { r: Rect, seed: usize },
-    Gantry { a: Vec2, b: Vec2 },
-    Tree { c: Vec2, r: f32, h: f32, kind: u8, seed: usize },
-    Mountain { c: Vec2, r: f32, h: f32, seed: usize, mesa: bool },
-    Turbine { c: Vec2, h: f32, seed: usize },
-    Silo { c: Vec2, r: f32, h: f32 },
-    Lamp { c: Vec2, h: f32 },
+    Strip {
+        r: Rect,
+        h: f32,
+        col: Color,
+    },
+    Lot {
+        r: Rect,
+        seed: usize,
+    },
+    Field {
+        r: Rect,
+        seed: usize,
+    },
+    Gantry {
+        a: Vec2,
+        b: Vec2,
+    },
+    Tree {
+        c: Vec2,
+        r: f32,
+        h: f32,
+        kind: u8,
+        seed: usize,
+    },
+    Mountain {
+        c: Vec2,
+        r: f32,
+        h: f32,
+        seed: usize,
+        mesa: bool,
+    },
+    Turbine {
+        c: Vec2,
+        h: f32,
+        seed: usize,
+    },
+    Silo {
+        c: Vec2,
+        r: f32,
+        h: f32,
+    },
+    Lamp {
+        c: Vec2,
+        h: f32,
+    },
 }
 
 pub(super) struct Scenery {
@@ -316,7 +510,10 @@ struct Planner<'a> {
 /// Is a thing of this size on screen at all (the window is 1024 x 896)?
 fn visible(c: Vec2, z: f32, rad: f32, h: f32) -> bool {
     let s = project3(c, z);
-    s.x > -rad * 0.9 - 12.0 && s.x < 1036.0 + rad * 0.9 && s.y - h * 0.85 < 906.0 && s.y + rad * 0.5 > -20.0
+    s.x > -rad * 0.9 - 12.0
+        && s.x < 1036.0 + rad * 0.9
+        && s.y - h * 0.85 < 906.0
+        && s.y + rad * 0.5 > -20.0
 }
 
 impl<'a> Planner<'a> {
@@ -327,7 +524,10 @@ impl<'a> Planner<'a> {
         let nb = ((2.0 * r.hd / step).ceil() as i32).max(1);
         for i in 0..=na {
             for j in 0..=nb {
-                let p = r.at(-r.hw + 2.0 * r.hw * i as f32 / na as f32, -r.hd + 2.0 * r.hd * j as f32 / nb as f32);
+                let p = r.at(
+                    -r.hw + 2.0 * r.hw * i as f32 / na as f32,
+                    -r.hd + 2.0 * r.hd * j as f32 / nb as f32,
+                );
                 if self.road.nearest(p).0 < gap {
                     return false;
                 }
@@ -352,7 +552,12 @@ impl<'a> Planner<'a> {
         for i in (0..self.road.n()).step_by(2) {
             let (p, z) = (self.road.pos[i], self.road.h[i]);
             let s = project3(p, z);
-            if s.x > lo.x - m.x && s.x < hi.x + m.x && s.y > lo.y - m.y && s.y < hi.y + m.y && depth_z(p, z) < near {
+            if s.x > lo.x - m.x
+                && s.x < hi.x + m.x
+                && s.y > lo.y - m.y
+                && s.y < hi.y + m.y
+                && depth_z(p, z) < near
+            {
                 return true;
             }
         }
@@ -399,40 +604,88 @@ impl<'a> Planner<'a> {
         let i0 = road.nearest(c).1;
         let out = road.nrm[i0];
         let off = road.hw[i0] + BARRIER + 3.0;
-        self.props.push(Prop::Gantry { a: c + out * off, b: c - out * off });
+        self.props.push(Prop::Gantry {
+            a: c + out * off,
+            b: c - out * off,
+        });
 
         // Pit lane buildings, matching the pit lane painted on the ground.
         for part in parts.iter().filter(|p| p.style == Style::Pit) {
             let first = part.line[0];
-            let d = (*part.line.last().unwrap() - first).normalize_or_zero();
-            let len = *part.cum.last().unwrap();
+            let d = (part.line.last().copied().unwrap_or(first) - first).normalize_or_zero();
+            let len = part.length();
             let s = vec2(-d.y, d.x) * part.pit_side;
             let pt = |along: f32, across: f32| first + d * along + s * across;
-            let teams = [BRIGHT[0], BRIGHT[1], BRIGHT[2], BRIGHT[3], BRIGHT[5], BRIGHT[6]];
+            let teams = [
+                BRIGHT[0], BRIGHT[1], BRIGHT[2], BRIGHT[3], BRIGHT[5], BRIGHT[6],
+            ];
             let mut k = 1;
             while 56.0 * k as f32 + 46.0 < len - 20.0 {
                 let a0 = 56.0 * k as f32;
                 let r = Rect::new(pt(a0 + 23.0, 175.0), d, s, 23.0, 15.0);
-                self.place(r, Prop::Garage { r, team: pal(&teams, k) });
+                self.place(
+                    r,
+                    Prop::Garage {
+                        r,
+                        team: pal(&teams, k),
+                    },
+                );
                 k += 1;
             }
             // The pit wall between the road and the lane, with timing stands on it.
             let wallr = Rect::new(pt(len / 2.0, 90.0), d, s, (len - 44.0) / 2.0, 1.5);
-            self.place(wallr, Prop::Strip { r: wallr, h: 5.0, col: c8(205, 205, 210) });
+            self.place(
+                wallr,
+                Prop::Strip {
+                    r: wallr,
+                    h: 5.0,
+                    col: c8(205, 205, 210),
+                },
+            );
             for k in 0..4 {
                 let r = Rect::new(pt(len * (0.2 + 0.2 * k as f32), 90.0), d, s, 7.0, 3.0);
-                self.props.push(Prop::Block { r, h: 11.0, wall: c8(70, 74, 90), roof: pal(&teams, k + 2), windows: false });
+                self.props.push(Prop::Block {
+                    r,
+                    h: 11.0,
+                    wall: c8(70, 74, 90),
+                    roof: pal(&teams, k + 2),
+                    windows: false,
+                });
             }
             // Race control tower and hospitality marquees behind the garages.
             let tower = Rect::new(pt(len * 0.5, 240.0), d, s, 32.0, 17.0);
             if self.fits(hgt, &tower, 66.0, 40.0, 4.0) {
-                self.place(tower, Prop::Block { r: tower, h: 66.0, wall: c8(196, 204, 214), roof: c8(90, 96, 108), windows: true });
+                self.place(
+                    tower,
+                    Prop::Block {
+                        r: tower,
+                        h: 66.0,
+                        wall: c8(196, 204, 214),
+                        roof: c8(90, 96, 108),
+                        windows: true,
+                    },
+                );
             }
             for (k, a) in [0.14f32, 0.86].into_iter().enumerate() {
                 let r = Rect::new(pt(len * a, 238.0), d, s, 30.0, 14.0);
                 if self.fits(hgt, &r, 18.0, 40.0, 4.0) {
-                    self.place(r, Prop::Block { r, h: 9.0, wall: c8(244, 244, 246), roof: c8(236, 236, 240), windows: false });
-                    self.props.push(Prop::House { r, h: 9.0, rise: 7.0, wall: c8(244, 244, 246), roof: pal(&teams, k * 3) });
+                    self.place(
+                        r,
+                        Prop::Block {
+                            r,
+                            h: 9.0,
+                            wall: c8(244, 244, 246),
+                            roof: c8(236, 236, 240),
+                            windows: false,
+                        },
+                    );
+                    self.props.push(Prop::House {
+                        r,
+                        h: 9.0,
+                        rise: 7.0,
+                        wall: c8(244, 244, 246),
+                        roof: pal(&teams, k * 3),
+                    });
                 }
             }
             // Stand facing the pits from the other side of the road.
@@ -450,25 +703,53 @@ impl<'a> Planner<'a> {
     }
 
     /// A grandstand beside the road at sample `i`, on `side` (+1/-1 along the road's normal).
-    fn stand(&mut self, hgt: &Hgt, i: usize, side: f32, len: f32, tiers: usize, canopy: bool) -> bool {
+    fn stand(
+        &mut self,
+        hgt: &Hgt,
+        i: usize,
+        side: f32,
+        len: f32,
+        tiers: usize,
+        canopy: bool,
+    ) -> bool {
         let road = self.road;
         let n = road.n();
         let half = (len / 2.0 / STEP).ceil() as usize;
         if road.nrm[(i + n - half) % n].dot(road.nrm[(i + half) % n]) < 0.997 {
             return false;
         }
-        let hw_max = (0..=2 * half).map(|k| road.hw[(i + n + k - half) % n]).fold(0.0, f32::max);
+        let hw_max = (0..=2 * half)
+            .map(|k| road.hw[(i + n + k - half) % n])
+            .fold(0.0, f32::max);
         let off0 = hw_max + BARRIER + 8.0;
         let depth = tiers as f32 * 5.5 + 4.0;
         let out = road.nrm[i] * side;
-        let r = Rect::new(road.pos[i] + out * (off0 + depth / 2.0), vec2(-out.y, out.x), out, len / 2.0, depth / 2.0);
+        let r = Rect::new(
+            road.pos[i] + out * (off0 + depth / 2.0),
+            vec2(-out.y, out.x),
+            out,
+            len / 2.0,
+            depth / 2.0,
+        );
         if !self.clear(&r, off0 - 6.0) {
             return false;
         }
-        for canopy in if canopy { vec![true, false] } else { vec![false] } {
+        for canopy in if canopy {
+            vec![true, false]
+        } else {
+            vec![false]
+        } {
             let h = tiers as f32 * 4.0 + if canopy { 17.0 } else { 0.0 };
             if self.fits(hgt, &r, h, 0.0, 3.0) {
-                self.place(r, Prop::Stand { r, tiers, canopy, seed: ri(0, 1000) });
+                self.place(
+                    r,
+                    Prop::Stand {
+                        r,
+                        tiers,
+                        canopy,
+                        seed: ri(0, 1000),
+                    },
+                );
                 return true;
             }
         }
@@ -481,7 +762,14 @@ impl<'a> Planner<'a> {
         let n = road.n();
         for _ in 0..220 {
             let i = ri(0, n);
-            self.stand(hgt, i, if ri(0, 2) == 0 { 1.0 } else { -1.0 }, rf(60.0, 96.0), ri(3, 6), false);
+            self.stand(
+                hgt,
+                i,
+                if ri(0, 2) == 0 { 1.0 } else { -1.0 },
+                rf(60.0, 96.0),
+                ri(3, 6),
+                false,
+            );
         }
         // Advertising boards along the straights, in runs with gaps between them.
         let mut i = 0;
@@ -490,10 +778,18 @@ impl<'a> Planner<'a> {
             if straight && (i / 4) % 4 != 3 {
                 for side in [-1.0f32, 1.0] {
                     let out = road.nrm[i + 2] * side;
-                    let c = (road.pos[i] + road.pos[i + 4]) / 2.0 + out * (road.hw[i + 2] + BARRIER + 3.5);
+                    let c = (road.pos[i] + road.pos[i + 4]) / 2.0
+                        + out * (road.hw[i + 2] + BARRIER + 3.5);
                     let r = Rect::new(c, vec2(-out.y, out.x), out, 15.0, 1.2);
                     if self.fits(hgt, &r, 7.0, 0.0, 0.5) {
-                        self.place(r, Prop::Strip { r, h: 7.0, col: pal(&BRIGHT, i / 4 + (side > 0.0) as usize * 3) });
+                        self.place(
+                            r,
+                            Prop::Strip {
+                                r,
+                                h: 7.0,
+                                col: pal(&BRIGHT, i / 4 + (side > 0.0) as usize * 3),
+                            },
+                        );
                     }
                 }
             }
@@ -506,7 +802,16 @@ impl<'a> Planner<'a> {
             let c = road.pos[i] + out * (road.hw[i] + BARRIER + 12.0);
             let r = Rect::new(c, vec2(-out.y, out.x), out, 5.0, 4.0);
             if self.fits(hgt, &r, 12.0, 0.0, 6.0) && self.clear(&r, road.hw[i] + BARRIER + 5.0) {
-                self.place(r, Prop::Block { r, h: 10.0, wall: c8(240, 240, 240), roof: c8(232, 120, 32), windows: false });
+                self.place(
+                    r,
+                    Prop::Block {
+                        r,
+                        h: 10.0,
+                        wall: c8(240, 240, 240),
+                        roof: c8(232, 120, 32),
+                        windows: false,
+                    },
+                );
             }
         }
     }
@@ -544,13 +849,43 @@ impl<'a> Planner<'a> {
                 continue;
             }
             if kind == 0 {
-                self.place(r, Prop::Block { r, h: 8.0, wall: c8(244, 244, 246), roof: c8(236, 236, 240), windows: false });
-                self.props.push(Prop::House { r, h: 8.0, rise: 6.0, wall: c8(244, 244, 246), roof: pal(&BRIGHT, ri(0, 7)) });
+                self.place(
+                    r,
+                    Prop::Block {
+                        r,
+                        h: 8.0,
+                        wall: c8(244, 244, 246),
+                        roof: c8(236, 236, 240),
+                        windows: false,
+                    },
+                );
+                self.props.push(Prop::House {
+                    r,
+                    h: 8.0,
+                    rise: 6.0,
+                    wall: c8(244, 244, 246),
+                    roof: pal(&BRIGHT, ri(0, 7)),
+                });
                 tents += 1;
             } else {
                 let wall = pal(&WALLS, ri(0, 6));
-                self.place(r, Prop::Block { r, h: 11.0, wall, roof: tint(wall, 0.9), windows: false });
-                self.props.push(Prop::House { r, h: 11.0, rise: 5.0, wall, roof: pal(&ROOFS, ri(0, 4)) });
+                self.place(
+                    r,
+                    Prop::Block {
+                        r,
+                        h: 11.0,
+                        wall,
+                        roof: tint(wall, 0.9),
+                        windows: false,
+                    },
+                );
+                self.props.push(Prop::House {
+                    r,
+                    h: 11.0,
+                    rise: 5.0,
+                    wall,
+                    roof: pal(&ROOFS, ri(0, 4)),
+                });
                 sheds += 1;
             }
         }
@@ -560,11 +895,15 @@ impl<'a> Planner<'a> {
 
     fn random_rect(&self, hw: f32, hd: f32, x: (f32, f32), y: (f32, f32)) -> Rect {
         let rot = ri(0, 2) == 0;
-        let (f, s) = if rot { (vec2(0.0, 1.0), vec2(1.0, 0.0)) } else { (vec2(1.0, 0.0), vec2(0.0, 1.0)) };
+        let (f, s) = if rot {
+            (vec2(0.0, 1.0), vec2(1.0, 0.0))
+        } else {
+            (vec2(1.0, 0.0), vec2(0.0, 1.0))
+        };
         Rect::new(vec2(rf(x.0, x.1), rf(y.0, y.1)), f, s, hw, hd)
     }
 
-    fn parking(&mut self, hgt: &mut Vec<Vec<f32>>, count: usize) {
+    fn parking(&mut self, hgt: &mut [Vec<f32>], count: usize) {
         let mut placed = 0;
         for _ in 0..400 {
             if placed >= count {
@@ -577,21 +916,39 @@ impl<'a> Planner<'a> {
                 continue;
             }
             flatten(hgt, &r, ((lo + hi) / 2.0).max(WATER_H + 4.0), 22.0);
-            self.place(r, Prop::Lot { r, seed: ri(0, 1000) });
+            self.place(
+                r,
+                Prop::Lot {
+                    r,
+                    seed: ri(0, 1000),
+                },
+            );
             for (a, b) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                self.props.push(Prop::Lamp { c: r.at(a * (r.hw + 3.0), b * (r.hd - 1.0)), h: 24.0 });
+                self.props.push(Prop::Lamp {
+                    c: r.at(a * (r.hw + 3.0), b * (r.hd - 1.0)),
+                    h: 24.0,
+                });
             }
             placed += 1;
         }
     }
 
-    fn city(&mut self, hgt: &mut Vec<Vec<f32>>) {
+    fn city(&mut self, hgt: &mut [Vec<f32>]) {
         for _ in 0..300 {
-            let mut r = Rect::new(vec2(rf(-30.0, 1000.0), rf(-130.0, 90.0)), vec2(1.0, 0.0), vec2(0.0, 1.0), rf(150.0, 210.0), rf(80.0, 110.0));
+            let mut r = Rect::new(
+                vec2(rf(-30.0, 1000.0), rf(-130.0, 90.0)),
+                vec2(1.0, 0.0),
+                vec2(0.0, 1.0),
+                rf(150.0, 210.0),
+                rf(80.0, 110.0),
+            );
             if ri(0, 2) == 0 {
                 r.c.y = rf(-120.0, 80.0);
             }
-            if !self.dry(hgt, &r) || !self.fits(hgt, &r, 150.0, 135.0, 10.0) || project3(r.c, gh(hgt, r.c)).y < 45.0 {
+            if !self.dry(hgt, &r)
+                || !self.fits(hgt, &r, 150.0, 135.0, 10.0)
+                || project3(r.c, gh(hgt, r.c)).y < 45.0
+            {
                 continue;
             }
             let z = gh(hgt, r.c).max(WATER_H + 4.0);
@@ -603,11 +960,25 @@ impl<'a> Planner<'a> {
                 while y < r.hd - 18.0 {
                     let (bw, bd) = (rf(13.0, 22.0), rf(12.0, 19.0));
                     let dist = (vec2(x / r.hw, y / r.hd)).length();
-                    let h = (rf(26.0, 52.0) + 120.0 * (1.0 - dist).max(0.0) * rf(0.3, 1.0)).max(24.0);
+                    let h =
+                        (rf(26.0, 52.0) + 120.0 * (1.0 - dist).max(0.0) * rf(0.3, 1.0)).max(24.0);
                     let b = Rect::new(r.at(x, y), r.f, r.s, bw, bd);
                     let tone = ri(0, 6);
-                    let wall = [c8(176, 184, 196), c8(150, 164, 184), c8(204, 196, 182), c8(120, 134, 156), c8(188, 170, 150), c8(160, 176, 170)][tone];
-                    self.props.push(Prop::Block { r: b, h, wall, roof: tint(wall, 0.72), windows: true });
+                    let wall = [
+                        c8(176, 184, 196),
+                        c8(150, 164, 184),
+                        c8(204, 196, 182),
+                        c8(120, 134, 156),
+                        c8(188, 170, 150),
+                        c8(160, 176, 170),
+                    ][tone];
+                    self.props.push(Prop::Block {
+                        r: b,
+                        h,
+                        wall,
+                        roof: tint(wall, 0.72),
+                        windows: true,
+                    });
                     y += rf(38.0, 48.0);
                 }
                 x += rf(40.0, 52.0);
@@ -616,13 +987,18 @@ impl<'a> Planner<'a> {
         }
     }
 
-    fn village(&mut self, hgt: &mut Vec<Vec<f32>>, count: usize) {
+    fn village(&mut self, hgt: &mut [Vec<f32>], count: usize) {
         let mut placed = 0;
         for _ in 0..400 {
             if placed >= count {
                 break;
             }
-            let r = self.random_rect(rf(80.0, 105.0), rf(55.0, 70.0), (-40.0, 1060.0), (-80.0, 1380.0));
+            let r = self.random_rect(
+                rf(80.0, 105.0),
+                rf(55.0, 70.0),
+                (-40.0, 1060.0),
+                (-80.0, 1380.0),
+            );
             let (lo, hi) = extent(hgt, &r);
             if hi - lo > 30.0 || !self.dry(hgt, &r) || !self.fits(hgt, &r, 24.0, 112.0, 8.0) {
                 continue;
@@ -630,24 +1006,66 @@ impl<'a> Planner<'a> {
             flatten(hgt, &r, ((lo + hi) / 2.0).max(WATER_H + 4.0), 26.0);
             // Crop fields along one edge, houses and a barn along the other.
             let fr = Rect::new(r.at(-r.hw * 0.45, 0.0), r.f, r.s, r.hw * 0.5, r.hd * 0.9);
-            self.props.push(Prop::Field { r: fr, seed: ri(0, 1000) });
+            self.props.push(Prop::Field {
+                r: fr,
+                seed: ri(0, 1000),
+            });
             let hr = Rect::new(r.at(r.hw * 0.52, 0.0), r.f, r.s, r.hw * 0.46, r.hd);
             let mut houses: Vec<Rect> = vec![];
             for k in 0..5 {
                 let barn = k == 2;
-                let (bw, bd) = if barn { (16.0, 12.0) } else { (rf(10.0, 14.0), rf(8.0, 11.0)) };
-                let c = hr.at(rf(-hr.hw + 16.0, hr.hw - 16.0), -hr.hd + 14.0 + k as f32 * (hr.hd * 2.0 - 28.0) / 4.0);
-                let b = if ri(0, 2) == 0 { Rect::new(c, hr.f, hr.s, bw, bd) } else { Rect::new(c, hr.s, -hr.f, bw, bd) };
+                let (bw, bd) = if barn {
+                    (16.0, 12.0)
+                } else {
+                    (rf(10.0, 14.0), rf(8.0, 11.0))
+                };
+                let c = hr.at(
+                    rf(-hr.hw + 16.0, hr.hw - 16.0),
+                    -hr.hd + 14.0 + k as f32 * (hr.hd * 2.0 - 28.0) / 4.0,
+                );
+                let b = if ri(0, 2) == 0 {
+                    Rect::new(c, hr.f, hr.s, bw, bd)
+                } else {
+                    Rect::new(c, hr.s, -hr.f, bw, bd)
+                };
                 if houses.iter().any(|u| overlaps(u, &b, 3.0)) {
                     continue;
                 }
                 houses.push(b);
-                let wall = if barn { c8(176, 52, 44) } else { pal(&WALLS, ri(0, 6)) };
-                let (hh, rise) = if barn { (14.0, 10.0) } else { (9.0 + rf(0.0, 3.0), 7.0 + rf(0.0, 3.0)) };
-                self.props.push(Prop::Block { r: b, h: hh, wall, roof: tint(wall, 0.9), windows: false });
-                self.props.push(Prop::House { r: b, h: hh, rise, wall, roof: if barn { c8(96, 70, 60) } else { pal(&ROOFS, ri(0, 4)) } });
+                let wall = if barn {
+                    c8(176, 52, 44)
+                } else {
+                    pal(&WALLS, ri(0, 6))
+                };
+                let (hh, rise) = if barn {
+                    (14.0, 10.0)
+                } else {
+                    (9.0 + rf(0.0, 3.0), 7.0 + rf(0.0, 3.0))
+                };
+                self.props.push(Prop::Block {
+                    r: b,
+                    h: hh,
+                    wall,
+                    roof: tint(wall, 0.9),
+                    windows: false,
+                });
+                self.props.push(Prop::House {
+                    r: b,
+                    h: hh,
+                    rise,
+                    wall,
+                    roof: if barn {
+                        c8(96, 70, 60)
+                    } else {
+                        pal(&ROOFS, ri(0, 4))
+                    },
+                });
             }
-            self.props.push(Prop::Silo { c: hr.at(hr.hw - 8.0, hr.hd - 10.0), r: 6.0, h: 30.0 });
+            self.props.push(Prop::Silo {
+                c: hr.at(hr.hw - 8.0, hr.hd - 10.0),
+                r: 6.0,
+                h: 30.0,
+            });
             self.used.push(r);
             placed += 1;
         }
@@ -662,7 +1080,14 @@ impl<'a> Planner<'a> {
             let c = vec2(rf(-60.0, 1080.0), rf(-120.0, 120.0));
             let r = Rect::square(c, 9.0);
             if self.fits(hgt, &r, 95.0, 110.0, 40.0) {
-                self.place(r, Prop::Turbine { c, h: rf(62.0, 80.0), seed: ri(0, 1000) });
+                self.place(
+                    r,
+                    Prop::Turbine {
+                        c,
+                        h: rf(62.0, 80.0),
+                        seed: ri(0, 1000),
+                    },
+                );
                 placed += 1;
             }
         }
@@ -684,7 +1109,16 @@ impl<'a> Planner<'a> {
             if self.hides_road(&rect, hi, h) {
                 continue;
             }
-            self.place(rect, Prop::Mountain { c, r, h, seed: ri(0, 1000), mesa });
+            self.place(
+                rect,
+                Prop::Mountain {
+                    c,
+                    r,
+                    h,
+                    seed: ri(0, 1000),
+                    mesa,
+                },
+            );
         }
     }
 
@@ -698,11 +1132,24 @@ impl<'a> Planner<'a> {
             while x < 1130.0 {
                 let p = vec2(x + rf(-11.0, 11.0), y + rf(-11.0, 11.0));
                 x += 22.0;
-                let forest = (p.x * 0.012 + ph.0).sin() * (p.y * 0.010 + ph.1).cos() + 0.35 * (p.x * 0.031 + p.y * 0.027).sin();
+                let forest = (p.x * 0.012 + ph.0).sin() * (p.y * 0.010 + ph.1).cos()
+                    + 0.35 * (p.x * 0.031 + p.y * 0.027).sin();
                 let dense = forest > 0.3;
                 let chance = match ti {
-                    2 => if forest > 0.5 { 0.3 } else { 0.06 },
-                    _ => if dense { 0.8 } else { 0.07 },
+                    2 => {
+                        if forest > 0.5 {
+                            0.3
+                        } else {
+                            0.06
+                        }
+                    }
+                    _ => {
+                        if dense {
+                            0.8
+                        } else {
+                            0.07
+                        }
+                    }
                 };
                 if rf(0.0, 1.0) > chance {
                     continue;
@@ -711,10 +1158,44 @@ impl<'a> Planner<'a> {
                 let roll = rf(0.0, 1.0);
                 // (kind, radius, height): 0 round tree, 1 pine, 2 cactus, 3 bush, 4 boulder
                 let (kind, r, h) = match ti {
-                    2 => if roll < 0.5 { (2, 3.0, rf(14.0, 26.0)) } else if roll < 0.8 { (4, rf(5.0, 10.0), 0.0) } else { (3, rf(5.0, 8.0), rf(6.0, 9.0)) },
-                    3 => if roll < 0.78 { (1, rf(8.0, 12.0), rf(28.0, 46.0)) } else if roll < 0.9 { (4, rf(5.0, 10.0), 0.0) } else { (3, rf(5.0, 8.0), rf(6.0, 9.0)) },
-                    4 => if roll < 0.65 { (0, rf(9.0, 14.0), rf(24.0, 36.0)) } else if roll < 0.9 { (1, rf(8.0, 12.0), rf(28.0, 42.0)) } else { (3, rf(5.0, 8.0), rf(6.0, 9.0)) },
-                    _ => if roll < 0.55 { (0, rf(9.0, 14.0), rf(24.0, 36.0)) } else if roll < 0.85 { (1, rf(8.0, 12.0), rf(28.0, 44.0)) } else if roll < 0.95 { (3, rf(5.0, 8.0), rf(6.0, 9.0)) } else { (4, rf(5.0, 9.0), 0.0) },
+                    2 => {
+                        if roll < 0.5 {
+                            (2, 3.0, rf(14.0, 26.0))
+                        } else if roll < 0.8 {
+                            (4, rf(5.0, 10.0), 0.0)
+                        } else {
+                            (3, rf(5.0, 8.0), rf(6.0, 9.0))
+                        }
+                    }
+                    3 => {
+                        if roll < 0.78 {
+                            (1, rf(8.0, 12.0), rf(28.0, 46.0))
+                        } else if roll < 0.9 {
+                            (4, rf(5.0, 10.0), 0.0)
+                        } else {
+                            (3, rf(5.0, 8.0), rf(6.0, 9.0))
+                        }
+                    }
+                    4 => {
+                        if roll < 0.65 {
+                            (0, rf(9.0, 14.0), rf(24.0, 36.0))
+                        } else if roll < 0.9 {
+                            (1, rf(8.0, 12.0), rf(28.0, 42.0))
+                        } else {
+                            (3, rf(5.0, 8.0), rf(6.0, 9.0))
+                        }
+                    }
+                    _ => {
+                        if roll < 0.55 {
+                            (0, rf(9.0, 14.0), rf(24.0, 36.0))
+                        } else if roll < 0.85 {
+                            (1, rf(8.0, 12.0), rf(28.0, 44.0))
+                        } else if roll < 0.95 {
+                            (3, rf(5.0, 8.0), rf(6.0, 9.0))
+                        } else {
+                            (4, rf(5.0, 9.0), 0.0)
+                        }
+                    }
                 };
                 let height = if kind == 4 { r * 0.7 } else { h };
                 let rect = Rect::square(p, r);
@@ -722,7 +1203,16 @@ impl<'a> Planner<'a> {
                     continue;
                 }
                 if self.fits(hgt, &rect, height, 76.0, 1.5) {
-                    self.place(rect, Prop::Tree { c: p, r, h: height, kind, seed });
+                    self.place(
+                        rect,
+                        Prop::Tree {
+                            c: p,
+                            r,
+                            h: height,
+                            kind,
+                            seed,
+                        },
+                    );
                 }
             }
             y += 22.0;
@@ -731,8 +1221,13 @@ impl<'a> Planner<'a> {
 }
 
 /// Decide what goes where, levelling the ground under the big things as it goes.
-pub(super) fn plan(ti: usize, road: &Road, parts: &[Part], hgt: &mut Vec<Vec<f32>>) -> Scenery {
-    let mut pl = Planner { road, used: vec![], props: vec![], ti };
+pub(super) fn plan(ti: usize, road: &Road, parts: &[Part], hgt: &mut [Vec<f32>]) -> Scenery {
+    let mut pl = Planner {
+        road,
+        used: vec![],
+        props: vec![],
+        ti,
+    };
     pl.circuit(hgt, parts);
     pl.trackside(hgt);
     pl.extras(hgt);
@@ -742,7 +1237,10 @@ pub(super) fn plan(ti: usize, road: &Road, parts: &[Part], hgt: &mut Vec<Vec<f32
     pl.turbines(hgt, 4);
     pl.mountains(hgt);
     pl.scatter(hgt);
-    Scenery { props: pl.props, ti }
+    Scenery {
+        props: pl.props,
+        ti,
+    }
 }
 
 // ---------------------------------------------------------------- building the shapes
@@ -751,19 +1249,44 @@ impl Scenery {
     pub(super) fn emit(&self, hgt: &Hgt, out: &mut Builder) {
         for p in &self.props {
             match p {
-                Prop::Block { r, h, wall, roof, windows: w } => {
+                Prop::Block {
+                    r,
+                    h,
+                    wall,
+                    roof,
+                    windows: w,
+                } => {
                     let (lo, hi) = extent(hgt, r);
                     cuboid(out, r, lo - 2.0, hi + h, *wall, *roof);
                     if *w {
-                        windows(out, r, hi, hi + h, (r.c.x as i32 as usize).wrapping_mul(31).wrapping_add(r.c.y as i32 as usize));
+                        windows(
+                            out,
+                            r,
+                            hi,
+                            hi + h,
+                            (r.c.x as i32 as usize)
+                                .wrapping_mul(31)
+                                .wrapping_add(r.c.y as i32 as usize),
+                        );
                     }
                 }
-                Prop::House { r, h, rise, wall, roof } => {
+                Prop::House {
+                    r,
+                    h,
+                    rise,
+                    wall,
+                    roof,
+                } => {
                     let (_, hi) = extent(hgt, r);
                     gable(out, r, hi + h, *rise, *wall, *roof);
                 }
                 Prop::Garage { r, team } => garage(out, hgt, r, *team),
-                Prop::Stand { r, tiers, canopy, seed } => stand(out, hgt, r, *tiers, *canopy, *seed),
+                Prop::Stand {
+                    r,
+                    tiers,
+                    canopy,
+                    seed,
+                } => stand(out, hgt, r, *tiers, *canopy, *seed),
                 Prop::Strip { r, h, col } => {
                     let (lo, hi) = extent(hgt, r);
                     cuboid(out, r, lo - 1.0, hi + h, *col, tint(*col, 1.08));
@@ -771,19 +1294,54 @@ impl Scenery {
                 Prop::Lot { r, seed } => lot(out, hgt, r, *seed),
                 Prop::Field { r, seed } => field(out, hgt, r, *seed),
                 Prop::Gantry { a, b } => gantry(out, hgt, *a, *b),
-                Prop::Tree { c, r, h, kind, seed } => tree(out, hgt, self.ti, *c, *r, *h, *kind, *seed),
-                Prop::Mountain { c, r, h, seed, mesa } => mountain(out, hgt, self.ti, *c, *r, *h, *seed, *mesa),
+                Prop::Tree {
+                    c,
+                    r,
+                    h,
+                    kind,
+                    seed,
+                } => tree(out, hgt, self.ti, *c, *r, *h, *kind, *seed),
+                Prop::Mountain {
+                    c,
+                    r,
+                    h,
+                    seed,
+                    mesa,
+                } => mountain(out, hgt, self.ti, *c, *r, *h, *seed, *mesa),
                 Prop::Turbine { c, h, seed } => turbine(out, hgt, *c, *h, *seed),
                 Prop::Silo { c, r, h } => {
                     let z = gh(hgt, *c);
                     prism(out, *c, *r, z - 2.0, z + h, 8, c8(206, 208, 214));
-                    cone(out, *c, *r + 0.6, z + h, z + h + 6.0, 8, c8(150, 154, 164), 3);
+                    cone(
+                        out,
+                        *c,
+                        *r + 0.6,
+                        z + h,
+                        z + h + 6.0,
+                        8,
+                        c8(150, 154, 164),
+                        3,
+                    );
                 }
                 Prop::Lamp { c, h } => {
                     let z = gh(hgt, *c);
-                    cuboid(out, &Rect::square(*c, 0.7), z - 1.0, z + h, c8(90, 92, 100), c8(110, 112, 120));
+                    cuboid(
+                        out,
+                        &Rect::square(*c, 0.7),
+                        z - 1.0,
+                        z + h,
+                        c8(90, 92, 100),
+                        c8(110, 112, 120),
+                    );
                     let hw = 3.0 + (*h - 24.0).max(0.0) * 0.45;
-                    cuboid(out, &Rect::new(*c, vec2(1.0, 0.0), vec2(0.0, 1.0), hw, 1.4), z + h, z + h + 2.0 + (hw - 3.0) * 0.3, c8(120, 122, 130), c8(255, 244, 190));
+                    cuboid(
+                        out,
+                        &Rect::new(*c, vec2(1.0, 0.0), vec2(0.0, 1.0), hw, 1.4),
+                        z + h,
+                        z + h + 2.0 + (hw - 3.0) * 0.3,
+                        c8(120, 122, 130),
+                        c8(255, 244, 190),
+                    );
                 }
             }
         }
@@ -793,7 +1351,14 @@ impl Scenery {
 fn garage(out: &mut Builder, hgt: &Hgt, r: &Rect, team: Color) {
     let (lo, hi) = extent(hgt, r);
     let h = 14.0;
-    cuboid(out, r, lo - 2.0, hi + h, c8(228, 228, 234), c8(156, 158, 168));
+    cuboid(
+        out,
+        r,
+        lo - 2.0,
+        hi + h,
+        c8(228, 228, 234),
+        c8(156, 158, 168),
+    );
     // Team colour stripe round the roof edge and a couple of roof units.
     let rim = Rect::new(r.c, r.f, r.s, r.hw, r.hd);
     for (a, b, n) in walls(&rim) {
@@ -801,14 +1366,37 @@ fn garage(out: &mut Builder, hgt: &Hgt, r: &Rect, team: Color) {
             wall(out, a, b, hi + h - 3.0, hi + h, tint(team, side_k(n)));
         }
     }
-    let stripe = [r.at(-r.hw, -r.hd), r.at(r.hw, -r.hd), r.at(r.hw, -r.hd + 5.0), r.at(-r.hw, -r.hd + 5.0)].map(|q| v3(q, hi + h + 0.15));
+    let stripe = [
+        r.at(-r.hw, -r.hd),
+        r.at(r.hw, -r.hd),
+        r.at(r.hw, -r.hd + 5.0),
+        r.at(-r.hw, -r.hd + 5.0),
+    ]
+    .map(|q| v3(q, hi + h + 0.15));
     out.poly(&stripe, team);
-    cuboid(out, &Rect::new(r.at(-8.0, 4.0), r.f, r.s, 4.0, 3.0), hi + h, hi + h + 2.5, c8(190, 192, 200), c8(210, 212, 218));
-    cuboid(out, &Rect::new(r.at(9.0, 4.0), r.f, r.s, 5.0, 3.5), hi + h, hi + h + 2.0, c8(190, 192, 200), c8(210, 212, 218));
+    cuboid(
+        out,
+        &Rect::new(r.at(-8.0, 4.0), r.f, r.s, 4.0, 3.0),
+        hi + h,
+        hi + h + 2.5,
+        c8(190, 192, 200),
+        c8(210, 212, 218),
+    );
+    cuboid(
+        out,
+        &Rect::new(r.at(9.0, 4.0), r.f, r.s, 5.0, 3.5),
+        hi + h,
+        hi + h + 2.0,
+        c8(190, 192, 200),
+        c8(210, 212, 218),
+    );
     // The roll-up door on the side facing the track (if the camera can see it).
     let n = -r.s;
     if n.y > 0.05 {
-        let (a, b) = (r.at(-r.hw + 4.0, -r.hd - 0.35), r.at(r.hw - 4.0, -r.hd - 0.35));
+        let (a, b) = (
+            r.at(-r.hw + 4.0, -r.hd - 0.35),
+            r.at(r.hw - 4.0, -r.hd - 0.35),
+        );
         wall(out, a, b, hi, hi + 9.5, c8(48, 52, 64));
         wall(out, a, b, hi + 9.5, hi + 11.5, tint(team, 0.95));
     }
@@ -819,7 +1407,11 @@ fn stand(out: &mut Builder, hgt: &Hgt, r: &Rect, tiers: usize, canopy: bool, see
     let th = 4.0;
     let dt = 2.0 * r.hd / tiers as f32;
     let concrete = c8(176, 176, 184);
-    let seats = [pal(&BRIGHT, seed), pal(&BRIGHT, seed + 3), c8(236, 236, 240)];
+    let seats = [
+        pal(&BRIGHT, seed),
+        pal(&BRIGHT, seed + 3),
+        c8(236, 236, 240),
+    ];
     let p = |a: f32, b: f32, z: f32| v3(r.at(a, b), z);
     let tn = -r.s; // faces the track
     let top = hi + tiers as f32 * th;
@@ -827,14 +1419,30 @@ fn stand(out: &mut Builder, hgt: &Hgt, r: &Rect, tiers: usize, canopy: bool, see
         let (b0, z1) = (-r.hd + t as f32 * dt, hi + (t + 1) as f32 * th);
         let z0 = if t == 0 { lo - 2.0 } else { hi + t as f32 * th };
         if tn.y > -0.05 {
-            out.poly(&[p(-r.hw, b0, z0), p(r.hw, b0, z0), p(r.hw, b0, z1), p(-r.hw, b0, z1)], tint(concrete, side_k(tn)));
+            out.poly(
+                &[
+                    p(-r.hw, b0, z0),
+                    p(r.hw, b0, z0),
+                    p(r.hw, b0, z1),
+                    p(-r.hw, b0, z1),
+                ],
+                tint(concrete, side_k(tn)),
+            );
         }
         // Seats in colour blocks, and the people sitting on them.
         let mut a = -r.hw;
         let mut blk = 0;
         while a < r.hw - 0.5 {
             let a1 = (a + 14.0).min(r.hw);
-            out.poly(&[p(a, b0, z1), p(a1, b0, z1), p(a1, b0 + dt, z1), p(a, b0 + dt, z1)], tint(seats[(blk + t) % 3], 0.95));
+            out.poly(
+                &[
+                    p(a, b0, z1),
+                    p(a1, b0, z1),
+                    p(a1, b0 + dt, z1),
+                    p(a, b0 + dt, z1),
+                ],
+                tint(seats[(blk + t) % 3], 0.95),
+            );
             blk += 1;
             a = a1;
         }
@@ -843,7 +1451,11 @@ fn stand(out: &mut Builder, hgt: &Hgt, r: &Rect, tiers: usize, canopy: bool, see
         while a < r.hw - 2.0 {
             if h2(seed * 13 + t, k) > 0.16 {
                 let shirt = pal(&SHIRTS, (h2(seed + k, t * 7) * 8.0) as usize);
-                let head = if h2(k, seed + t) < 0.5 { c8(236, 200, 160) } else { c8(120, 80, 50) };
+                let head = if h2(k, seed + t) < 0.5 {
+                    c8(236, 200, 160)
+                } else {
+                    c8(120, 80, 50)
+                };
                 let q = Rect::new(r.at(a, b0 + dt * 0.55), r.f, r.s, 1.3, 1.2);
                 cuboid(out, &q, z1, z1 + 3.0, shirt, head);
             }
@@ -854,7 +1466,15 @@ fn stand(out: &mut Builder, hgt: &Hgt, r: &Rect, tiers: usize, canopy: bool, see
     // Back and end walls.
     let back = r.s;
     if back.y > -0.05 {
-        out.poly(&[p(-r.hw, r.hd, lo - 2.0), p(r.hw, r.hd, lo - 2.0), p(r.hw, r.hd, top), p(-r.hw, r.hd, top)], tint(concrete, side_k(back) * 0.9));
+        out.poly(
+            &[
+                p(-r.hw, r.hd, lo - 2.0),
+                p(r.hw, r.hd, lo - 2.0),
+                p(r.hw, r.hd, top),
+                p(-r.hw, r.hd, top),
+            ],
+            tint(concrete, side_k(back) * 0.9),
+        );
     }
     for e in [-1.0f32, 1.0] {
         let n = r.f * e;
@@ -862,17 +1482,45 @@ fn stand(out: &mut Builder, hgt: &Hgt, r: &Rect, tiers: usize, canopy: bool, see
             for t in 0..tiers {
                 let b0 = -r.hd + t as f32 * dt;
                 let z1 = hi + (t + 1) as f32 * th;
-                out.poly(&[p(e * r.hw, b0, lo - 2.0), p(e * r.hw, r.hd, lo - 2.0), p(e * r.hw, r.hd, z1), p(e * r.hw, b0, z1)], tint(concrete, side_k(n) * 0.9));
+                out.poly(
+                    &[
+                        p(e * r.hw, b0, lo - 2.0),
+                        p(e * r.hw, r.hd, lo - 2.0),
+                        p(e * r.hw, r.hd, z1),
+                        p(e * r.hw, b0, z1),
+                    ],
+                    tint(concrete, side_k(n) * 0.9),
+                );
             }
         }
     }
     if canopy {
         let z = top + 13.0;
         for a in [-r.hw + 2.0, 0.0, r.hw - 2.0] {
-            cuboid(out, &Rect::new(r.at(a, r.hd - 1.5), r.f, r.s, 0.9, 0.9), lo, z, c8(210, 210, 216), c8(220, 220, 226));
+            cuboid(
+                out,
+                &Rect::new(r.at(a, r.hd - 1.5), r.f, r.s, 0.9, 0.9),
+                lo,
+                z,
+                c8(210, 210, 216),
+                c8(220, 220, 226),
+            );
         }
-        let roof = Rect::new(r.at(0.0, r.hd * 0.35), r.f, r.s, r.hw + 3.0, r.hd * 0.75 + 2.0);
-        cuboid(out, &roof, z, z + 1.8, pal(&BRIGHT, seed + 1), tint(pal(&BRIGHT, seed + 1), 1.08));
+        let roof = Rect::new(
+            r.at(0.0, r.hd * 0.35),
+            r.f,
+            r.s,
+            r.hw + 3.0,
+            r.hd * 0.75 + 2.0,
+        );
+        cuboid(
+            out,
+            &roof,
+            z,
+            z + 1.8,
+            pal(&BRIGHT, seed + 1),
+            tint(pal(&BRIGHT, seed + 1), 1.08),
+        );
     }
 }
 
@@ -880,20 +1528,46 @@ fn lot(out: &mut Builder, hgt: &Hgt, r: &Rect, seed: usize) {
     let (_, hi) = extent(hgt, r);
     let z = hi + 0.6;
     let p = |a: f32, b: f32, z: f32| v3(r.at(a, b), z);
-    out.poly(&[p(-r.hw, -r.hd, z), p(r.hw, -r.hd, z), p(r.hw, r.hd, z), p(-r.hw, r.hd, z)], c8(76, 78, 86));
+    out.poly(
+        &[
+            p(-r.hw, -r.hd, z),
+            p(r.hw, -r.hd, z),
+            p(r.hw, r.hd, z),
+            p(-r.hw, r.hd, z),
+        ],
+        c8(76, 78, 86),
+    );
     // Stall lines and parked cars on both sides of a middle aisle.
     let stalls = ((2.0 * r.hw - 8.0) / 16.0).floor() as usize;
     for side in [-1.0f32, 1.0] {
         for j in 0..=stalls {
             let a = -r.hw + 4.0 + 16.0 * j as f32;
-            out.poly(&[p(a - 0.4, side * 12.0, z + 0.1), p(a + 0.4, side * 12.0, z + 0.1), p(a + 0.4, side * 40.0, z + 0.1), p(a - 0.4, side * 40.0, z + 0.1)], c8(226, 226, 230));
+            out.poly(
+                &[
+                    p(a - 0.4, side * 12.0, z + 0.1),
+                    p(a + 0.4, side * 12.0, z + 0.1),
+                    p(a + 0.4, side * 40.0, z + 0.1),
+                    p(a - 0.4, side * 40.0, z + 0.1),
+                ],
+                c8(226, 226, 230),
+            );
             if j < stalls && h2(seed + j, (side * 3.0 + 5.0) as usize) < 0.68 {
-                let body = pal(&CAR_COLS, (h2(j, seed + (side + 2.0) as usize) * 8.0) as usize);
+                let body = pal(
+                    &CAR_COLS,
+                    (h2(j, seed + (side + 2.0) as usize) * 8.0) as usize,
+                );
                 let c = r.at(a + 8.0, side * 26.0);
                 let car = Rect::new(c, r.s, r.f, 11.0, 5.6);
                 cuboid(out, &car, z, z + 4.2, body, tint(body, 1.08));
                 let cab = Rect::new(c, r.s, r.f, 5.5, 4.8);
-                cuboid(out, &cab, z + 4.2, z + 7.2, c8(58, 70, 92), tint(body, 0.96));
+                cuboid(
+                    out,
+                    &cab,
+                    z + 4.2,
+                    z + 7.2,
+                    c8(58, 70, 92),
+                    tint(body, 0.96),
+                );
             }
         }
     }
@@ -903,19 +1577,34 @@ fn field(out: &mut Builder, hgt: &Hgt, r: &Rect, seed: usize) {
     let (_, hi) = extent(hgt, r);
     let z = hi + 0.5;
     let p = |a: f32, b: f32| v3(r.at(a, b), z);
-    let cols = [(196, 170, 70), (112, 150, 62), (150, 112, 62), (88, 128, 60)];
+    let cols = [
+        (196, 170, 70),
+        (112, 150, 62),
+        (150, 112, 62),
+        (88, 128, 60),
+    ];
     let base = pal(&cols, seed);
     let n = (r.hd * 2.0 / 7.0).floor() as usize;
     for k in 0..n {
         let (b0, b1) = (-r.hd + 7.0 * k as f32, -r.hd + 7.0 * k as f32 + 5.0);
-        out.poly(&[p(-r.hw, b0), p(r.hw, b0), p(r.hw, b1), p(-r.hw, b1)], tint(base, if k % 2 == 0 { 1.0 } else { 0.84 }));
+        out.poly(
+            &[p(-r.hw, b0), p(r.hw, b0), p(r.hw, b1), p(-r.hw, b1)],
+            tint(base, if k % 2 == 0 { 1.0 } else { 0.84 }),
+        );
     }
 }
 
 fn gantry(out: &mut Builder, hgt: &Hgt, a: Vec2, b: Vec2) {
     let (za, zb) = (gh(hgt, a), gh(hgt, b));
     for (c, z) in [(a, za), (b, zb)] {
-        cuboid(out, &Rect::square(c, 2.4), z - 2.0, z + 48.0, c8(60, 62, 72), c8(80, 82, 92));
+        cuboid(
+            out,
+            &Rect::square(c, 2.4),
+            z - 2.0,
+            z + 48.0,
+            c8(60, 62, 72),
+            c8(80, 82, 92),
+        );
     }
     let z = za.max(zb);
     let d = (b - a).normalize_or_zero();
@@ -929,10 +1618,32 @@ fn gantry(out: &mut Builder, hgt: &Hgt, a: Vec2, b: Vec2) {
             let c = a + d * (4.0 + 8.0 * k as f32).min(len);
             let seg = Rect::new(c, d, s, 4.0, 2.0);
             let (z0, z1) = (z + 38.0 + row as f32 * 4.0, z + 42.0 + row as f32 * 4.0);
-            cuboid(out, &seg, z0, z1, if chk { c8(244, 244, 246) } else { c8(22, 22, 26) }, if chk { c8(244, 244, 246) } else { c8(22, 22, 26) });
+            cuboid(
+                out,
+                &seg,
+                z0,
+                z1,
+                if chk {
+                    c8(244, 244, 246)
+                } else {
+                    c8(22, 22, 26)
+                },
+                if chk {
+                    c8(244, 244, 246)
+                } else {
+                    c8(22, 22, 26)
+                },
+            );
         }
     }
-    cuboid(out, &Rect::new((a + b) / 2.0, d, s, len / 2.0 + 2.0, 2.4), z + 46.0, z + 49.0, c8(210, 40, 40), c8(230, 70, 60));
+    cuboid(
+        out,
+        &Rect::new((a + b) / 2.0, d, s, len / 2.0 + 2.0, 2.4),
+        z + 46.0,
+        z + 49.0,
+        c8(210, 40, 40),
+        c8(230, 70, 60),
+    );
 }
 
 fn tree(out: &mut Builder, hgt: &Hgt, ti: usize, c: Vec2, r: f32, h: f32, kind: u8, seed: usize) {
@@ -943,26 +1654,91 @@ fn tree(out: &mut Builder, hgt: &Hgt, ti: usize, c: Vec2, r: f32, h: f32, kind: 
     let pine = [(28, 92, 52), (36, 108, 60), (24, 80, 50)];
     match kind {
         0 => {
-            let col = if ti == 4 { pal(&autumn, seed) } else { pal(&round, seed) };
-            cuboid(out, &Rect::square(c, 1.7), z, z + h * 0.45, trunk, tint(trunk, 1.1));
+            let col = if ti == 4 {
+                pal(&autumn, seed)
+            } else {
+                pal(&round, seed)
+            };
+            cuboid(
+                out,
+                &Rect::square(c, 1.7),
+                z,
+                z + h * 0.45,
+                trunk,
+                tint(trunk, 1.1),
+            );
             blob(out, c, r, z + h * 0.3, z + h, 7, col, seed);
         }
         1 => {
             let col = pal(&pine, seed);
             let snow = c8(240, 244, 250);
-            cuboid(out, &Rect::square(c, 1.5), z, z + h * 0.25, trunk, tint(trunk, 1.1));
+            cuboid(
+                out,
+                &Rect::square(c, 1.5),
+                z,
+                z + h * 0.25,
+                trunk,
+                tint(trunk, 1.1),
+            );
             let k = if ti == 3 { 0.45 } else { 0.0 };
-            cone(out, c, r, z + h * 0.18, z + h * 0.58, 7, mix(col, snow, k * 0.7), seed);
-            cone(out, c, r * 0.75, z + h * 0.40, z + h * 0.80, 7, mix(col, snow, k), seed + 1);
-            cone(out, c, r * 0.5, z + h * 0.62, z + h, 7, mix(col, snow, k * 1.3), seed + 2);
+            cone(
+                out,
+                c,
+                r,
+                z + h * 0.18,
+                z + h * 0.58,
+                7,
+                mix(col, snow, k * 0.7),
+                seed,
+            );
+            cone(
+                out,
+                c,
+                r * 0.75,
+                z + h * 0.40,
+                z + h * 0.80,
+                7,
+                mix(col, snow, k),
+                seed + 1,
+            );
+            cone(
+                out,
+                c,
+                r * 0.5,
+                z + h * 0.62,
+                z + h,
+                7,
+                mix(col, snow, k * 1.3),
+                seed + 2,
+            );
         }
         2 => {
             let g = c8(70, 132, 74);
             cuboid(out, &Rect::square(c, 1.8), z, z + h, g, tint(g, 1.12));
             for sg in [-1.0f32, 1.0] {
                 let arm = c + vec2(sg * 4.2, 0.0);
-                cuboid(out, &Rect::new(c + vec2(sg * 2.6, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), 1.6, 1.1), z + h * 0.35, z + h * 0.35 + 2.2, g, tint(g, 1.1));
-                cuboid(out, &Rect::square(arm, 1.1), z + h * 0.35, z + h * (0.62 + 0.1 * sg), g, tint(g, 1.12));
+                cuboid(
+                    out,
+                    &Rect::new(
+                        c + vec2(sg * 2.6, 0.0),
+                        vec2(1.0, 0.0),
+                        vec2(0.0, 1.0),
+                        1.6,
+                        1.1,
+                    ),
+                    z + h * 0.35,
+                    z + h * 0.35 + 2.2,
+                    g,
+                    tint(g, 1.1),
+                );
+                cuboid(
+                    out,
+                    &Rect::square(arm, 1.1),
+                    z + h * 0.35,
+                    z + h * (0.62 + 0.1 * sg),
+                    g,
+                    tint(g, 1.12),
+                );
             }
         }
         3 => {
@@ -985,7 +1761,16 @@ fn tree(out: &mut Builder, hgt: &Hgt, ti: usize, c: Vec2, r: f32, h: f32, kind: 
     }
 }
 
-fn mountain(out: &mut Builder, hgt: &Hgt, ti: usize, c: Vec2, r: f32, h: f32, seed: usize, mesa: bool) {
+fn mountain(
+    out: &mut Builder,
+    hgt: &Hgt,
+    ti: usize,
+    c: Vec2,
+    r: f32,
+    h: f32,
+    seed: usize,
+    mesa: bool,
+) {
     let z0 = gh(hgt, c) - 6.0;
     let n = 9;
     let (low, high, snow) = match ti {
@@ -996,21 +1781,64 @@ fn mountain(out: &mut Builder, hgt: &Hgt, ti: usize, c: Vec2, r: f32, h: f32, se
     };
     let pt = |rad: f32, z: f32, i: usize, lvl: usize| {
         let a = TAU * (i as f32 + 0.35 * h2(seed + lvl, i)) / n as f32;
-        v3(c + vec2(a.cos(), a.sin()) * rad * (0.85 + 0.3 * h2(seed * 3 + lvl, i + 11)), z)
+        v3(
+            c + vec2(a.cos(), a.sin()) * rad * (0.85 + 0.3 * h2(seed * 3 + lvl, i + 11)),
+            z,
+        )
     };
     let inside = v3(c, z0 + h * 0.25);
     let apex = v3(c + vec2(rf(-0.1, 0.1), rf(-0.1, 0.1)) * r * 0.0, z0 + h);
-    let (rm, zm) = if mesa { (r * 0.72, z0 + h * 0.8) } else { (r * 0.5, z0 + h * 0.55) };
+    let (rm, zm) = if mesa {
+        (r * 0.72, z0 + h * 0.8)
+    } else {
+        (r * 0.5, z0 + h * 0.55)
+    };
     for i in 0..n {
         let j = (i + 1) % n;
-        let band = if mesa { mix(low, high, 0.5 * (i % 2) as f32 + 0.25) } else { mix(low, high, 0.35) };
-        facet(out, &[pt(r, z0, i, 0), pt(r, z0, j, 0), pt(rm, zm, j, 1), pt(rm, zm, i, 1)], inside, band, 0.85 + 0.3 * h2(seed, i));
+        let band = if mesa {
+            mix(low, high, 0.5 * (i % 2) as f32 + 0.25)
+        } else {
+            mix(low, high, 0.35)
+        };
+        facet(
+            out,
+            &[
+                pt(r, z0, i, 0),
+                pt(r, z0, j, 0),
+                pt(rm, zm, j, 1),
+                pt(rm, zm, i, 1),
+            ],
+            inside,
+            band,
+            0.85 + 0.3 * h2(seed, i),
+        );
         if mesa {
-            facet(out, &[pt(rm, zm, i, 1), pt(rm, zm, j, 1), pt(rm * 0.8, z0 + h, j, 2), pt(rm * 0.8, z0 + h, i, 2)], inside, mix(high, c8(226, 170, 120), 0.4), 0.9 + 0.2 * h2(seed + 5, i));
+            facet(
+                out,
+                &[
+                    pt(rm, zm, i, 1),
+                    pt(rm, zm, j, 1),
+                    pt(rm * 0.8, z0 + h, j, 2),
+                    pt(rm * 0.8, z0 + h, i, 2),
+                ],
+                inside,
+                mix(high, c8(226, 170, 120), 0.4),
+                0.9 + 0.2 * h2(seed + 5, i),
+            );
         } else {
             let cap = if snow { c8(244, 246, 252) } else { high };
-            let upper = if snow && h > 120.0 { cap } else { mix(low, high, 0.8) };
-            facet(out, &[pt(rm, zm, i, 1), pt(rm, zm, j, 1), apex], inside, upper, 0.9 + 0.25 * h2(seed + 9, i));
+            let upper = if snow && h > 120.0 {
+                cap
+            } else {
+                mix(low, high, 0.8)
+            };
+            facet(
+                out,
+                &[pt(rm, zm, i, 1), pt(rm, zm, j, 1), apex],
+                inside,
+                upper,
+                0.9 + 0.25 * h2(seed + 9, i),
+            );
         }
     }
     if mesa {
@@ -1022,16 +1850,46 @@ fn mountain(out: &mut Builder, hgt: &Hgt, ti: usize, c: Vec2, r: f32, h: f32, se
 fn turbine(out: &mut Builder, hgt: &Hgt, c: Vec2, h: f32, seed: usize) {
     let z = gh(hgt, c) - 1.5;
     let white = c8(238, 240, 244);
-    cuboid(out, &Rect::square(c, 1.7), z, z + h, white, tint(white, 1.04));
-    cuboid(out, &Rect::new(c, vec2(1.0, 0.0), vec2(0.0, 1.0), 2.2, 4.5), z + h, z + h + 3.5, white, tint(white, 1.04));
+    cuboid(
+        out,
+        &Rect::square(c, 1.7),
+        z,
+        z + h,
+        white,
+        tint(white, 1.04),
+    );
+    cuboid(
+        out,
+        &Rect::new(c, vec2(1.0, 0.0), vec2(0.0, 1.0), 2.2, 4.5),
+        z + h,
+        z + h + 3.5,
+        white,
+        tint(white, 1.04),
+    );
     let hub = vec3(c.x, c.y + 5.0, z + h + 1.8);
     let len = h * 0.46;
     let a0 = TAU * h2(seed, 3);
     for k in 0..3 {
         let a = a0 + TAU * k as f32 / 3.0;
         let (d, pr) = (vec2(a.cos(), a.sin()), vec2(-a.sin(), a.cos()));
-        let at = |along: f32, side: f32| vec3(hub.x + d.x * along + pr.x * side, hub.y, hub.z + d.y * along + pr.y * side);
-        out.poly(&[at(1.5, 1.3), at(len, 0.3), at(len, -0.1), at(1.5, -0.9)], tint(white, 0.97));
+        let at = |along: f32, side: f32| {
+            vec3(
+                hub.x + d.x * along + pr.x * side,
+                hub.y,
+                hub.z + d.y * along + pr.y * side,
+            )
+        };
+        out.poly(
+            &[at(1.5, 1.3), at(len, 0.3), at(len, -0.1), at(1.5, -0.9)],
+            tint(white, 0.97),
+        );
     }
-    cuboid(out, &Rect::square(vec2(hub.x, hub.y), 1.6), hub.z - 1.6, hub.z + 1.6, c8(170, 174, 182), c8(190, 194, 200));
+    cuboid(
+        out,
+        &Rect::square(vec2(hub.x, hub.y), 1.6),
+        hub.z - 1.6,
+        hub.z + 1.6,
+        c8(170, 174, 182),
+        c8(190, 194, 200),
+    );
 }

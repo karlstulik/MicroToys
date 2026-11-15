@@ -1,0 +1,374 @@
+//! The circuit layout: a random loop of grid cells, covered with a library of road shapes.
+
+use super::*;
+
+//
+// A pattern says: "when the loop passes through these cells (entering heading East), it can be
+// replaced by this road shape". Patterns are written for one orientation; the generator tries
+// every rotation and mirror image. Coordinates are in cell units, origin at the top-left of the
+// first cell, y pointing down. `extra` cells are empty cells the shape also needs (inside a bend).
+
+pub(super) struct Pattern {
+    #[allow(dead_code)]
+    pub(super) name: &'static str,
+    pub(super) cells: &'static [(i32, i32)],
+    /// Heading when leaving the last cell (0 = E, 1 = S, 2 = W, 3 = N).
+    pub(super) exit: usize,
+    pub(super) extra: &'static [(i32, i32)],
+    pub(super) line: fn() -> Vec<Vec2>,
+    /// How much the generator likes this shape when comparing candidate maps.
+    pub(super) weight: usize,
+    pub(super) style: Style,
+}
+
+use std::f32::consts::FRAC_PI_2;
+
+/// Wide sweeper: a 90 degree right turn with a radius of 1.5 cells, over a 2x2 block.
+pub(super) fn sweeper_line() -> Vec<Vec2> {
+    (0..=18)
+        .map(|k| {
+            let a = -FRAC_PI_2 + k as f32 / 18.0 * FRAC_PI_2;
+            vec2(1.5 * a.cos(), 2.0 + 1.5 * a.sin())
+        })
+        .collect()
+}
+
+/// Smooth chicane: shifts the road one cell sideways over three cells (two long opposite bends).
+pub(super) fn chicane_line() -> Vec<Vec2> {
+    let r = 2.5f32;
+    let first: Vec<Vec2> = (0..=10)
+        .map(|k| {
+            let x = 1.5 * k as f32 / 10.0;
+            vec2(x, 3.0 - (r * r - x * x).sqrt())
+        })
+        .collect();
+    let mut line = first.clone();
+    for p in first.iter().rev().skip(1) {
+        line.push(vec2(3.0 - p.x, 2.0 - p.y));
+    }
+    line
+}
+
+/// Wide hairpin: a 180 degree turn of radius 1 cell that sends the road back two cells over.
+pub(super) fn hairpin_line() -> Vec<Vec2> {
+    let mut line = vec![vec2(0.0, 0.5), vec2(1.0, 0.5)];
+    for k in 1..=20 {
+        let a = -FRAC_PI_2 + k as f32 / 20.0 * 2.0 * FRAC_PI_2;
+        line.push(vec2(1.0 + a.cos(), 1.5 + a.sin()));
+    }
+    line.push(vec2(0.0, 2.5));
+    line
+}
+
+/// Long straights: the road runs dead straight through several cells in a row.
+pub(super) fn straight3_line() -> Vec<Vec2> {
+    vec![vec2(0.0, 0.5), vec2(1.5, 0.5), vec2(3.0, 0.5)]
+}
+
+pub(super) fn straight4_line() -> Vec<Vec2> {
+    vec![vec2(0.0, 0.5), vec2(2.0, 0.5), vec2(4.0, 0.5)]
+}
+
+pub(super) const PATTERNS: [Pattern; 6] = [
+    Pattern {
+        name: "sweeper",
+        cells: &[(0, 0), (1, 0), (1, 1)],
+        exit: 1,
+        extra: &[(0, 1)],
+        line: sweeper_line,
+        weight: 1,
+        style: Style::Plain,
+    },
+    Pattern {
+        name: "chicane",
+        cells: &[(0, 0), (1, 0), (1, 1), (2, 1)],
+        exit: 0,
+        extra: &[(0, 1), (2, 0)],
+        line: chicane_line,
+        weight: 2,
+        style: Style::Plain,
+    },
+    Pattern {
+        name: "hairpin",
+        cells: &[(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2)],
+        exit: 2,
+        extra: &[(0, 1), (1, 1)],
+        line: hairpin_line,
+        weight: 3,
+        style: Style::Plain,
+    },
+    Pattern {
+        name: "chevron straight",
+        cells: &[(0, 0), (1, 0), (2, 0)],
+        exit: 0,
+        extra: &[],
+        line: straight3_line,
+        weight: 1,
+        style: Style::Chevrons,
+    },
+    Pattern {
+        name: "rumble straight",
+        cells: &[(0, 0), (1, 0), (2, 0), (3, 0)],
+        exit: 0,
+        extra: &[],
+        line: straight4_line,
+        weight: 1,
+        style: Style::Rumble,
+    },
+    Pattern {
+        name: "pit straight",
+        cells: &[(0, 0), (1, 0), (2, 0), (3, 0)],
+        exit: 0,
+        extra: &[(0, 1), (1, 1), (2, 1), (3, 1)],
+        line: straight4_line,
+        weight: 2,
+        style: Style::Pit,
+    },
+];
+
+/// Mirror (flip top/bottom) then rotate clockwise by `rot` quarter turns.
+pub(super) fn xform_vec(v: Vec2, mirror: bool, rot: usize) -> Vec2 {
+    let mut v = if mirror { vec2(v.x, -v.y) } else { v };
+    for _ in 0..rot {
+        v = vec2(-v.y, v.x);
+    }
+    v
+}
+
+pub(super) fn xform_cell(c: (i32, i32), mirror: bool, rot: usize) -> (i32, i32) {
+    let v = xform_vec(vec2(c.0 as f32, c.1 as f32), mirror, rot);
+    (v.x.round() as i32, v.y.round() as i32)
+}
+
+pub(super) fn xform_dir(d: usize, mirror: bool, rot: usize) -> usize {
+    let d = if mirror { [0, 3, 2, 1][d] } else { d };
+    (d + rot) % 4
+}
+
+pub(super) fn in_bounds(c: (i32, i32)) -> bool {
+    c.0 >= 0 && c.1 >= 0 && c.0 < COLS as i32 && c.1 < ROWS as i32
+}
+
+/// Does the loop, starting at index `i`, follow this pattern in the given orientation?
+pub(super) fn matches(
+    pat: &Pattern,
+    mirror: bool,
+    rot: usize,
+    path: &[(i32, i32)],
+    i: usize,
+) -> bool {
+    let n = path.len();
+    let len = pat.cells.len();
+    let c0 = path[i];
+    let cells_ok = pat.cells.iter().enumerate().all(|(k, &c)| {
+        let o = xform_cell(c, mirror, rot);
+        path[(i + k) % n] == (c0.0 + o.0, c0.1 + o.1)
+    });
+    cells_ok
+        && dir_of(path[(i + n - 1) % n], c0) == xform_dir(0, mirror, rot)
+        && dir_of(path[(i + len - 1) % n], path[(i + len) % n]) == xform_dir(pat.exit, mirror, rot)
+}
+
+pub(super) enum Entry {
+    Single(usize),
+    Multi {
+        pat: usize,
+        mirror: bool,
+        rot: usize,
+        at: usize,
+    },
+}
+
+/// Replace runs of simple pieces with bigger shapes wherever one fits and there is room.
+/// Returns the sequence of shapes around the loop and a score (how fancy the result is).
+pub(super) fn plan(path: &[(i32, i32)]) -> (Vec<Entry>, usize) {
+    let n = path.len();
+    let mut member = vec![false; n];
+    let mut leader: Vec<Option<(usize, bool, usize)>> = vec![None; n];
+    let mut taken: Vec<(i32, i32)> = vec![];
+    let mut score = 0;
+    let first = rand::gen_range(0, n);
+
+    for off in 0..n {
+        let i = (first + off) % n;
+        let mut order: Vec<usize> = (0..PATTERNS.len()).collect();
+        for k in (1..order.len()).rev() {
+            order.swap(k, rand::gen_range(0, k + 1));
+        }
+        'patterns: for &pi in &order {
+            let pat = &PATTERNS[pi];
+            let len = pat.cells.len();
+            if n < len + 2 || (0..len).any(|k| member[(i + k) % n]) || rand::gen_range(0, 10) >= 8 {
+                continue;
+            }
+            for mirror in [false, true] {
+                for rot in 0..4 {
+                    if !matches(pat, mirror, rot, path, i) {
+                        continue;
+                    }
+                    let c0 = path[i];
+                    let extra: Vec<(i32, i32)> = pat
+                        .extra
+                        .iter()
+                        .map(|&c| {
+                            let o = xform_cell(c, mirror, rot);
+                            (c0.0 + o.0, c0.1 + o.1)
+                        })
+                        .collect();
+                    if extra
+                        .iter()
+                        .any(|&c| !in_bounds(c) || path.contains(&c) || taken.contains(&c))
+                    {
+                        continue;
+                    }
+                    for k in 0..len {
+                        member[(i + k) % n] = true;
+                    }
+                    leader[i] = Some((pi, mirror, rot));
+                    taken.extend(extra);
+                    score += pat.weight;
+                    break 'patterns;
+                }
+            }
+        }
+    }
+
+    let entries = (0..n)
+        .filter_map(|i| match leader[i] {
+            Some((pat, mirror, rot)) => Some(Entry::Multi {
+                pat,
+                mirror,
+                rot,
+                at: i,
+            }),
+            None if member[i] => None,
+            None => Some(Entry::Single(i)),
+        })
+        .collect();
+    (entries, score)
+}
+
+/// Turn one entry of the plan into a placed shape.
+pub(super) fn build_part(path: &[(i32, i32)], e: &Entry) -> Part {
+    let n = path.len();
+    let half = PIECE as f32 / 2.0;
+    let centre = |c: (i32, i32)| vec2(c.0 as f32 + 0.5, c.1 as f32 + 0.5) * PIECE as f32;
+    match *e {
+        Entry::Single(i) => {
+            let (back, fwd) = (
+                dir_of(path[i], path[(i + n - 1) % n]),
+                dir_of(path[i], path[(i + 1) % n]),
+            );
+            let (c, vb, vf) = (centre(path[i]), dvec(back), dvec(fwd));
+            if (back + 2) % 4 == fwd {
+                Part::new(vec![path[i]], vec![c + vb * half, c, c + vf * half], true)
+            } else {
+                // Quarter circle around the cell corner the road turns about.
+                let k = c + (vb + vf) * half;
+                let (e0, e1) = (c + vb * half - k, c + vf * half - k);
+                let a0 = e0.y.atan2(e0.x);
+                let mut da = e1.y.atan2(e1.x) - a0;
+                while da > std::f32::consts::PI {
+                    da -= std::f32::consts::TAU;
+                }
+                while da < -std::f32::consts::PI {
+                    da += std::f32::consts::TAU;
+                }
+                let line = (0..=16)
+                    .map(|s| {
+                        let a = a0 + da * s as f32 / 16.0;
+                        k + vec2(a.cos(), a.sin()) * half
+                    })
+                    .collect();
+                Part::new(vec![path[i]], line, false)
+            }
+        }
+        Entry::Multi {
+            pat,
+            mirror,
+            rot,
+            at,
+        } => {
+            let pat = &PATTERNS[pat];
+            let c0 = path[at];
+            let place = |c: (i32, i32)| {
+                let o = xform_cell(c, mirror, rot);
+                (c0.0 + o.0, c0.1 + o.1)
+            };
+            let cells: Vec<(i32, i32)> = pat
+                .cells
+                .iter()
+                .chain(pat.extra.iter())
+                .map(|&c| place(c))
+                .collect();
+            let line = (pat.line)()
+                .into_iter()
+                .map(|p| {
+                    (vec2(c0.0 as f32 + 0.5, c0.1 as f32 + 0.5)
+                        + xform_vec(p - vec2(0.5, 0.5), mirror, rot))
+                        * PIECE as f32
+                })
+                .collect();
+            let mut part = Part::new(cells, line, false);
+            part.style = pat.style;
+            part.pit_side = if mirror { -1.0 } else { 1.0 };
+            part
+        }
+    }
+}
+
+/// Is the loop going straight through this cell?
+pub(super) fn is_straight(path: &[(i32, i32)], i: usize) -> bool {
+    let n = path.len();
+    (dir_of(path[i], path[(i + n - 1) % n]) + 2) % 4 == dir_of(path[i], path[(i + 1) % n])
+}
+
+/// Which way a path step goes, as a direction number.
+pub(super) fn dir_of(from: (i32, i32), to: (i32, i32)) -> usize {
+    DIRS.iter()
+        .position(|&d| d == (to.0 - from.0, to.1 - from.1))
+        .unwrap_or(0)
+}
+
+pub(super) fn dvec(d: usize) -> Vec2 {
+    vec2(DIRS[d].0 as f32, DIRS[d].1 as f32)
+}
+
+/// Grid row nearest the camera, where the start line always goes.
+pub(super) const BOTTOM: i32 = ROWS as i32 - 1;
+
+/// Random closed loop of grid cells: start from a rectangle, then push random edges outwards
+/// or inwards into free cells to make it wander.
+pub(super) fn random_loop(wiggles: std::ops::Range<i32>) -> Vec<(i32, i32)> {
+    let mut path: Vec<(i32, i32)> = vec![];
+    let (x0, x1, y0, y1) = (0, COLS as i32 - 1, 0, ROWS as i32 - 1);
+    for x in x0..x1 {
+        path.push((x, y0));
+    }
+    for y in y0..y1 {
+        path.push((x1, y));
+    }
+    for x in (x0 + 1..=x1).rev() {
+        path.push((x, y1));
+    }
+    for y in (y0 + 1..=y1).rev() {
+        path.push((x0, y));
+    }
+
+    for _ in 0..rand::gen_range(wiggles.start, wiggles.end) {
+        let i = rand::gen_range(0, path.len());
+        let (a, b) = (path[i], path[(i + 1) % path.len()]);
+        let d = dir_of(a, b);
+        let side = if rand::gen_range(0, 2) == 0 { 1 } else { 3 };
+        let (ox, oy) = DIRS[(d + side) % 4];
+        let (c1, c2) = ((a.0 + ox, a.1 + oy), (b.0 + ox, b.1 + oy));
+        let free = |c: (i32, i32)| {
+            c.0 >= 0 && c.1 >= 0 && c.0 < COLS as i32 && c.1 < ROWS as i32 && !path.contains(&c)
+        };
+        if free(c1) && free(c2) {
+            path.insert(i + 1, c1);
+            path.insert(i + 2, c2);
+        }
+    }
+    path
+}
