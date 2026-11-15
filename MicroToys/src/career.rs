@@ -118,7 +118,7 @@ pub struct Career {
     /// Championship points of the cars (0 = player, 1..=3 = rivals).
     pub points: [u32; 4],
     pub money: u32,
-    pub upgrades: [u32; 4],
+    pub upgrades: [u32; crate::car::UPGRADE_COUNT],
 }
 
 impl Career {
@@ -161,7 +161,13 @@ impl Career {
                 "race" => c.race = v.parse().ok()?,
                 "points" => c.points = arr(v)?,
                 "money" => c.money = v.parse().ok()?,
-                "upgrades" => c.upgrades = arr(v)?.map(|l| l.min(MAX_LEVEL)),
+                "upgrades" => {
+                    // Older saves hold only the first four levels; the rest start at 0.
+                    let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    for (slot, l) in c.upgrades.iter_mut().zip(n) {
+                        *slot = l.min(MAX_LEVEL);
+                    }
+                }
                 _ => {}
             }
         }

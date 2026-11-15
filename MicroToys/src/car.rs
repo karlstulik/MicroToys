@@ -12,6 +12,37 @@ pub struct Upgrades {
     pub top_speed: u32,
     pub tires: u32,
     pub nitro: u32,
+    /// Softens the penalty for verge, mud and water.
+    pub suspension: u32,
+    /// Hits shove the car less and walls scrub less speed.
+    pub armor: u32,
+    /// Nitro lasts longer and pushes harder.
+    pub boost: u32,
+    /// Better grip on slippery surfaces and less slowdown on hills.
+    pub traction: u32,
+}
+
+/// Number of upgrade types sold in the shop.
+pub const UPGRADE_COUNT: usize = 8;
+
+impl Upgrades {
+    pub fn to_array(self) -> [u32; UPGRADE_COUNT] {
+        [self.accel, self.top_speed, self.tires, self.nitro, self.suspension, self.armor, self.boost, self.traction]
+    }
+
+    pub fn from_array(a: [u32; UPGRADE_COUNT]) -> Self {
+        Upgrades { accel: a[0], top_speed: a[1], tires: a[2], nitro: a[3], suspension: a[4], armor: a[5], boost: a[6], traction: a[7] }
+    }
+
+    pub fn get(&self, i: usize) -> u32 {
+        self.to_array()[i]
+    }
+
+    pub fn add(&mut self, i: usize) {
+        let mut a = self.to_array();
+        a[i] += 1;
+        *self = Upgrades::from_array(a);
+    }
 }
 
 pub const MAX_LEVEL: u32 = 5;
@@ -102,6 +133,7 @@ impl Car {
     /// heading changes its speed; the rest becomes sideways drift. Off-centre hits add spin.
     pub fn shove(&mut self, dv: Vec2, at: Vec2) {
         let f = vec2(self.angle.cos(), self.angle.sin());
+        let dv = dv / (1.0 + 0.15 * self.upgrades.armor as f32);
         let v = self.velocity() + dv;
         self.speed = v.dot(f).max(0.0);
         self.knock = v - f * v.dot(f);
@@ -112,7 +144,7 @@ impl Car {
     pub fn use_nitro(&mut self) {
         if self.nitro_charges > 0 && self.nitro_timer <= 0.0 {
             self.nitro_charges -= 1;
-            self.nitro_timer = 1.5;
+            self.nitro_timer = 1.5 + 0.25 * self.upgrades.boost as f32;
         }
     }
 
@@ -124,23 +156,28 @@ impl Car {
         let mut top = self.top_speed();
         let mut acc = self.accel();
         if boosting {
-            top *= 1.4;
+            top *= 1.4 + 0.05 * self.upgrades.boost as f32;
             acc *= 2.5;
         }
-        let (surf_top, surf_acc, mut surf_grip) = track.surface_at(self.pos).handling();
+        let susp = self.upgrades.suspension as f32;
+        let trac = self.upgrades.traction as f32;
+        let (surf_top, surf_acc, surf_grip) = track.surface_at(self.pos).handling();
+        // Traction pulls slippery surfaces towards full grip and acceleration.
+        let mut surf_grip = surf_grip + (1.0 - surf_grip).max(0.0) * 0.12 * trac;
+        let surf_acc = surf_acc + (1.0 - surf_acc).max(0.0) * 0.12 * trac;
         if !self.air && track.in_puddle(self.pos) {
-            top *= 0.7; // wading through water
+            top *= (0.7 + 0.05 * susp).min(1.0); // wading through water
             surf_grip *= 0.6;
         }
         if !self.air && track.in_mud(self.pos) {
-            top *= 0.6; // wading through thick mud
+            top *= (0.6 + 0.07 * susp).min(1.0); // wading through thick mud
             acc *= 0.7;
             surf_grip *= 0.75;
         }
         top *= surf_top;
         acc *= surf_acc;
         if !track.on_track(self.pos) {
-            top *= 0.45; // verge drag
+            top *= 0.45 + 0.08 * susp; // verge drag
         }
 
         let seg = track.follow(self.pos, self.seg);
@@ -157,7 +194,8 @@ impl Car {
             // Hills: climbing slows the car, rolling downhill speeds it up.
             let heading = vec2(self.angle.cos(), self.angle.sin());
             let slope = track.slope_at(self.pos, heading).clamp(-0.5, 0.5);
-            self.speed = (self.speed - slope * GRAVITY * dt).max(0.0);
+            let hill = if slope > 0.0 { 1.0 - 0.12 * self.upgrades.traction as f32 } else { 1.0 };
+            self.speed = (self.speed - slope * hill * GRAVITY * dt).max(0.0);
         }
 
         // No steering or grip while in the air.
@@ -180,7 +218,7 @@ impl Car {
         let seg = track.follow(self.pos, Some(seg));
         self.seg = Some(seg);
         if let Some(along) = wall.filter(|_| !self.air) {
-            self.speed *= 1.0 - 1.5 * dt;
+            self.speed *= 1.0 - 1.5 * dt * (1.0 - 0.15 * self.upgrades.armor as f32);
             let heading = vec2(self.angle.cos(), self.angle.sin());
             let along = if along.dot(heading) < 0.0 { -along } else { along };
             let mut diff = along.y.atan2(along.x) - self.angle;
@@ -275,6 +313,12 @@ impl Car {
     /// the slope under each wheel. Drawn with the depth buffer, so walls and hills in front of it
     /// hide it properly.
     pub fn draw(&self, track: &Track, opaque: &mut GMesh, alpha: &mut GMesh) {
+        self.draw_on(&|p| track.height_at(p), opaque, alpha);
+    }
+
+    /// Draw the car over ground whose height at a point is `ground(p)` (the track, or a flat floor
+    /// for the shop's showroom).
+    pub fn draw_on(&self, ground: &dyn Fn(Vec2) -> f32, opaque: &mut GMesh, alpha: &mut GMesh) {
         const HALF_LEN: f32 = 14.0;
         const HALF_WID: f32 = 8.0;
 
@@ -287,7 +331,7 @@ impl Car {
         let f3 = vec3(fwd.x, fwd.y, self.pitch).normalize();
         let up = f3.cross(vec3(side.x, side.y, self.roll)).normalize();
         let s3 = up.cross(f3);
-        let base = self.z.max(track.height_at(self.pos));
+        let base = self.z.max(ground(self.pos));
         let origin = vec3(self.pos.x, self.pos.y, base);
         // Over a dip or a crest the flat underside can meet the road somewhere other than the
         // middle; lift the car just enough that the wheels never sink into it.
@@ -295,7 +339,7 @@ impl Car {
         for l in [-HALF_LEN, -9.0, 0.0, 9.0, HALF_LEN] {
             for w in [-HALF_WID, 0.0, HALF_WID] {
                 let q = origin + f3 * l + s3 * w;
-                sink = sink.max(track.height_at(vec2(q.x, q.y)) - q.z);
+                sink = sink.max(ground(vec2(q.x, q.y)) - q.z);
             }
         }
         let lift = vec3(0.0, 0.0, sink + 0.3);
@@ -308,12 +352,14 @@ impl Car {
                 Paint::Glass => (0.16, 0.24, 0.36),
                 Paint::Lamp => (1.0, 0.95, 0.6),
                 Paint::Tail => (0.9, 0.1, 0.1),
+                Paint::Metal => (0.66, 0.69, 0.74),
+                Paint::Rgb(r, g, b) => (r, g, b),
             };
             Color::new((r * k).min(1.0), (g * k).min(1.0), (b * k).min(1.0), 1.0)
         };
 
         // Shadow, cast away from the light.
-        let sh: Vec<Vec3> = corners.iter().map(|&(l, w)| { let p = world(l, w); vec3(p.x + 4.0, p.y + 4.0, track.height_at(p) + 0.6) }).collect();
+        let sh: Vec<Vec3> = corners.iter().map(|&(l, w)| { let p = world(l, w); vec3(p.x + 4.0, p.y + 4.0, ground(p) + 0.6) }).collect();
         draw_poly(alpha, &sh, Color::new(0.0, 0.0, 0.0, 0.35));
 
         // One face of a car part. Shaded from its real tilt in 3D against the sun, so a roof, a
@@ -356,8 +402,19 @@ impl Car {
             }
         };
 
-        let (parts, (wl_front, wl_back, wc, wr, whw)) = model(self.kind);
-        for (secs, sp, tp) in &parts {
+        let (parts, wheels) = model(self.kind);
+        let u = self.upgrades;
+        // Suspension lifts the body off the wheels; bigger tyres are wider, taller and set wider apart.
+        let raise = 0.5 * u.suspension as f32;
+        let t = u.tires as f32;
+        let wheels = (wheels.0, wheels.1, wheels.2 + 0.25 * t, wheels.3 * (1.0 + 0.04 * t), wheels.4 * (1.0 + 0.12 * t));
+        let (wl_front, wl_back, wc, wr, whw) = wheels;
+        let (body_parts, ground_parts) = upgrade_parts(&parts, u, raise, wheels);
+        let lifted = |secs: &[Sec]| -> Vec<Sec> { secs.iter().map(|&(l, c, w, b, t)| (l, c, w, b + raise, t + raise)).collect() };
+        for (secs, sp, tp) in parts.iter().chain(&body_parts) {
+            loft(&lifted(secs), *sp, *tp);
+        }
+        for (secs, sp, tp) in &ground_parts {
             loft(secs, *sp, *tp);
         }
         // Wheels: dark, with chamfered corners so they look round from the side.
@@ -370,13 +427,18 @@ impl Car {
         }
 
         if self.nitro_timer > 0.0 {
+            // Boost upgrades make the flame longer and hotter (orange towards blue).
+            let b = u.boost as f32;
+            let len = 6.0 + 1.0 * b;
             let flame: Vec<Vec3> = (0..8)
                 .map(|k| {
                     let a = k as f32 * std::f32::consts::TAU / 8.0;
-                    pt(-HALF_LEN - 6.0 + 6.0 * a.cos(), 0.0, 4.0 + 5.0 * a.sin())
+                    pt(-HALF_LEN - len + len * a.cos(), 0.0, 4.0 + raise + (5.0 + 0.4 * b) * a.sin())
                 })
                 .collect();
-            draw_poly(opaque, &flame, ORANGE);
+            let k = b / MAX_LEVEL as f32;
+            let col = Color::new(ORANGE.r + (0.35 - ORANGE.r) * k, ORANGE.g + (0.75 - ORANGE.g) * k, ORANGE.b + (1.0 - ORANGE.b) * k, 1.0);
+            draw_poly(opaque, &flame, col);
         }
     }
 }
@@ -392,6 +454,133 @@ enum Paint {
     Glass,
     Lamp,
     Tail,
+    Metal,
+    Rgb(f32, f32, f32),
+}
+
+type Part = (Vec<Sec>, Paint, Paint);
+
+/// Height of the top of a solid at length position `l` (clamped to its ends).
+fn top_at(secs: &[Sec], l: f32) -> f32 {
+    for w in secs.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if l >= a.0 && l <= b.0 {
+            let k = if b.0 > a.0 { (l - a.0) / (b.0 - a.0) } else { 1.0 };
+            return a.4 + (b.4 - a.4) * k;
+        }
+    }
+    if l < secs[0].0 { secs[0].4 } else { secs[secs.len() - 1].4 }
+}
+
+/// Visible add-ons for a car's upgrades, so you can see what a car has bought. The first list
+/// rides on the suspension with the body; the second sits on the wheels (already allowing for the
+/// body being raised by `raise`).
+fn upgrade_parts(parts: &[Part], u: Upgrades, raise: f32, wheels: (f32, f32, f32, f32, f32)) -> (Vec<Part>, Vec<Part>) {
+    use Paint::*;
+    let (wl_front, wl_back, wc, wr, whw) = wheels;
+    let lv = |n: u32| n as f32;
+    let block = |l0: f32, l1: f32, c: f32, hw: f32, lo: f32, hi: f32| vec![(l0, c, hw, lo, hi), (l1, c, hw, lo, hi)];
+    let mut body: Vec<Part> = vec![];
+    let mut ground: Vec<Part> = vec![];
+    let main = &parts[0].0;
+    let (b, f) = (main[0], main[main.len() - 1]);
+    let all = || parts.iter().flat_map(|(s, _, _)| s.iter().copied());
+
+    // Armor: steel bumpers that get deeper and taller, then side skirts from level 3.
+    let bumper = if u.armor > 0 { 0.6 + 0.4 * lv(u.armor) } else { 0.0 };
+    if u.armor > 0 {
+        let hi = 3.0 + 0.35 * lv(u.armor);
+        body.push((block(f.0, f.0 + bumper, 0.0, 7.6, 1.6, hi), Metal, Metal));
+        body.push((block(b.0 - bumper, b.0, 0.0, 7.6, 1.6, hi), Metal, Metal));
+        if u.armor >= 3 {
+            let hw = 0.3 + 0.1 * lv(u.armor);
+            for s in [-1.0, 1.0] {
+                body.push((block(wl_back + wr + 0.5, wl_front - wr - 0.5, s * (8.0 + hw), hw, 1.8, 4.4), Metal, Metal));
+            }
+        }
+    }
+
+    // Acceleration: exhaust pipes out the back (two, then four), and a blower on the hood from 4.
+    if u.accel > 0 {
+        let a = lv(u.accel);
+        let back = b.0 - bumper - 0.8 - 0.3 * a;
+        let offsets: &[f32] = if u.accel >= 3 { &[2.4, 4.0] } else { &[3.0] };
+        for &o in offsets {
+            for s in [-1.0, 1.0] {
+                body.push((block(back, b.0 + 1.0, s * o, 0.55, 2.4, 3.5), Metal, Dark));
+            }
+        }
+        if u.accel >= 4 {
+            let top = top_at(main, 9.0);
+            body.push((block(7.0, 10.5, 0.0, 1.7, top - 0.3, top + 1.6 + 0.3 * a), Metal, Dark));
+        }
+    }
+
+    // Top speed: a rear wing above the roofline at the back, taller and wider each level.
+    if u.top_speed > 0 {
+        let t = lv(u.top_speed);
+        let base = all().filter(|s| s.0 <= -10.0).map(|s| s.4).fold(b.4, f32::max);
+        let h = base + 1.6 + 0.4 * t;
+        let span = 5.5 + 0.5 * t;
+        for s in [-1.0, 1.0] {
+            body.push((block(-12.8, -12.0, s * 3.0, 0.35, b.4 - 0.5, h), Dark, Dark));
+        }
+        body.push((vec![(-14.0 - 0.2 * t, 0.0, span, h, h + 0.5), (-11.0, 0.0, span, h + 0.3, h + 0.9)], Rgb(0.35, 0.65, 1.0), Rgb(0.35, 0.65, 1.0)));
+    }
+
+    // Nitro: one red bottle per level strapped along the roof.
+    if u.nitro > 0 {
+        let cabin = &parts[1.min(parts.len() - 1)].0;
+        let mid = (cabin[0].0 + cabin[cabin.len() - 1].0) / 2.0;
+        let top = cabin.iter().map(|s| s.4).fold(0.0, f32::max);
+        let n = u.nitro as usize;
+        for i in 0..n {
+            let c = (i as f32 - (n as f32 - 1.0) / 2.0) * 1.5;
+            let r = 0.6;
+            body.push((vec![(mid - 2.6, c, r * 0.6, top, top + 0.9), (mid - 2.2, c, r, top, top + 1.3), (mid + 2.2, c, r, top, top + 1.3), (mid + 2.6, c, r * 0.6, top, top + 0.9)], Rgb(1.0, 0.35, 0.2), Rgb(1.0, 0.45, 0.25)));
+        }
+    }
+
+    // Boost: a cyan racing stripe down the middle of the body, wider each level.
+    if u.boost > 0 {
+        let hw = 0.4 + 0.35 * lv(u.boost);
+        let stripe: Vec<Sec> = main.iter().map(|s| (s.0, 0.0, hw.min(s.2), s.4, s.4 + 0.12)).collect();
+        let cyan = Rgb(0.3, 0.9, 0.95);
+        body.push((stripe, cyan, cyan));
+    }
+
+    // Tyres: shiny hubcaps on the outside of the (already bigger) wheels.
+    if u.tires > 0 {
+        let k = 0.3 + 0.06 * lv(u.tires);
+        for l in [wl_front, wl_back] {
+            for s in [-1.0, 1.0] {
+                ground.push((block(l - wr * k * 1.4, l + wr * k * 1.4, s * (wc + whw), 0.15, wr - wr * k * 1.4, wr + wr * k * 1.4), Metal, Metal));
+            }
+        }
+    }
+
+    // Suspension: purple coil struts showing in the gap between wheel and raised body.
+    if u.suspension > 0 {
+        for l in [wl_front, wl_back] {
+            for s in [-1.0, 1.0] {
+                ground.push((block(l - 0.7, l + 0.7, s * (wc - whw - 0.5), 0.5, wr * 0.8, 2.5 + raise), Rgb(0.75, 0.5, 1.0), Rgb(0.75, 0.5, 1.0)));
+            }
+        }
+    }
+
+    // Traction: mud flaps behind the rear wheels, then the front ones too from level 3.
+    if u.traction > 0 {
+        let hi = 2.6 + raise + 0.3 * lv(u.traction);
+        let axles: &[f32] = if u.traction >= 3 { &[wl_back, wl_front] } else { &[wl_back] };
+        for &l in axles {
+            for s in [-1.0, 1.0] {
+                let l0 = l - wr - 0.9;
+                ground.push((block(l0, l0 + 0.45, s * wc, whw + 0.3, 0.4, hi), Dark, Rgb(0.85, 0.6, 0.35)));
+            }
+        }
+    }
+
+    (body, ground)
 }
 
 /// How many different car designs there are.

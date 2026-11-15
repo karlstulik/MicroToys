@@ -7,7 +7,8 @@ mod track;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
-use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
+use bevy::camera::visibility::RenderLayers;
+use bevy::camera::{OrthographicProjection, Projection, RenderTarget, ScalingMode};
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -84,6 +85,9 @@ struct Game {
     display_dirty: bool,
     /// Shop selection: 0..=3 are the upgrade cards (2x2 grid), 4 is the Race button.
     shop_sel: usize,
+    /// Seconds left of the "just upgraded" animation in the shop's showroom, and which upgrade.
+    shop_flash: f32,
+    shop_last: usize,
     /// Mouse position in game (UI) pixels, and whether the left button was clicked this frame.
     mouse: Option<Vec2>,
     click: bool,
@@ -91,10 +95,16 @@ struct Game {
     sfx: Vec<sfx::Sfx>,
 }
 
-const CARD_W: f32 = 230.0;
-const CARD_H: f32 = 240.0;
-const CARD_GAP: f32 = 24.0;
-const GRID_Y: f32 = 270.0;
+const CARD_W: f32 = 214.0;
+const CARD_H: f32 = 220.0;
+const CARD_GAP: f32 = 20.0;
+/// The showroom picture of the player's car at the top of the shop: top, width, height.
+const PREVIEW: (f32, f32, f32) = (40.0, 480.0, 200.0);
+/// How long the showroom celebrates a purchase (seconds).
+const FLASH_TIME: f32 = 0.9;
+/// Shop grid: 4 columns by 2 rows; the Race button is item `UPGRADE_COUNT`.
+const SHOP_COLS: usize = 4;
+const GRID_Y: f32 = 290.0;
 const RACE_BTN: (f32, f32) = (340.0, 60.0); // size
 const NEXT_BTN: (f32, f32, f32) = (380.0, 420.0, 60.0); // results screen button: y, w, h
 
@@ -104,21 +114,22 @@ fn in_centered_rect(p: Vec2, y: f32, w: f32, h: f32) -> bool {
 }
 const RACE_BTN_Y: f32 = GRID_Y + 2.0 * CARD_H + CARD_GAP + 20.0;
 
-/// Top-left corner of upgrade card `i` in the 2x2 grid.
+/// Top-left corner of upgrade card `i` in the grid.
 fn card_pos(i: usize) -> Vec2 {
-    let x0 = (SCREEN_W - (2.0 * CARD_W + CARD_GAP)) / 2.0;
-    Vec2::new(x0 + (i % 2) as f32 * (CARD_W + CARD_GAP), GRID_Y + (i / 2) as f32 * (CARD_H + CARD_GAP))
+    let n = SHOP_COLS as f32;
+    let x0 = (SCREEN_W - (n * CARD_W + (n - 1.0) * CARD_GAP)) / 2.0;
+    Vec2::new(x0 + (i % SHOP_COLS) as f32 * (CARD_W + CARD_GAP), GRID_Y + (i / SHOP_COLS) as f32 * (CARD_H + CARD_GAP))
 }
 
-/// Which shop item (0..=4) is under the point, if any.
+/// Which shop item (0..=UPGRADE_COUNT) is under the point, if any.
 fn shop_hit(p: Vec2) -> Option<usize> {
-    for i in 0..4 {
+    for i in 0..UPGRADE_COUNT {
         let c = card_pos(i);
         if p.x >= c.x && p.x <= c.x + CARD_W && p.y >= c.y && p.y <= c.y + CARD_H {
             return Some(i);
         }
     }
-    in_centered_rect(p, RACE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some(4)
+    in_centered_rect(p, RACE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some(UPGRADE_COUNT)
 }
 
 const MENU_ITEMS: [&str; 4] = ["Quick Play", "Career", "Options", "Quit"];
@@ -170,14 +181,28 @@ enum Hud {
     Button { y: f32, w: f32, h: f32, label: String, col: Color, selected: bool },
     /// Marketing banner of career cup `cup`, top at `y`. `best` is the best finishing rank (0 = none).
     Banner { y: f32, cup: usize, open: bool, best: u32, selected: bool },
+    /// The showroom picture of the player's car, centred horizontally, top at `y`, with an optional
+    /// caption along its bottom.
+    Preview { y: f32, w: f32, h: f32, caption: Option<(String, Color)> },
     Card { x: f32, y: f32, icon: usize, key: String, title: String, level: u32, price: String, col: Color, can_buy: bool, selected: bool },
 }
 
 /// One logo per upgrade type (white on transparent, tinted when shown).
 #[derive(Resource)]
-struct Icons([Handle<Image>; 4]);
+struct Icons([Handle<Image>; UPGRADE_COUNT]);
 
-const UPGRADE_COLORS: [Color; 4] = [Color::new(0.30, 0.85, 0.35, 1.0), Color::new(0.35, 0.65, 1.0, 1.0), Color::new(1.0, 0.75, 0.2, 1.0), Color::new(1.0, 0.40, 0.25, 1.0)];
+const SHOP_NAMES: [&str; UPGRADE_COUNT] = ["Acceleration", "Top Speed", "Tires", "Nitro", "Suspension", "Armor", "Boost", "Traction"];
+
+const UPGRADE_COLORS: [Color; UPGRADE_COUNT] = [
+    Color::new(0.30, 0.85, 0.35, 1.0),
+    Color::new(0.35, 0.65, 1.0, 1.0),
+    Color::new(1.0, 0.75, 0.2, 1.0),
+    Color::new(1.0, 0.40, 0.25, 1.0),
+    Color::new(0.75, 0.50, 1.0, 1.0),
+    Color::new(0.72, 0.78, 0.88, 1.0),
+    Color::new(0.30, 0.90, 0.90, 1.0),
+    Color::new(0.85, 0.60, 0.35, 1.0),
+];
 
 fn dist_seg(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -231,6 +256,24 @@ fn icon_covers(kind: usize, p: (f32, f32)) -> bool {
             });
             tire || hub || spokes
         }
+        // Suspension: a coil spring between two plates.
+        4 => {
+            let zig = [(0.5, 0.12), (0.72, 0.22), (0.28, 0.34), (0.72, 0.46), (0.28, 0.58), (0.72, 0.70), (0.5, 0.80), (0.5, 0.88)];
+            let coil = zig.windows(2).any(|w| dist_seg(p, w[0], w[1]) <= 0.035);
+            let plates = dist_seg(p, (0.22, 0.10), (0.78, 0.10)) <= 0.045 || dist_seg(p, (0.22, 0.90), (0.78, 0.90)) <= 0.045;
+            coil || plates
+        }
+        // Armor: a shield with a hollow centre.
+        5 => {
+            let outer = in_poly(p, &[(0.14, 0.12), (0.86, 0.12), (0.86, 0.5), (0.5, 0.94), (0.14, 0.5)]);
+            let inner = in_poly(p, &[(0.27, 0.25), (0.73, 0.25), (0.73, 0.47), (0.5, 0.76), (0.27, 0.47)]);
+            let bar = dist_seg(p, (0.5, 0.3), (0.5, 0.62)) <= 0.04;
+            (outer && !inner) || bar
+        }
+        // Boost: a lightning bolt.
+        6 => in_poly(p, &[(0.62, 0.04), (0.22, 0.54), (0.46, 0.54), (0.36, 0.96), (0.80, 0.40), (0.54, 0.40), (0.72, 0.04)]),
+        // Traction: a hill with a tread line through its base.
+        7 => in_poly(p, &[(0.05, 0.88), (0.38, 0.22), (0.55, 0.52), (0.68, 0.36), (0.95, 0.88)]) && !(y > 0.70 && y < 0.78),
         // Nitro: a flame with a hollow core.
         _ => {
             let body = ((x - 0.5).powi(2) + (y - 0.66).powi(2)).sqrt() <= 0.28 || in_poly(p, &[(0.5, 0.04), (0.77, 0.6), (0.23, 0.6)]);
@@ -293,6 +336,8 @@ impl Game {
             display: 0,
             display_dirty: false,
             shop_sel: 0,
+            shop_flash: 0.0,
+            shop_last: 0,
             mouse: None,
             click: false,
             sfx: vec![],
@@ -339,7 +384,7 @@ impl Game {
     fn continue_career(&mut self) {
         let Some(c) = Career::load() else { return self.new_career() };
         self.mode = Mode::Career;
-        self.upgrades = Upgrades { accel: c.upgrades[0], top_speed: c.upgrades[1], tires: c.upgrades[2], nitro: c.upgrades[3] };
+        self.upgrades = Upgrades::from_array(c.upgrades);
         self.money = c.money;
         self.race_no = 0;
         self.last_prize = 0;
@@ -355,9 +400,8 @@ impl Game {
     }
 
     fn save_career(&mut self) {
-        let u = self.upgrades;
         self.career.money = self.money;
-        self.career.upgrades = [u.accel, u.top_speed, u.tires, u.nitro];
+        self.career.upgrades = self.upgrades.to_array();
         self.career.save();
     }
 
@@ -491,11 +535,11 @@ impl Game {
             let up = match (self.mode, self.career.active) {
                 (Mode::Career, Some(cup)) if self.menu.is_none() => {
                     let lvl = career::rival_level(cup, self.career.race, i);
-                    Upgrades { accel: lvl, top_speed: lvl, tires: lvl, nitro: cup as u32 / 2 }
+                    Upgrades { accel: lvl, top_speed: lvl, tires: lvl, nitro: cup as u32 / 2, armor: cup as u32 / 2, ..Default::default() }
                 }
                 _ => {
                     let lvl = (self.race_no / 2 + i as u32) % 3;
-                    Upgrades { accel: lvl, top_speed: lvl, tires: lvl, nitro: 0 }
+                    Upgrades { accel: lvl, top_speed: lvl, tires: lvl, ..Default::default() }
                 }
             };
             let mut rival = Car::new(slot(i), angle, *color, false, up);
@@ -515,6 +559,14 @@ impl Game {
         }
         if let Some(sel) = self.menu {
             return self.update_menu(sel, dt, keys);
+        }
+        // Debug cheat: F6 opens the upgrade shop and grants 100000 money.
+        if keys.just_pressed(KeyCode::F6) {
+            self.money += 100_000;
+            self.paused = false;
+            self.shop_sel = 0;
+            self.state = State::Shop;
+            return false;
         }
         if keys.just_pressed(KeyCode::Escape) {
             self.paused = !self.paused; // pause / resume, progress is kept
@@ -577,22 +629,22 @@ impl Game {
                 }
             }
             State::Shop => {
-                let digits = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4];
+                let digits = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8];
                 let mut buy = None;
                 let mut go = false;
-                // Arrow keys move through the 2x2 grid; Down from the bottom row reaches the Race button.
+                // Arrow keys move through the grid; Down from the bottom row reaches the Race button.
                 let s = self.shop_sel;
-                if keys.just_pressed(KeyCode::ArrowLeft) && s < 4 {
-                    self.shop_sel = s & !1;
+                if keys.just_pressed(KeyCode::ArrowLeft) && s < UPGRADE_COUNT && s % SHOP_COLS > 0 {
+                    self.shop_sel = s - 1;
                 }
-                if keys.just_pressed(KeyCode::ArrowRight) && s < 4 {
-                    self.shop_sel = s | 1;
+                if keys.just_pressed(KeyCode::ArrowRight) && s < UPGRADE_COUNT && s % SHOP_COLS < SHOP_COLS - 1 {
+                    self.shop_sel = s + 1;
                 }
                 if keys.just_pressed(KeyCode::ArrowDown) {
-                    self.shop_sel = if s < 2 { s + 2 } else { 4 };
+                    self.shop_sel = if s + SHOP_COLS < UPGRADE_COUNT { s + SHOP_COLS } else { UPGRADE_COUNT };
                 }
                 if keys.just_pressed(KeyCode::ArrowUp) {
-                    self.shop_sel = if s == 4 { 2 } else if s >= 2 { s - 2 } else { s };
+                    self.shop_sel = if s == UPGRADE_COUNT { UPGRADE_COUNT - SHOP_COLS } else if s >= SHOP_COLS { s - SHOP_COLS } else { s };
                 }
                 for (i, key) in digits.iter().enumerate() {
                     if keys.just_pressed(*key) {
@@ -603,28 +655,20 @@ impl Game {
                 if let Some(hit) = self.mouse.and_then(shop_hit) {
                     self.shop_sel = hit;
                     if self.click {
-                        if hit == 4 { go = true } else { buy = Some(hit) }
+                        if hit == UPGRADE_COUNT { go = true } else { buy = Some(hit) }
                     }
                 }
                 if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
-                    if self.shop_sel == 4 { go = true } else { buy = Some(self.shop_sel) }
+                    if self.shop_sel == UPGRADE_COUNT { go = true } else { buy = Some(self.shop_sel) }
                 }
                 if let Some(i) = buy {
-                    let level = match i {
-                        0 => self.upgrades.accel,
-                        1 => self.upgrades.top_speed,
-                        2 => self.upgrades.tires,
-                        _ => self.upgrades.nitro,
-                    };
+                    let level = self.upgrades.get(i);
                     let cost = self.cost(level);
                     if level < MAX_LEVEL && self.money >= cost {
                         self.money -= cost;
-                        match i {
-                            0 => self.upgrades.accel += 1,
-                            1 => self.upgrades.top_speed += 1,
-                            2 => self.upgrades.tires += 1,
-                            _ => self.upgrades.nitro += 1,
-                        }
+                        self.upgrades.add(i);
+                        self.shop_flash = FLASH_TIME;
+                        self.shop_last = i;
                     }
                 }
                 if go {
@@ -861,10 +905,17 @@ impl Game {
                 out.push(Hud::CenterAt { s: "Up/Down or mouse: choose   Enter / click: enter".into(), y: CUP_BACK_Y + 56.0 + 66.0, size: 22.0, col: LIGHTGRAY });
             }
             State::Shop => {
-                out.push(Hud::Center { s: "SHOP".into(), size: 48.0 });
-                out.push(Hud::CenterAt { s: format!("Cash: ${}", self.money), y: 250.0, size: 30.0, col: YELLOW });
+                // Name the upgrade just bought under the car, fading out.
+                let caption = (self.shop_flash > 0.0).then(|| {
+                    let i = self.shop_last;
+                    let c = UPGRADE_COLORS[i];
+                    let a = (self.shop_flash / FLASH_TIME * 2.0).min(1.0);
+                    (format!("{} UPGRADED!  Lv {}", SHOP_NAMES[i].to_uppercase(), self.upgrades.get(i)), Color::new(c.r, c.g, c.b, a))
+                });
+                out.push(Hud::Preview { y: PREVIEW.0, w: PREVIEW.1, h: PREVIEW.2, caption });
+                out.push(Hud::CenterAt { s: format!("Cash: ${}", self.money), y: GRID_Y - 12.0, size: 30.0, col: YELLOW });
                 let u = &self.upgrades;
-                let items = [("Acceleration", u.accel), ("Top Speed", u.top_speed), ("Tires", u.tires), ("Nitro", u.nitro)];
+                let items: Vec<(&str, u32)> = SHOP_NAMES.iter().enumerate().map(|(i, n)| (*n, u.get(i))).collect();
                 for (i, (name, lvl)) in items.iter().enumerate() {
                     let maxed = *lvl >= MAX_LEVEL;
                     let price = if maxed { "MAX".to_string() } else { format!("${}", self.cost(*lvl)) };
@@ -881,7 +932,7 @@ impl Game {
                         can_buy: !maxed && self.money >= self.cost(*lvl),
                     });
                 }
-                let sel = self.shop_sel == 4;
+                let sel = self.shop_sel == UPGRADE_COUNT;
                 out.push(Hud::Button { y: RACE_BTN_Y, w: RACE_BTN.0, h: RACE_BTN.1, label: "START RACE".into(), col: Color::new(0.1, 0.65, 0.25, 1.0), selected: sel });
                 out.push(Hud::CenterAt { s: "Arrows / mouse: select   Enter / click: buy".into(), y: RACE_BTN_Y + RACE_BTN.1 + 28.0, size: 22.0, col: LIGHTGRAY });
             }
@@ -911,10 +962,11 @@ impl Game {
 fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>, audio: ResMut<Assets<AudioSource>>) {
     let triangle = images.add(triangle_image());
     sfx::setup(commands.reborrow(), audio, game.cars.len());
-    commands.insert_resource(Icons([0, 1, 2, 3].map(|k| images.add(icon_image(k)))));
+    commands.insert_resource(Icons([0, 1, 2, 3, 4, 5, 6, 7].map(|k| images.add(icon_image(k)))));
     commands.spawn((
         Camera3d::default(),
         Camera { clear_color: ClearColorConfig::Custom(bevy::color::Color::BLACK), ..default() },
+        IsDefaultUiCamera,
         Projection::Orthographic(OrthographicProjection { near: 0.0, far: 10.0, scaling_mode: ScalingMode::Fixed { width: SCREEN_W, height: SCREEN_H }, ..OrthographicProjection::default_3d() }),
         Transform::from_xyz(SCREEN_W / 2.0, -SCREEN_H / 2.0, 5.0),
         Tonemapping::None,
@@ -929,6 +981,27 @@ fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh
     commands.spawn((Mesh3d(opaque.clone()), MeshMaterial3d(mats.add(unlit(None, false, 0.0, WHITE))), NoFrustumCulling));
     commands.spawn((Mesh3d(alpha.clone()), MeshMaterial3d(mats.add(unlit(None, true, 0.0, WHITE))), NoFrustumCulling));
     commands.insert_resource(Dynamic { opaque, alpha });
+
+    // The shop's showroom: a second camera draws a copy of the player's car on a turntable into
+    // an image that the shop screen shows. It only sees render layer 1, where that car lives.
+    let image = images.add(Image::new_target_texture(SHOW_TEX.0, SHOW_TEX.1, TextureFormat::Rgba8UnormSrgb, None));
+    let s = track::project3(SHOW_POS, 0.0);
+    commands.spawn((
+        ShowCam,
+        Camera3d::default(),
+        Camera { order: -1, is_active: false, clear_color: ClearColorConfig::Custom(Color::new(0.06, 0.07, 0.10, 1.0).bevy()), ..default() },
+        RenderTarget::from(image.clone()),
+        Projection::Orthographic(OrthographicProjection { near: 0.0, far: 10.0, scaling_mode: ScalingMode::Fixed { width: SHOW_VIEW.0, height: SHOW_VIEW.1 }, ..OrthographicProjection::default_3d() }),
+        Transform::from_xyz(s.x, -s.y + SHOW_VIEW.1 * 0.2, 5.0),
+        Tonemapping::None,
+        DebandDither::Disabled,
+        Msaa::Off,
+        RenderLayers::layer(1),
+    ));
+    let (show_opaque, show_alpha) = (meshes.add(GMesh::default().to_bevy()), meshes.add(GMesh::default().to_bevy()));
+    commands.spawn((Mesh3d(show_opaque.clone()), MeshMaterial3d(mats.add(unlit(None, false, 0.0, WHITE))), NoFrustumCulling, RenderLayers::layer(1)));
+    commands.spawn((Mesh3d(show_alpha.clone()), MeshMaterial3d(mats.add(unlit(None, true, 0.0, WHITE))), NoFrustumCulling, RenderLayers::layer(1)));
+    commands.insert_resource(Showroom { image, opaque: show_opaque, alpha: show_alpha });
 
     // The aerial map in the bottom-left corner; its picture is filled in by `sync_track`.
     let size = (MINI_HI - MINI_LO) * MINI_SCALE;
@@ -1185,6 +1258,71 @@ fn fit_view(windows: Query<&Window, With<PrimaryWindow>>, mut proj: Query<&mut P
     ui_scale.0 = (w.width() / SCREEN_W).min(w.height() / SCREEN_H);
 }
 
+/// Where the showroom car stands in the world (any spot works: it is on its own render layer),
+/// how much of the screen around it the showroom camera sees, and the picture's size in pixels.
+const SHOW_POS: Vec2 = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
+const SHOW_VIEW: (f32, f32) = (108.0, 45.0);
+const SHOW_TEX: (u32, u32) = (960, 400);
+
+#[derive(Component)]
+struct ShowCam;
+
+#[derive(Resource)]
+struct Showroom {
+    image: Handle<Image>,
+    opaque: Handle<Mesh>,
+    alpha: Handle<Mesh>,
+}
+
+/// Spin the player's car on a turntable while the shop is open. Buying an upgrade makes it hop,
+/// spin faster and flash the floor in that upgrade's colour.
+fn showroom(time: Res<Time>, mut game: ResMut<Game>, show: Res<Showroom>, mut meshes: ResMut<Assets<Mesh>>, mut cam: Query<&mut Camera, With<ShowCam>>, mut spin: Local<f32>, mut scratch: Local<(GMesh, GMesh)>) {
+    let open = matches!(game.state, State::Shop) && game.menu.is_none();
+    for mut c in &mut cam {
+        c.is_active = open;
+    }
+    if !open {
+        return;
+    }
+    let dt = time.delta_secs();
+    if !game.paused {
+        game.shop_flash = (game.shop_flash - dt).max(0.0);
+    }
+    let k = game.shop_flash / FLASH_TIME; // 1 just bought .. 0 settled
+    *spin += dt * (0.6 + 6.0 * k * k);
+
+    let (opaque, alpha) = &mut *scratch;
+    opaque.clear();
+    alpha.clear();
+    // Turntable: a dark disc with a rim that glows in the colour of the upgrade just bought.
+    let disc = |r: f32, z: f32| -> Vec<Vec3> { (0..40).map(|i| { let a = i as f32 * std::f32::consts::TAU / 40.0; Vec3::new(SHOW_POS.x + r * a.cos(), SHOW_POS.y + r * a.sin(), z) }).collect() };
+    let rim = if k > 0.0 {
+        let c = UPGRADE_COLORS[game.shop_last];
+        let m = 0.35 + 0.65 * k;
+        Color::new(0.3 + (c.r - 0.3) * m, 0.32 + (c.g - 0.32) * m, 0.38 + (c.b - 0.38) * m, 1.0)
+    } else {
+        Color::new(0.3, 0.32, 0.38, 1.0)
+    };
+    track::draw_poly(opaque, &disc(27.0 + 3.0 * k, -0.4), rim);
+    track::draw_poly(opaque, &disc(25.0, -0.2), Color::new(0.14, 0.15, 0.19, 1.0));
+
+    let player = &game.cars[0];
+    let mut car = Car::new(SHOW_POS, *spin, player.color, true, game.upgrades);
+    car.kind = player.kind;
+    car.z = 7.0 * (k * std::f32::consts::PI).sin().max(0.0);
+    // Show the flame off when it was the nitro or boost that just got better.
+    if k > 0.0 && matches!(game.shop_last, 3 | 6) {
+        car.nitro_timer = game.shop_flash;
+    }
+    car.draw_on(&|_| 0.0, opaque, alpha);
+    if let Some(mut m) = meshes.get_mut(&show.opaque) {
+        opaque.write(&mut m);
+    }
+    if let Some(mut m) = meshes.get_mut(&show.alpha) {
+        alpha.write(&mut m);
+    }
+}
+
 fn render_dynamic(game: Res<Game>, dynamic: Res<Dynamic>, mut meshes: ResMut<Assets<Mesh>>, mut scratch: Local<(GMesh, GMesh)>) {
     let (opaque, alpha) = &mut *scratch;
     game.build_dynamic(opaque, alpha);
@@ -1197,7 +1335,7 @@ fn render_dynamic(game: Res<Game>, dynamic: Res<Dynamic>, mut meshes: ResMut<Ass
 }
 
 /// Rebuild the on-screen text each frame; it is only a handful of items.
-fn hud(mut commands: Commands, game: Res<Game>, icons: Res<Icons>, old: Query<Entity, With<HudItem>>) {
+fn hud(mut commands: Commands, game: Res<Game>, icons: Res<Icons>, show: Res<Showroom>, old: Query<Entity, With<HudItem>>) {
     for e in &old {
         commands.entity(e).despawn();
     }
@@ -1350,6 +1488,34 @@ fn hud(mut commands: Commands, game: Res<Game>, icons: Res<Icons>, old: Query<En
                         });
                     });
             }
+            Hud::Preview { y, w, h, caption } => {
+                commands
+                    .spawn((
+                        HudItem,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Percent(50.0),
+                            margin: UiRect::left(Val::Px(-w / 2.0)),
+                            top: Val::Px(y),
+                            width: Val::Px(w),
+                            height: Val::Px(h),
+                            border: UiRect::all(Val::Px(3.0)),
+                            border_radius: BorderRadius::all(Val::Px(14.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::new(0.06, 0.07, 0.10, 0.92).bevy()),
+                        BorderColor::all(Color::new(0.3, 0.32, 0.4, 1.0).bevy()),
+                    ))
+                    .with_children(|p| {
+                        p.spawn((ImageNode::new(show.image.clone()), Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }));
+                        let at = |top: f32| Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(top), justify_content: JustifyContent::Center, ..default() };
+                        p.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(16.0), top: Val::Px(8.0), ..default() })
+                            .with_child((Text::new("SHOP"), TextFont { font_size: 30.0.into(), ..default() }, TextColor(WHITE.bevy())));
+                        if let Some((s, col)) = caption {
+                            p.spawn(at(h - 40.0)).with_child((Text::new(s), TextFont { font_size: 26.0.into(), ..default() }, TextColor(col.bevy())));
+                        }
+                    });
+            }
             Hud::Card { x, y, icon, key, title, level, price, col, can_buy, selected } => {
                 let dim = if can_buy || price == "MAX" { 1.0 } else { 0.45 };
                 let tint = Color::new(col.r * dim, col.g * dim, col.b * dim, 1.0);
@@ -1376,7 +1542,7 @@ fn hud(mut commands: Commands, game: Res<Game>, icons: Res<Icons>, old: Query<En
                     ))
                     .with_children(|c| {
                         c.spawn((Text::new(format!("[{}]", key)), TextFont { font_size: 22.0.into(), ..default() }, TextColor(text_col.bevy())));
-                        c.spawn((ImageNode::new(icons.0[icon].clone()).with_color(tint.bevy()), Node { width: Val::Px(96.0), height: Val::Px(96.0), ..default() }));
+                        c.spawn((ImageNode::new(icons.0[icon].clone()).with_color(tint.bevy()), Node { width: Val::Px(80.0), height: Val::Px(80.0), ..default() }));
                         c.spawn((Text::new(title), TextFont { font_size: 30.0.into(), ..default() }, TextColor(WHITE.bevy())));
                         c.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default() }).with_children(|p| {
                             for i in 0..MAX_LEVEL {
@@ -1440,6 +1606,18 @@ fn main() {
             game.save_exists = Career::exists();
             game.save_info = game.save_summary();
         }
+        Some("shop") => {
+            game.new_career();
+            game.career.active = Some(0);
+            game.money = 5000;
+            game.state = State::Shop;
+            // MICROTOYS_BUY=i shows the purchase animation for upgrade i.
+            if let Some(i) = env("MICROTOYS_BUY").and_then(|s| s.parse::<usize>().ok()).filter(|&i| i < UPGRADE_COUNT) {
+                game.upgrades.add(i);
+                game.shop_last = i;
+                game.shop_flash = FLASH_TIME;
+            }
+        }
         Some("race") => {
             game.new_career();
             game.career.active = Some(0);
@@ -1460,6 +1638,13 @@ fn main() {
         }
         _ => {}
     }
+    // Debug: MICROTOYS_LEVEL=n gives the player's car every upgrade at level n (to see the visuals).
+    if let Some(n) = env("MICROTOYS_LEVEL").and_then(|s| s.parse::<u32>().ok()) {
+        game.upgrades = Upgrades::from_array([n.min(MAX_LEVEL); UPGRADE_COUNT]);
+        if let Some(car) = game.cars.first_mut() {
+            car.upgrades = game.upgrades;
+        }
+    }
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window { title: "MicroToys".into(), resolution: env("MICROTOYS_RES").and_then(|r| { let (w, h) = r.split_once('x')?; Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)) }).unwrap_or((1024, 896)).into(), ..default() }),
@@ -1467,7 +1652,7 @@ fn main() {
     }))
     .insert_resource(game)
     .add_systems(Startup, setup)
-    .add_systems(Update, (game_update, fit_view, sync_track, render_dynamic, hud, minimap, play_sfx, shot).chain());
+    .add_systems(Update, (game_update, fit_view, sync_track, render_dynamic, showroom, hud, minimap, play_sfx, shot).chain());
     if let Some(path) = env("MICROTOYS_SHOT") {
         app.insert_resource(Shot { path, frame: env("MICROTOYS_FRAMES").and_then(|s| s.parse().ok()).unwrap_or(60) });
     }

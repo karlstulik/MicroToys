@@ -34,6 +34,8 @@ struct Drop {
     vel: Vec2,
     vz: f32,
     size: f32,
+    /// Water (rings and wet spots on landing) or a clod of mud/sand/dirt (lands as a small puff).
+    clod: Option<Color>,
 }
 
 /// A ring spreading across the water.
@@ -128,8 +130,16 @@ impl Fx {
             }
             let a = rand::gen_range(0.0, std::f32::consts::TAU);
             let vel = base + vec2(a.cos(), a.sin()) * rand::gen_range(3.0, 12.0) * power;
-            self.drops.push(Drop { pos, z, vel, vz: rand::gen_range(8.0, 20.0) * power, size: rand::gen_range(1.1, 2.0) });
+            self.drops.push(Drop { pos, z, vel, vz: rand::gen_range(8.0, 20.0) * power, size: rand::gen_range(1.1, 2.0), clod: None });
         }
+    }
+
+    /// Fling one particle (water if `clod` is None) with an explicit upward speed.
+    fn fling(&mut self, pos: Vec2, z: f32, vel: Vec2, vz: f32, size: f32, clod: Option<Color>) {
+        if self.drops.len() >= MAX_DROPS {
+            self.drops.remove(0);
+        }
+        self.drops.push(Drop { pos, z, vel, vz, size, clod });
     }
 
     fn puff(&mut self, pos: Vec2, z: f32, vel: Vec2, col: Color, size: f32) {
@@ -176,7 +186,7 @@ impl Fx {
         self.ripples.retain(|r| r.age < r.life);
 
         // Droplets fly on an arc and, where they land, either ripple the puddle or wet the road.
-        let mut landed: Vec<(Vec2, f32, Option<f32>)> = vec![];
+        let mut landed: Vec<(Vec2, f32, Option<f32>, Option<Color>)> = vec![];
         for d in &mut self.drops {
             d.pos += d.vel * dt;
             d.vel *= 1.0 - 0.8 * dt;
@@ -186,14 +196,18 @@ impl Fx {
         self.drops.retain(|d| {
             let ground = track.puddle_z(d.pos).unwrap_or_else(|| track.height_at(d.pos));
             if d.z <= ground + 0.5 && d.vz < 0.0 {
-                landed.push((d.pos, ground, track.puddle_z(d.pos)));
+                landed.push((d.pos, ground, track.puddle_z(d.pos), d.clod));
                 false
             } else {
                 true
             }
         });
-        for (pos, z, in_water) in landed {
-            if in_water.is_some() {
+        for (pos, z, in_water, clod) in landed {
+            if let Some(col) = clod {
+                if in_water.is_none() {
+                    self.puff(pos, z + 0.5, vec2(0.0, 0.0), col, rand::gen_range(1.2, 2.2));
+                }
+            } else if in_water.is_some() {
                 if rand::gen_range(0.0, 1.0) < 0.5 {
                     self.ripple(pos, z, rand::gen_range(14.0, 24.0));
                 }
@@ -291,6 +305,35 @@ impl Fx {
                 }
             }
 
+            // Rooster tail: mud, sand or water flung up and back from the rear wheels.
+            {
+                let k = (car.speed / 230.0).min(1.3);
+                // (particles/sec, kick, size range, colour); None colour means water.
+                let (per_sec, kick, sz, col) = if let Some(_) = water {
+                    (60.0, 1.0, (1.2, 2.2), None)
+                } else {
+                    match surf {
+                        Surface::Mud => (55.0, 1.0, (1.8, 3.4), Some(dust_colour(surf))),
+                        Surface::Sand => (70.0, 0.8, (0.9, 1.7), Some(dust_colour(surf))),
+                        Surface::Dirt => (28.0, 0.8, (1.2, 2.4), Some(dust_colour(surf))),
+                        Surface::Asphalt if wet > 0.25 => (45.0 * wet, 0.8, (1.0, 1.8), None),
+                        Surface::Asphalt => (0.0, 0.0, (0.0, 0.0), None),
+                    }
+                };
+                let n = per_sec * (0.4 + 0.6 * work) * k * dt;
+                let count = n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;
+                for _ in 0..count {
+                    let wi = rand::gen_range(0, 2);
+                    let out = if wi == 0 { -side } else { side };
+                    let back = -fwd * (car.speed * 0.25 + rand::gen_range(15.0, 55.0)) * kick;
+                    let v = back + out * rand::gen_range(0.0, 18.0) + vec2(rand::gen_range(-8.0, 8.0), rand::gen_range(-8.0, 8.0));
+                    let vz = rand::gen_range(45.0, 95.0) * kick * (0.7 + 0.5 * k);
+                    let w = wheels[wi];
+                    let z = water.unwrap_or_else(|| track.height_at(w)) + 1.0;
+                    self.fling(w, z, v, vz, rand::gen_range(sz.0, sz.1), col);
+                }
+            }
+
             // Dust: plenty on loose ground, only when sliding on asphalt.
             let rate = 45.0 * (car.speed / 230.0) * if loose { 0.6 + work } else { work * 0.8 };
             let n = rate * dt;
@@ -362,7 +405,11 @@ impl Fx {
             let dir = vec2(head.x - tail.x, head.y - tail.y - (head.z - tail.z));
             let across = vec2(-dir.y, dir.x).normalize_or_zero() * d.size * 0.5;
             let side = vec3(across.x, across.y, 0.0);
-            draw_poly(out, &[tail, head - side, head + side], Color::new(0.75, 0.88, 1.0, 0.45));
+            let (streak, bead) = match d.clod {
+                Some(c) => (Color::new(c.r, c.g, c.b, 0.55), Color::new(c.r * 0.9, c.g * 0.9, c.b * 0.9, 0.95)),
+                None => (Color::new(0.75, 0.88, 1.0, 0.45), Color::new(0.92, 0.97, 1.0, 0.85)),
+            };
+            draw_poly(out, &[tail, head - side, head + side], streak);
             let ring: Vec<Vec3> = (0..6)
                 .map(|k| {
                     let a = k as f32 * std::f32::consts::TAU / 6.0;
@@ -370,7 +417,7 @@ impl Fx {
                     vec3(head.x + r * a.cos(), head.y, head.z + r * a.sin())
                 })
                 .collect();
-            draw_poly(out, &ring, Color::new(0.92, 0.97, 1.0, 0.85));
+            draw_poly(out, &ring, bead);
         }
         for p in &self.puffs {
             let age = 1.0 - p.life / p.total;
