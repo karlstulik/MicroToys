@@ -1,0 +1,1294 @@
+use crate::car::Car;
+use macroquad::prelude::*;
+
+// The map is a grid of square cells. Each road shape holds a bit of road plus its own barriers
+// and covers one or more cells:
+//   Straight  - 1 cell, road runs edge to edge
+//   Corner    - 1 cell, road bends through a quarter circle
+//   Sweeper   - 2x2 cells, wide 90 degree bend
+//   Chicane   - 3x2 cells, smooth S-bend that shifts the road sideways
+//   Hairpin   - 3x3 cells, wide 180 degree turn
+// Shapes are rotated (and mirrored) so a chain of them forms a closed circuit.
+
+/// Size of one piece in pixels, and the grid size (8 x 5 pieces fills a 1024 x 640 window).
+pub const PIECE: usize = 128;
+pub const COLS: usize = 8;
+pub const ROWS: usize = 5;
+pub const SCREEN_W: f32 = (COLS * PIECE) as f32;
+pub const SCREEN_H: f32 = (ROWS * PIECE) as f32;
+
+/// Angled view: world y is squashed with perspective (far = narrower), and anything with a
+/// height is lifted up the screen.
+pub const WALL_H: f32 = 16.0;
+const VIEW_TOP: f32 = 70.0; // screen y of the far edge of the map
+const VIEW_H: f32 = 450.0; // screen height of the whole map
+const FAR_SCALE: f32 = 0.62; // width of the far edge relative to the near edge
+
+/// How hard gravity pulls cars along slopes (px/s^2 per unit of slope).
+pub const GRAVITY: f32 = 200.0;
+
+/// World position -> (screen position, scale at that depth). Scale is 1.0 at the near edge.
+pub fn project(p: Vec2) -> (Vec2, f32) {
+    let t = (p.y / SCREEN_H).clamp(-0.2, 1.2);
+    let (a, b) = (FAR_SCALE, 1.0 - FAR_SCALE);
+    let scale = a + b * t;
+    let depth = (a * t + b * t * t / 2.0) / (a + b / 2.0);
+    (vec2(512.0 + (p.x - SCREEN_W / 2.0) * scale, VIEW_TOP + VIEW_H * depth), scale)
+}
+
+/// Screen position of a world point `h` units above the ground.
+pub fn project3(p: Vec2, h: f32) -> Vec2 {
+    let (s, scale) = project(p);
+    vec2(s.x, s.y - h * scale)
+}
+
+/// Road half-width and barrier thickness inside a piece (pixels).
+const ROAD_HALF: f32 = 44.0;
+const BARRIER: f32 = 12.0;
+
+/// Directions are numbered clockwise on screen: 0 = East, 1 = South, 2 = West, 3 = North.
+const DIRS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+
+/// Kinds of road surface. Each has several texture variants and its own handling.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Surface {
+    Dirt,
+    Sand,
+    Mud,
+    Asphalt,
+}
+
+impl Surface {
+    const ALL: [Surface; 4] = [Surface::Dirt, Surface::Sand, Surface::Mud, Surface::Asphalt];
+
+    fn index(self) -> usize {
+        Surface::ALL.iter().position(|&s| s == self).unwrap()
+    }
+
+    /// (top speed, acceleration, steering grip) multipliers
+    pub fn handling(self) -> (f32, f32, f32) {
+        match self {
+            Surface::Dirt => (1.0, 1.0, 1.0),
+            Surface::Sand => (0.85, 0.9, 0.8),
+            Surface::Mud => (0.7, 0.75, 0.9),
+            Surface::Asphalt => (1.1, 1.15, 1.15),
+        }
+    }
+}
+
+/// Extra decoration a shape paints on top of the plain road.
+#[derive(Clone, Copy, PartialEq)]
+enum Style {
+    Plain,
+    /// Painted arrows pointing the way round.
+    Chevrons,
+    /// Bump strips across the middle of the road.
+    Rumble,
+    /// A pit lane with garages running alongside the road.
+    Pit,
+}
+
+/// One road shape placed on the map. It owns one or more grid cells (a straight or corner owns
+/// one; bigger shapes own several) and carries the road's centre line through them.
+struct Part {
+    /// Every grid cell the shape paints, including empty ones inside a wide bend.
+    cells: Vec<(i32, i32)>,
+    /// Road centre line in world pixels, in driving order, with cumulative lengths.
+    line: Vec<Vec2>,
+    cum: Vec<f32>,
+    /// A one-cell straight (the only kind the start line can go on).
+    plain_straight: bool,
+    surface: Surface,
+    style: Style,
+    /// Which side of the road (+1 or -1, as seen driving) the pit lane is on.
+    pit_side: f32,
+}
+
+impl Part {
+    fn new(cells: Vec<(i32, i32)>, line: Vec<Vec2>, plain_straight: bool) -> Self {
+        let mut cum = vec![0.0];
+        for w in line.windows(2) {
+            cum.push(cum.last().unwrap() + w[0].distance(w[1]));
+        }
+        Part { cells, line, cum, plain_straight, surface: Surface::Dirt, style: Style::Plain, pit_side: 1.0 }
+    }
+
+    /// (distance to the centre line, distance travelled along it up to the nearest point,
+    /// signed sideways offset: positive on the right-hand side of the direction of travel)
+    fn nearest(&self, p: Vec2) -> (f32, f32, f32) {
+        let mut best = (f32::MAX, 0.0, 0.0);
+        for (i, w) in self.line.windows(2).enumerate() {
+            let ab = w[1] - w[0];
+            let t = ((p - w[0]).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+            let d = p.distance(w[0] + ab * t);
+            if d < best.0 {
+                let cross = ab.x * (p - w[0]).y - ab.y * (p - w[0]).x;
+                best = (d, self.cum[i] + t * ab.length(), if cross >= 0.0 { d } else { -d });
+            }
+        }
+        best
+    }
+}
+
+/// A randomly generated circuit built from rotated road shapes, smoothed into one flowing road
+/// laid over rolling land.
+pub struct Track {
+    /// Land, road and barriers, prebuilt into a few big meshes.
+    solid: Vec<Mesh>,
+    /// See-through water, drawn after everything else.
+    water: Vec<Mesh>,
+    road: Road,
+    /// Waypoints round the circuit (for the AI and lap counting), starting at the start line.
+    pub points: Vec<Vec2>,
+    pub half_width: f32,
+}
+
+// ---------------------------------------------------------------- texture patterns (32x32, tiled)
+
+const PAT: usize = 32;
+type Pixels = Vec<[u8; 4]>;
+
+fn rgb(c: (i32, i32, i32), jitter: i32) -> [u8; 4] {
+    let j = if jitter > 0 { rand::gen_range(-jitter, jitter + 1) } else { 0 };
+    let f = |v: i32| (v + j).clamp(0, 255) as u8;
+    [f(c.0), f(c.1), f(c.2), 255]
+}
+
+fn paint(f: impl Fn(usize, usize) -> [u8; 4]) -> Pixels {
+    (0..PAT * PAT).map(|i| f(i % PAT, i / PAT)).collect()
+}
+
+fn spots(count: usize) -> Vec<(i32, i32)> {
+    (0..count).map(|_| (rand::gen_range(0, PAT as i32), rand::gen_range(0, PAT as i32))).collect()
+}
+
+fn near_spot(sp: &[(i32, i32)], x: usize, y: usize, r: i32) -> bool {
+    sp.iter().any(|&(sx, sy)| (sx - x as i32).pow(2) + (sy - y as i32).pow(2) <= r * r)
+}
+
+fn road_pattern(s: Surface, variant: usize) -> Pixels {
+    match s {
+        Surface::Dirt => {
+            let sp = spots(6);
+            paint(|x, y| match variant {
+                1 if near_spot(&sp, x, y, 1) => rgb((190, 150, 100), 6), // pebbles
+                2 if (x + y) % 11 < 2 => rgb((115, 78, 44), 6),         // ruts
+                _ => rgb((150, 105, 60), 9),
+            })
+        }
+        Surface::Sand => paint(|x, y| {
+            let ripple = ((x as f32 * 0.35 + y as f32 * 0.5 + variant as f32 * 2.0).sin() * 10.0) as i32;
+            if variant == 2 && (x * 7 + y * 13) % 29 == 0 {
+                rgb((170, 140, 80), 4)
+            } else {
+                rgb((214 + ripple, 190 + ripple, 120 + ripple), 5)
+            }
+        }),
+        Surface::Mud => {
+            let sp = spots(3);
+            paint(|x, y| {
+                if variant > 0 && near_spot(&sp, x, y, 3 + variant as i32) {
+                    rgb((55, 38, 28), 4) // puddle
+                } else {
+                    rgb((95, 66, 42), 8)
+                }
+            })
+        }
+        Surface::Asphalt => paint(|x, y| {
+            let crack = variant == 1 && ((x as i32 - y as i32 * 2 + 20).rem_euclid(37) == 0 || x == y && y > 10);
+            let patch = variant == 2 && x > 6 && x < 24 && y > 8 && y < 22;
+            if crack {
+                rgb((40, 40, 46), 3)
+            } else if patch {
+                rgb((70, 70, 78), 3)
+            } else {
+                rgb((84, 84, 92), 5)
+            }
+        }),
+    }
+}
+
+fn grass_pattern(variant: usize) -> Pixels {
+    let sp = spots(4);
+    paint(|x, y| match variant {
+        1 if (x * 5 + y * 3) % 17 == 0 => rgb((80, 150, 60), 5), // tufts
+        2 if near_spot(&sp, x, y, 1) => rgb((220, 220, 90), 8),  // flowers
+        3 if near_spot(&sp, x, y, 3) => rgb((120, 120, 120), 10), // rocks
+        _ => rgb((52, 110, 48), 8),
+    })
+}
+
+// ---------------------------------------------------------------- piece geometry
+
+// ---------------------------------------------------------------- shape library
+//
+// A pattern says: "when the loop passes through these cells (entering heading East), it can be
+// replaced by this road shape". Patterns are written for one orientation; the generator tries
+// every rotation and mirror image. Coordinates are in cell units, origin at the top-left of the
+// first cell, y pointing down. `extra` cells are empty cells the shape also needs (inside a bend).
+
+struct Pattern {
+    #[allow(dead_code)]
+    name: &'static str,
+    cells: &'static [(i32, i32)],
+    /// Heading when leaving the last cell (0 = E, 1 = S, 2 = W, 3 = N).
+    exit: usize,
+    extra: &'static [(i32, i32)],
+    line: fn() -> Vec<Vec2>,
+    /// How much the generator likes this shape when comparing candidate maps.
+    weight: usize,
+    style: Style,
+}
+
+use std::f32::consts::FRAC_PI_2;
+
+/// Wide sweeper: a 90 degree right turn with a radius of 1.5 cells, over a 2x2 block.
+fn sweeper_line() -> Vec<Vec2> {
+    (0..=18)
+        .map(|k| {
+            let a = -FRAC_PI_2 + k as f32 / 18.0 * FRAC_PI_2;
+            vec2(1.5 * a.cos(), 2.0 + 1.5 * a.sin())
+        })
+        .collect()
+}
+
+/// Smooth chicane: shifts the road one cell sideways over three cells (two long opposite bends).
+fn chicane_line() -> Vec<Vec2> {
+    let r = 2.5f32;
+    let first: Vec<Vec2> = (0..=10).map(|k| {
+        let x = 1.5 * k as f32 / 10.0;
+        vec2(x, 3.0 - (r * r - x * x).sqrt())
+    }).collect();
+    let mut line = first.clone();
+    for p in first.iter().rev().skip(1) {
+        line.push(vec2(3.0 - p.x, 2.0 - p.y));
+    }
+    line
+}
+
+/// Wide hairpin: a 180 degree turn of radius 1 cell that sends the road back two cells over.
+fn hairpin_line() -> Vec<Vec2> {
+    let mut line = vec![vec2(0.0, 0.5), vec2(1.0, 0.5)];
+    for k in 1..=20 {
+        let a = -FRAC_PI_2 + k as f32 / 20.0 * 2.0 * FRAC_PI_2;
+        line.push(vec2(1.0 + a.cos(), 1.5 + a.sin()));
+    }
+    line.push(vec2(0.0, 2.5));
+    line
+}
+
+/// Long straights: the road runs dead straight through several cells in a row.
+fn straight3_line() -> Vec<Vec2> {
+    vec![vec2(0.0, 0.5), vec2(1.5, 0.5), vec2(3.0, 0.5)]
+}
+
+fn straight4_line() -> Vec<Vec2> {
+    vec![vec2(0.0, 0.5), vec2(2.0, 0.5), vec2(4.0, 0.5)]
+}
+
+const PATTERNS: [Pattern; 6] = [
+    Pattern { name: "sweeper", cells: &[(0, 0), (1, 0), (1, 1)], exit: 1, extra: &[(0, 1)], line: sweeper_line, weight: 1, style: Style::Plain },
+    Pattern { name: "chicane", cells: &[(0, 0), (1, 0), (1, 1), (2, 1)], exit: 0, extra: &[(0, 1), (2, 0)], line: chicane_line, weight: 2, style: Style::Plain },
+    Pattern {
+        name: "hairpin",
+        cells: &[(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2)],
+        exit: 2,
+        extra: &[(0, 1), (1, 1)],
+        line: hairpin_line,
+        weight: 3,
+        style: Style::Plain,
+    },
+    Pattern { name: "chevron straight", cells: &[(0, 0), (1, 0), (2, 0)], exit: 0, extra: &[], line: straight3_line, weight: 1, style: Style::Chevrons },
+    Pattern { name: "rumble straight", cells: &[(0, 0), (1, 0), (2, 0), (3, 0)], exit: 0, extra: &[], line: straight4_line, weight: 1, style: Style::Rumble },
+    Pattern {
+        name: "pit straight",
+        cells: &[(0, 0), (1, 0), (2, 0), (3, 0)],
+        exit: 0,
+        extra: &[(0, 1), (1, 1), (2, 1), (3, 1)],
+        line: straight4_line,
+        weight: 2,
+        style: Style::Pit,
+    },
+];
+
+/// Mirror (flip top/bottom) then rotate clockwise by `rot` quarter turns.
+fn xform_vec(v: Vec2, mirror: bool, rot: usize) -> Vec2 {
+    let mut v = if mirror { vec2(v.x, -v.y) } else { v };
+    for _ in 0..rot {
+        v = vec2(-v.y, v.x);
+    }
+    v
+}
+
+fn xform_cell(c: (i32, i32), mirror: bool, rot: usize) -> (i32, i32) {
+    let v = xform_vec(vec2(c.0 as f32, c.1 as f32), mirror, rot);
+    (v.x.round() as i32, v.y.round() as i32)
+}
+
+fn xform_dir(d: usize, mirror: bool, rot: usize) -> usize {
+    let d = if mirror { [0, 3, 2, 1][d] } else { d };
+    (d + rot) % 4
+}
+
+fn in_bounds(c: (i32, i32)) -> bool {
+    c.0 >= 0 && c.1 >= 0 && c.0 < COLS as i32 && c.1 < ROWS as i32
+}
+
+/// Does the loop, starting at index `i`, follow this pattern in the given orientation?
+fn matches(pat: &Pattern, mirror: bool, rot: usize, path: &[(i32, i32)], i: usize) -> bool {
+    let n = path.len();
+    let len = pat.cells.len();
+    let c0 = path[i];
+    let cells_ok = pat.cells.iter().enumerate().all(|(k, &c)| {
+        let o = xform_cell(c, mirror, rot);
+        path[(i + k) % n] == (c0.0 + o.0, c0.1 + o.1)
+    });
+    cells_ok
+        && dir_of(path[(i + n - 1) % n], c0) == xform_dir(0, mirror, rot)
+        && dir_of(path[(i + len - 1) % n], path[(i + len) % n]) == xform_dir(pat.exit, mirror, rot)
+}
+
+enum Entry {
+    Single(usize),
+    Multi { pat: usize, mirror: bool, rot: usize, at: usize },
+}
+
+/// Replace runs of simple pieces with bigger shapes wherever one fits and there is room.
+/// Returns the sequence of shapes around the loop and a score (how fancy the result is).
+fn plan(path: &[(i32, i32)]) -> (Vec<Entry>, usize) {
+    let n = path.len();
+    let mut member = vec![false; n];
+    let mut leader: Vec<Option<(usize, bool, usize)>> = vec![None; n];
+    let mut taken: Vec<(i32, i32)> = vec![];
+    let mut score = 0;
+    let first = rand::gen_range(0, n);
+
+    for off in 0..n {
+        let i = (first + off) % n;
+        let mut order: Vec<usize> = (0..PATTERNS.len()).collect();
+        for k in (1..order.len()).rev() {
+            order.swap(k, rand::gen_range(0, k + 1));
+        }
+        'patterns: for &pi in &order {
+            let pat = &PATTERNS[pi];
+            let len = pat.cells.len();
+            if n < len + 2 || (0..len).any(|k| member[(i + k) % n]) || rand::gen_range(0, 10) >= 8 {
+                continue;
+            }
+            for mirror in [false, true] {
+                for rot in 0..4 {
+                    if !matches(pat, mirror, rot, path, i) {
+                        continue;
+                    }
+                    let c0 = path[i];
+                    let extra: Vec<(i32, i32)> = pat.extra.iter().map(|&c| { let o = xform_cell(c, mirror, rot); (c0.0 + o.0, c0.1 + o.1) }).collect();
+                    if extra.iter().any(|&c| !in_bounds(c) || path.contains(&c) || taken.contains(&c)) {
+                        continue;
+                    }
+                    for k in 0..len {
+                        member[(i + k) % n] = true;
+                    }
+                    leader[i] = Some((pi, mirror, rot));
+                    taken.extend(extra);
+                    score += pat.weight;
+                    break 'patterns;
+                }
+            }
+        }
+    }
+
+    let entries = (0..n)
+        .filter_map(|i| match leader[i] {
+            Some((pat, mirror, rot)) => Some(Entry::Multi { pat, mirror, rot, at: i }),
+            None if member[i] => None,
+            None => Some(Entry::Single(i)),
+        })
+        .collect();
+    (entries, score)
+}
+
+/// Turn one entry of the plan into a placed shape.
+fn build_part(path: &[(i32, i32)], e: &Entry) -> Part {
+    let n = path.len();
+    let half = PIECE as f32 / 2.0;
+    let centre = |c: (i32, i32)| vec2(c.0 as f32 + 0.5, c.1 as f32 + 0.5) * PIECE as f32;
+    match *e {
+        Entry::Single(i) => {
+            let (back, fwd) = (dir_of(path[i], path[(i + n - 1) % n]), dir_of(path[i], path[(i + 1) % n]));
+            let (c, vb, vf) = (centre(path[i]), dvec(back), dvec(fwd));
+            if (back + 2) % 4 == fwd {
+                Part::new(vec![path[i]], vec![c + vb * half, c, c + vf * half], true)
+            } else {
+                // Quarter circle around the cell corner the road turns about.
+                let k = c + (vb + vf) * half;
+                let (e0, e1) = (c + vb * half - k, c + vf * half - k);
+                let a0 = e0.y.atan2(e0.x);
+                let mut da = e1.y.atan2(e1.x) - a0;
+                while da > std::f32::consts::PI { da -= std::f32::consts::TAU; }
+                while da < -std::f32::consts::PI { da += std::f32::consts::TAU; }
+                let line = (0..=16).map(|s| { let a = a0 + da * s as f32 / 16.0; k + vec2(a.cos(), a.sin()) * half }).collect();
+                Part::new(vec![path[i]], line, false)
+            }
+        }
+        Entry::Multi { pat, mirror, rot, at } => {
+            let pat = &PATTERNS[pat];
+            let c0 = path[at];
+            let place = |c: (i32, i32)| { let o = xform_cell(c, mirror, rot); (c0.0 + o.0, c0.1 + o.1) };
+            let cells: Vec<(i32, i32)> = pat.cells.iter().chain(pat.extra.iter()).map(|&c| place(c)).collect();
+            let line = (pat.line)()
+                .into_iter()
+                .map(|p| (vec2(c0.0 as f32 + 0.5, c0.1 as f32 + 0.5) + xform_vec(p - vec2(0.5, 0.5), mirror, rot)) * PIECE as f32)
+                .collect();
+            let mut part = Part::new(cells, line, false);
+            part.style = pat.style;
+            part.pit_side = if mirror { -1.0 } else { 1.0 };
+            part
+        }
+    }
+}
+
+/// Is the loop going straight through this cell?
+fn is_straight(path: &[(i32, i32)], i: usize) -> bool {
+    let n = path.len();
+    (dir_of(path[i], path[(i + n - 1) % n]) + 2) % 4 == dir_of(path[i], path[(i + 1) % n])
+}
+
+/// Which way a path step goes, as a direction number.
+fn dir_of(from: (i32, i32), to: (i32, i32)) -> usize {
+    DIRS.iter().position(|&d| d == (to.0 - from.0, to.1 - from.1)).unwrap()
+}
+
+fn dvec(d: usize) -> Vec2 {
+    vec2(DIRS[d].0 as f32, DIRS[d].1 as f32)
+}
+
+/// Random closed loop of grid cells: start from a rectangle, then push random edges outwards
+/// or inwards into free cells to make it wander.
+fn random_loop() -> Vec<(i32, i32)> {
+    let mut path: Vec<(i32, i32)> = vec![];
+    let (x0, x1, y0, y1) = (1, COLS as i32 - 2, 1, ROWS as i32 - 2);
+    for x in x0..x1 {
+        path.push((x, y0));
+    }
+    for y in y0..y1 {
+        path.push((x1, y));
+    }
+    for x in (x0 + 1..=x1).rev() {
+        path.push((x, y1));
+    }
+    for y in (y0 + 1..=y1).rev() {
+        path.push((x0, y));
+    }
+
+    for _ in 0..rand::gen_range(16, 40) {
+        let i = rand::gen_range(0, path.len());
+        let (a, b) = (path[i], path[(i + 1) % path.len()]);
+        let d = dir_of(a, b);
+        let side = if rand::gen_range(0, 2) == 0 { 1 } else { 3 };
+        let (ox, oy) = DIRS[(d + side) % 4];
+        let (c1, c2) = ((a.0 + ox, a.1 + oy), (b.0 + ox, b.1 + oy));
+        let free = |c: (i32, i32)| c.0 >= 0 && c.1 >= 0 && c.0 < COLS as i32 && c.1 < ROWS as i32 && !path.contains(&c);
+        if free(c1) && free(c2) {
+            path.insert(i + 1, c1);
+            path.insert(i + 2, c2);
+        }
+    }
+    path
+}
+
+/// The shape of the land: gentle rolling everywhere, with hills and hollows on top. The road is
+/// laid onto this, so the road follows the ground and not the other way round.
+struct Land {
+    phases: (f32, f32, f32),
+    /// (centre, radius, height) of each smooth bump.
+    hills: Vec<(Vec2, f32, f32)>,
+    dips: Vec<(Vec2, f32, f32)>,
+}
+
+impl Land {
+    fn new() -> Self {
+        let bumps = |count: usize, rlo: f32, rhi: f32, hlo: f32, hhi: f32| -> Vec<(Vec2, f32, f32)> {
+            (0..count).map(|_| (vec2(rand::gen_range(0.0, SCREEN_W), rand::gen_range(0.0, SCREEN_H)), rand::gen_range(rlo, rhi), rand::gen_range(hlo, hhi))).collect()
+        };
+        Land {
+            phases: (rand::gen_range(0.0, 6.28f32), rand::gen_range(0.0, 6.28f32), rand::gen_range(0.0, 6.28f32)),
+            hills: bumps(rand::gen_range(8, 13), 100.0, 230.0, 40.0, 120.0),
+            dips: bumps(rand::gen_range(3, 6), 60.0, 130.0, 25.0, 55.0),
+        }
+    }
+
+    /// Ground height at a point if there were no road.
+    fn natural(&self, p: Vec2) -> f32 {
+        let (f1, f2, f3) = self.phases;
+        let broad = 20.0 * ((p.x * 0.007 + f1).sin() * (p.y * 0.010 + f2).cos() + 0.4 * (p.x * 0.019 + p.y * 0.011 + f3).sin()) + 8.0;
+        let bump = |&(c, r, h): &(Vec2, f32, f32)| {
+            let d = p.distance(c) / r;
+            if d < 1.0 { h * (1.0 - d * d) * (1.0 - d * d) } else { 0.0 }
+        };
+        let up = self.hills.iter().map(bump).sum::<f32>().min(110.0);
+        let down = self.dips.iter().map(bump).sum::<f32>().min(60.0);
+        (broad + up - down).max(-SLAB_DEPTH * 0.6)
+    }
+}
+
+// ---------------------------------------------------------------- the road as one smooth ribbon
+
+/// Spacing of the road's sample points (pixels).
+const STEP: f32 = 8.0;
+/// Size of the spatial-index buckets used for "what road is near here?" questions.
+const BUCKET: f32 = 64.0;
+
+/// Spatial index over the road's segments (sample i to sample i+1).
+struct Buckets {
+    cols: i32,
+    rows: i32,
+    cells: Vec<Vec<usize>>,
+}
+
+impl Buckets {
+    fn new(pos: &[Vec2]) -> Self {
+        // One spare ring of buckets round the map so slightly-outside points still work.
+        let cols = (SCREEN_W / BUCKET).ceil() as i32 + 2;
+        let rows = (SCREEN_H / BUCKET).ceil() as i32 + 2;
+        let mut b = Buckets { cols, rows, cells: vec![vec![]; (cols * rows) as usize] };
+        let n = pos.len();
+        for i in 0..n {
+            let (p, q) = (pos[i], pos[(i + 1) % n]);
+            let (lo, hi) = (b.cell(p.min(q)), b.cell(p.max(q)));
+            for cy in lo.1..=hi.1 {
+                for cx in lo.0..=hi.0 {
+                    b.cells[(cy * cols + cx) as usize].push(i);
+                }
+            }
+        }
+        b
+    }
+
+    fn cell(&self, p: Vec2) -> (i32, i32) {
+        (
+            (((p.x + BUCKET) / BUCKET).floor() as i32).clamp(0, self.cols - 1),
+            (((p.y + BUCKET) / BUCKET).floor() as i32).clamp(0, self.rows - 1),
+        )
+    }
+
+    /// Every segment that might come within `r` of `p`.
+    fn near(&self, p: Vec2, r: f32, out: &mut Vec<usize>) {
+        out.clear();
+        let (lo, hi) = (self.cell(p - Vec2::splat(r)), self.cell(p + Vec2::splat(r)));
+        for cy in lo.1..=hi.1 {
+            for cx in lo.0..=hi.0 {
+                out.extend_from_slice(&self.cells[(cy * self.cols + cx) as usize]);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
+/// The whole circuit as evenly spaced samples along one smooth closed centre line. Everything is
+/// built from this: the road surface, the barriers, the land blending into it and the physics,
+/// so they all agree with each other and there are no joins between pieces.
+struct Road {
+    pos: Vec<Vec2>,
+    nrm: Vec<Vec2>,
+    h: Vec<f32>,
+    /// Which shape each sample came from, and how far along that shape it is.
+    part: Vec<usize>,
+    local: Vec<f32>,
+    surface: Vec<Surface>,
+    buckets: Buckets,
+}
+
+impl Road {
+    fn n(&self) -> usize {
+        self.pos.len()
+    }
+
+    /// Closest point on segment `i`: (distance, t along the segment).
+    fn seg_dist(&self, p: Vec2, i: usize) -> (f32, f32) {
+        let (a, b) = (self.pos[i], self.pos[(i + 1) % self.n()]);
+        let ab = b - a;
+        let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+        (p.distance(a + ab * t), t)
+    }
+
+    /// Nearest point on the centre line: (distance, segment, t). Searches the buckets round `p`
+    /// first and only falls back to the whole loop when nothing is close.
+    fn nearest(&self, p: Vec2) -> (f32, usize, f32) {
+        let mut cand = vec![];
+        self.buckets.near(p, BUCKET, &mut cand);
+        let mut best = (f32::MAX, 0, 0.0);
+        for &i in &cand {
+            let (d, t) = self.seg_dist(p, i);
+            if d < best.0 {
+                best = (d, i, t);
+            }
+        }
+        if best.0 > BUCKET {
+            for i in 0..self.n() {
+                let (d, t) = self.seg_dist(p, i);
+                if d < best.0 {
+                    best = (d, i, t);
+                }
+            }
+        }
+        best
+    }
+
+    fn lerp_h(&self, i: usize, t: f32) -> f32 {
+        self.h[i] + (self.h[(i + 1) % self.n()] - self.h[i]) * t
+    }
+
+    fn lerp_nrm(&self, i: usize, t: f32) -> Vec2 {
+        (self.nrm[i] * (1.0 - t) + self.nrm[(i + 1) % self.n()] * t).normalize_or_zero()
+    }
+
+    /// Which shape a point on segment `i` belongs to, and how far along that shape it is.
+    fn part_at(&self, i: usize, t: f32) -> (usize, f32) {
+        let j = (i + 1) % self.n();
+        if self.part[i] == self.part[j] {
+            (self.part[i], self.local[i] + (self.local[j] - self.local[i]) * t)
+        } else if t < 0.5 {
+            (self.part[i], self.local[i] + STEP * t)
+        } else {
+            (self.part[j], (self.local[j] - STEP * (1.0 - t)).max(0.0))
+        }
+    }
+}
+
+/// Join all the shapes' centre lines, resample evenly, smooth out the joins between shapes and lay
+/// the result on the land.
+fn build_road(parts: &[Part], land: &Land) -> Road {
+    // 1. One dense polyline, remembering which shape each point came from.
+    let mut dense: Vec<(Vec2, usize, f32)> = vec![];
+    for (pi, part) in parts.iter().enumerate() {
+        for (k, &p) in part.line.iter().enumerate() {
+            if dense.last().map_or(false, |&(q, _, _)| q.distance(p) < 0.5) {
+                continue;
+            }
+            dense.push((p, pi, part.cum[k]));
+        }
+    }
+    if dense.len() > 2 && dense[0].0.distance(dense.last().unwrap().0) < 0.5 {
+        dense.pop();
+    }
+    let m = dense.len();
+    let mut dcum = vec![0.0f32];
+    for k in 0..m {
+        dcum.push(dcum[k] + dense[k].0.distance(dense[(k + 1) % m].0));
+    }
+    let total = dcum[m];
+
+    // 2. Evenly spaced samples.
+    let n = (total / STEP).round().max(8.0) as usize;
+    let (mut pos, mut part, mut local) = (vec![], vec![], vec![]);
+    let mut j = 0;
+    for k in 0..n {
+        let s = total * k as f32 / n as f32;
+        while j + 1 < m && dcum[j + 1] < s {
+            j += 1;
+        }
+        let (a, b) = (dense[j], dense[(j + 1) % m]);
+        let seg = (dcum[j + 1] - dcum[j]).max(1e-4);
+        let t = ((s - dcum[j]) / seg).clamp(0.0, 1.0);
+        pos.push(a.0 + (b.0 - a.0) * t);
+        if a.1 == b.1 {
+            part.push(a.1);
+            local.push(a.2 + (b.2 - a.2) * t);
+        } else {
+            // The segment crossing from one shape into the next belongs to the next one.
+            part.push(b.1);
+            local.push((b.2 - seg * (1.0 - t)).max(0.0));
+        }
+    }
+
+    // 3. Start at the middle of the start straight (shape 0).
+    let start = (0..n).filter(|&k| part[k] == 0).min_by(|&a, &b| (local[a] - 64.0).abs().partial_cmp(&(local[b] - 64.0).abs()).unwrap()).unwrap_or(0);
+    pos.rotate_left(start);
+    part.rotate_left(start);
+    local.rotate_left(start);
+
+    // 4. Gentle smoothing: rounds off the change in curvature where shapes meet, without
+    //    noticeably moving the road.
+    for _ in 0..12 {
+        let old = pos.clone();
+        for i in 0..n {
+            pos[i] = old[i] * 0.5 + (old[(i + n - 1) % n] + old[(i + 1) % n]) * 0.25;
+        }
+    }
+    let nrm: Vec<Vec2> = (0..n)
+        .map(|i| {
+            let d = (pos[(i + 1) % n] - pos[(i + n - 1) % n]).normalize();
+            vec2(-d.y, d.x)
+        })
+        .collect();
+
+    // 5. Heights: the ground under the road (averaged over a ring so little bumps do not matter),
+    //    smoothed, then relaxed so that it is never too steep along the road and neighbouring
+    //    stretches of road are never far apart in height.
+    let ring = |c: Vec2| {
+        let mut sum = land.natural(c);
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::TAU / 8.0;
+            sum += land.natural(c + vec2(a.cos(), a.sin()) * 40.0);
+        }
+        sum / 9.0
+    };
+    let mut h: Vec<f32> = pos.iter().map(|&p| ring(p).max(-2.0)).collect();
+    for _ in 0..50 {
+        let old = h.clone();
+        for i in 0..n {
+            h[i] = 0.5 * old[i] + 0.25 * (old[(i + n - 1) % n] + old[(i + 1) % n]);
+        }
+    }
+    let buckets = Buckets::new(&pos);
+    let mut pairs: Vec<(usize, usize, f32)> = vec![];
+    let mut cand = vec![];
+    for i in 0..n {
+        buckets.near(pos[i], 180.0, &mut cand);
+        for &j in &cand {
+            let gap = (i as i32 - j as i32).unsigned_abs() as usize;
+            let along = gap.min(n - gap) as f32 * STEP;
+            let d = pos[i].distance(pos[j]);
+            if j > i && along > 400.0 && d < 180.0 {
+                pairs.push((i, j, d));
+            }
+        }
+    }
+    let relax = |h: &mut Vec<f32>, i: usize, j: usize, max: f32| {
+        let d = h[j] - h[i];
+        if d.abs() > max {
+            let e = (d.abs() - max) * 0.5 * d.signum();
+            h[i] += e;
+            h[j] -= e;
+        }
+    };
+    for _ in 0..80 {
+        for i in 0..n {
+            relax(&mut h, i, (i + 1) % n, 0.2 * STEP);
+        }
+        for &(i, j, d) in &pairs {
+            relax(&mut h, i, j, 0.12 * d);
+        }
+    }
+    // A final light smooth takes the corners off any kinks the limits left behind.
+    for _ in 0..6 {
+        let old = h.clone();
+        for i in 0..n {
+            h[i] = 0.5 * old[i] + 0.25 * (old[(i + n - 1) % n] + old[(i + 1) % n]);
+        }
+    }
+
+    let surface = part.iter().map(|&p| parts[p].surface).collect();
+    Road { pos, nrm, h, part, local, surface, buckets }
+}
+
+// ---------------------------------------------------------------- land shaped around the road
+
+const GRID: f32 = 16.0; // spacing of the terrain's corner points
+const GCOLS: usize = SCREEN_W as usize / 16;
+const GROWS: usize = SCREEN_H as usize / 16;
+const WATER_H: f32 = -8.0; // water surface height
+/// How far down the slab of earth goes, shown in the cross-section along the front edge.
+const SLAB_DEPTH: f32 = 80.0;
+/// The land sits at the road's height out to here (just past the barriers)...
+const ROAD_FLAT: f32 = ROAD_HALF + BARRIER + 8.0;
+/// ...and eases back to its natural height over this much further.
+const ROAD_BLEND: f32 = 110.0;
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Height of the land at `p`: natural far from the road, settling smoothly onto the road (a touch
+/// below its surface) as it gets close. Where two stretches of road are near each other the land
+/// between them blends between their heights.
+fn land_height(p: Vec2, land: &Land, road: &Road, in_pit: bool) -> f32 {
+    let reach = ROAD_FLAT + ROAD_BLEND + if in_pit { 160.0 } else { 0.0 };
+    let mut cand = vec![];
+    road.buckets.near(p, reach, &mut cand);
+    let near: Vec<(f32, f32)> = cand
+        .iter()
+        .map(|&i| {
+            let (d, t) = road.seg_dist(p, i);
+            (d, road.lerp_h(i, t))
+        })
+        .filter(|&(d, _)| d < reach)
+        .collect();
+    let natural = land.natural(p);
+    let Some(dmin) = near.iter().map(|q| q.0).reduce(f32::min) else { return natural };
+    // Heights of nearby road, weighted towards the closest stretch.
+    let (mut sum, mut wsum) = (0.0, 0.0);
+    for &(d, h) in &near {
+        let w = (-(d * d - dmin * dmin) / (28.0 * 28.0)).exp();
+        sum += w * h;
+        wsum += w;
+    }
+    let road_h = sum / wsum;
+    let w = if in_pit { 1.0 } else { 1.0 - ease((dmin - ROAD_FLAT) / ROAD_BLEND) };
+    natural * (1.0 - w) + (road_h - 1.5) * w
+}
+
+// ---------------------------------------------------------------- mesh building
+
+/// Depth of a world point for the depth buffer: points further down the map (towards the
+/// camera) and higher up are nearer. The ratio matches the view's tilt, so every pixel ends up
+/// showing whatever is truly in front.
+pub fn depth_z(p: Vec2, h: f32) -> f32 {
+    ((p.y + 0.87 * h) - 350.0) / 700.0
+}
+
+fn vertex(v: Vec3, col: Color) -> Vertex {
+    let s = project3(vec2(v.x, v.y), v.z);
+    Vertex::new(s.x, s.y, depth_z(vec2(v.x, v.y), v.z), v.x / SCREEN_W, v.y / SCREEN_H, col)
+}
+
+/// Collects polygons into a few big meshes (each under the per-draw-call size limit) so the whole
+/// track draws in a handful of calls.
+struct Builder {
+    texture: Option<Texture2D>,
+    meshes: Vec<Mesh>,
+}
+
+impl Builder {
+    fn new(texture: Option<Texture2D>) -> Self {
+        Builder { texture, meshes: vec![] }
+    }
+
+    /// A flat polygon (3 or 4 corners, in order round the edge), all one colour.
+    fn poly(&mut self, v: &[Vec3], col: Color) {
+        let tris = (v.len() - 2) * 3;
+        if self.meshes.last().map_or(true, |m| m.vertices.len() + v.len() > 9000 || m.indices.len() + tris > 4800) {
+            self.meshes.push(Mesh { vertices: vec![], indices: vec![], texture: self.texture.clone() });
+        }
+        let m = self.meshes.last_mut().unwrap();
+        let base = m.vertices.len() as u16;
+        m.vertices.extend(v.iter().map(|&p| vertex(p, col)));
+        for k in 1..v.len() as u16 - 1 {
+            m.indices.extend([base, base + k, base + k + 1]);
+        }
+    }
+}
+
+const LIGHT: Vec3 = Vec3::new(-0.37, -0.46, 0.80);
+
+/// Brightness of a surface facing `normal` (1.0 for flat ground), shared by land and road so the
+/// two match where they meet.
+fn lighting(normal: Vec3) -> f32 {
+    let n = if normal.z < 0.0 { -normal } else { normal };
+    ((0.55 + 0.6 * n.normalize().dot(LIGHT.normalize()).max(0.0)) / 1.0).min(1.08)
+}
+
+/// Road surface and barriers.
+fn build_road_meshes(road: &Road, textured: &mut Builder, plain: &mut Builder) {
+    let n = road.n();
+    let out = ROAD_HALF + BARRIER;
+    let at = |i: usize, off: f32, dh: f32| {
+        let p = road.pos[i] + road.nrm[i] * off;
+        vec3(p.x, p.y, road.h[i] + dh)
+    };
+    let c = |r: u8, g: u8, b: u8| Color::from_rgba(r, g, b, 255);
+    let shade = |col: Color, k: f32| Color::new((col.r * k).min(1.0), (col.g * k).min(1.0), (col.b * k).min(1.0), 1.0);
+
+    for i in 0..n {
+        let j = (i + 1) % n;
+        // Road top, reaching just under the barriers so no gap can show.
+        let top = [at(i, -ROAD_HALF - 2.0, 0.0), at(i, ROAD_HALF + 2.0, 0.0), at(j, ROAD_HALF + 2.0, 0.0), at(j, -ROAD_HALF - 2.0, 0.0)];
+        let normal = (top[3] - top[0]).cross(top[1] - top[0]);
+        let lit = lighting(normal);
+        textured.poly(&top, Color::new(lit, lit, lit, 1.0));
+
+        // Striped tyre barriers, a stripe every 16px.
+        let stripe = if (i / 2) % 2 == 0 { c(205, 45, 45) } else { c(240, 240, 240) };
+        for side in [-1.0f32, 1.0] {
+            let (a, b) = (side * ROAD_HALF, side * out);
+            let face_in = 0.55 + 0.45 * (-side * (road.nrm[i].y)).max(0.0);
+            let face_out = 0.45 + 0.4 * (side * (road.nrm[i].y)).max(0.0);
+            plain.poly(&[at(i, a, 0.0), at(j, a, 0.0), at(j, a, WALL_H), at(i, a, WALL_H)], shade(stripe, face_in));
+            // The outer face reaches below the land so it always meets the ground.
+            plain.poly(&[at(i, b, -8.0), at(j, b, -8.0), at(j, b, WALL_H), at(i, b, WALL_H)], shade(stripe, face_out));
+            plain.poly(&[at(i, a, WALL_H), at(i, b, WALL_H), at(j, b, WALL_H), at(j, a, WALL_H)], stripe);
+        }
+    }
+}
+
+/// Low-poly terrain: the land is a mesh of triangles whose corners sit at different heights, so it
+/// rolls into hills and sinks into holes. Each triangle is lit flat, which gives the faceted look.
+/// Holes that dip below the water line fill with water. Near the road the land settles onto the
+/// road's own height, so the road lies in the ground rather than floating over it.
+fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Builder, plain: &mut Builder, water: &mut Builder) {
+    let in_pit_cell = |p: Vec2| {
+        let (cx, cy) = ((p.x / PIECE as f32).floor(), (p.y / PIECE as f32).floor());
+        cx >= 0.0 && cy >= 0.0 && (cx as usize) < COLS && (cy as usize) < ROWS && pit[cy as usize][cx as usize]
+    };
+
+    let mut hgt = vec![vec![0.0f32; GCOLS + 1]; GROWS + 1];
+    for vy in 0..=GROWS {
+        for vx in 0..=GCOLS {
+            let p = vec2(vx as f32 * GRID, vy as f32 * GRID);
+            hgt[vy][vx] = land_height(p, land, road, in_pit_cell(p));
+        }
+    }
+
+    for cy in 0..GROWS {
+        for cx in 0..GCOLS {
+            let (x0, y0) = (cx as f32 * GRID, cy as f32 * GRID);
+            let (x1, y1) = (x0 + GRID, y0 + GRID);
+            let a = vec3(x0, y0, hgt[cy][cx]);
+            let b = vec3(x1, y0, hgt[cy][cx + 1]);
+            let c = vec3(x1, y1, hgt[cy + 1][cx + 1]);
+            let d = vec3(x0, y1, hgt[cy + 1][cx]);
+            // Alternate the diagonal so the facets do not all lean the same way.
+            let tris = if (cx + cy) % 2 == 0 { [[a, b, c], [a, c, d]] } else { [[a, b, d], [b, c, d]] };
+            for t in tris {
+                let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize();
+                let avg = (t[0].z + t[1].z + t[2].z) / 3.0;
+                // Flat shading, with steep faces turning to bare earth and holes darkening.
+                let lit = lighting(normal);
+                let earth = ((1.0 - normal.z.abs()) * 2.2).clamp(0.0, 0.8);
+                let dark = if avg < WATER_H { 0.8 } else { 1.0 };
+                let k = lit * dark;
+                textured.poly(&t, Color::new(k * (1.0 - 0.1 * earth), k * (1.0 - 0.3 * earth), k * (1.0 - 0.5 * earth), 1.0));
+
+                // The part of this triangle that is below the water line becomes water.
+                let mut poly: Vec<Vec3> = vec![];
+                for i in 0..3 {
+                    let (p, q) = (t[i], t[(i + 1) % 3]);
+                    let (pin, qin) = (p.z <= WATER_H, q.z <= WATER_H);
+                    if pin {
+                        poly.push(vec3(p.x, p.y, WATER_H));
+                    }
+                    if pin != qin {
+                        let k = (WATER_H - p.z) / (q.z - p.z);
+                        poly.push(vec3(p.x + (q.x - p.x) * k, p.y + (q.y - p.y) * k, WATER_H));
+                    }
+                }
+                if poly.len() >= 3 {
+                    water.poly(&poly[..poly.len().min(4)], Color::new(0.2, 0.45, 0.7, 0.72));
+                }
+            }
+        }
+    }
+
+    // Cross-section: the map is a slab of earth, and the front edge is cut away to show the soil
+    // layers under the surface, following the shape of the land.
+    let strata = [
+        Color::from_rgba(78, 138, 58, 255),   // grass
+        Color::from_rgba(92, 62, 38, 255),    // topsoil
+        Color::from_rgba(152, 104, 66, 255),  // clay
+        Color::from_rgba(198, 172, 114, 255), // sand
+        Color::from_rgba(108, 108, 120, 255), // rock
+    ];
+    let wave = (rand::gen_range(0.0, 6.28f32), rand::gen_range(0.0, 6.28f32));
+    let layers = |x: f32, top: f32| {
+        let mut z = [top, top - 6.0, top - 26.0, -14.0 + 7.0 * (x * 0.012 + wave.0).sin(), -44.0 + 7.0 * (x * 0.017 + wave.1).sin(), -SLAB_DEPTH];
+        for i in 1..z.len() {
+            z[i] = z[i].min(z[i - 1]); // layers never poke above the one over them
+        }
+        z
+    };
+    let y = SCREEN_H;
+    for vx in 0..GCOLS {
+        let (x0, x1) = (vx as f32 * GRID, (vx + 1) as f32 * GRID);
+        let (za, zb) = (layers(x0, hgt[GROWS][vx]), layers(x1, hgt[GROWS][vx + 1]));
+        for (i, col) in strata.iter().enumerate() {
+            plain.poly(&[vec3(x0, y, za[i]), vec3(x1, y, zb[i]), vec3(x1, y, zb[i + 1]), vec3(x0, y, za[i + 1])], *col);
+        }
+    }
+}
+
+/// Small repeatable per-pixel noise in 0..1.
+fn hash01(x: usize, y: usize) -> f32 {
+    let mut h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263);
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    (h ^ (h >> 16)) as f32 / u32::MAX as f32
+}
+
+fn scale_px(c: [u8; 4], k: f32) -> [u8; 4] {
+    [(c[0] as f32 * k).min(255.0) as u8, (c[1] as f32 * k).min(255.0) as u8, (c[2] as f32 * k).min(255.0) as u8, 255]
+}
+
+fn mix_px(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
+    [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2]), 255]
+}
+
+/// Paint the top-down picture of the whole map once: grass, the road surface with its markings,
+/// a worn dirt shoulder fading out from the barriers, and pit lanes. The land and the road are
+/// both draped with this one image.
+fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Image {
+    let (w, hgt) = (SCREEN_W as usize, SCREEN_H as usize);
+    let road_pats: Vec<Vec<Pixels>> = Surface::ALL.iter().map(|&s| (0..3).map(|v| road_pattern(s, v)).collect()).collect();
+    let grass: Vec<Pixels> = (0..4).map(grass_pattern).collect();
+    let blocks = (w / PAT + 1) * (hgt / PAT + 1);
+    let variant: Vec<usize> = (0..blocks).map(|_| rand::gen_range(0, 100)).collect();
+    let var_at = |gx: usize, gy: usize| variant[(gy / PAT) * (w / PAT + 1) + gx / PAT];
+
+    // Nearest road segment for every pixel within reach of the road.
+    const REACH: f32 = ROAD_HALF + BARRIER + 40.0;
+    let mut best = vec![(f32::MAX, 0u32, 0.0f32); w * hgt];
+    let n = road.n();
+    for i in 0..n {
+        let (a, b) = (road.pos[i], road.pos[(i + 1) % n]);
+        let (lo, hi) = (a.min(b) - Vec2::splat(REACH), a.max(b) + Vec2::splat(REACH));
+        let (x0, x1) = (lo.x.max(0.0) as usize, (hi.x.ceil() as usize).min(w));
+        let (y0, y1) = (lo.y.max(0.0) as usize, (hi.y.ceil() as usize).min(hgt));
+        for gy in y0..y1 {
+            for gx in x0..x1 {
+                let (d, t) = road.seg_dist(vec2(gx as f32 + 0.5, gy as f32 + 0.5), i);
+                let slot = &mut best[gy * w + gx];
+                if d < slot.0 && d < REACH {
+                    *slot = (d, i as u32, t);
+                }
+            }
+        }
+    }
+
+    let mut img = Image::gen_image_color(w as u16, hgt as u16, BLACK);
+    let data = img.get_image_data_mut();
+    let soil = |gx: usize, gy: usize| rgb((122, 90, 56), 0).map(|v| v.saturating_sub((hash01(gx, gy) * 18.0) as u8));
+    for gy in 0..hgt {
+        for gx in 0..w {
+            let (px, py) = (gx % PAT, gy % PAT);
+            let v = var_at(gx, gy);
+            let grass_px = grass[if v < 85 { 0 } else { 1 + v % 3 }][py * PAT + px];
+            let (d, seg, t) = best[gy * w + gx];
+            let seg = seg as usize;
+            let p = vec2(gx as f32 + 0.5, gy as f32 + 0.5);
+
+            let px_col = if d < ROAD_HALF + 2.0 {
+                let (pi, along) = road.part_at(seg, t);
+                let part = &parts[pi];
+                let len = *part.cum.last().unwrap();
+                let i2 = (seg + 1) % n;
+                let q = road.pos[seg] + (road.pos[i2] - road.pos[seg]) * t;
+                let signed = (p - q).dot(road.lerp_nrm(seg, t));
+
+                // Surfaces change with a ragged edge instead of a straight cut.
+                let noise = hash01(gx / 2, gy / 2);
+                let mut surface = part.surface;
+                let prev = parts[(pi + parts.len() - 1) % parts.len()].surface;
+                let next = parts[(pi + 1) % parts.len()].surface;
+                if along < 32.0 && prev != surface && noise < 0.5 * (1.0 - along / 32.0) {
+                    surface = prev;
+                } else if len - along < 32.0 && next != surface && noise < 0.5 * (1.0 - (len - along) / 32.0) {
+                    surface = next;
+                }
+                let mut c = road_pats[surface.index()][v % 3][py * PAT + px];
+
+                if pi == 0 && (along - PIECE as f32 / 2.0).abs() < 12.0 {
+                    // Start line: a chequered strip across the middle of the start straight.
+                    c = if (gx / 8 + gy / 8) % 2 == 0 { [245, 245, 245, 255] } else { [20, 20, 20, 255] };
+                } else {
+                    match part.style {
+                        Style::Chevrons if signed.abs() < 24.0 && along > 20.0 && along < len - 20.0 && (along + signed.abs() * 0.9).rem_euclid(56.0) < 7.0 => c = [235, 235, 205, 255],
+                        Style::Rumble if along > len * 0.3 && along < len * 0.7 && (along / 6.0) as i32 % 2 == 0 => c = scale_px(c, 0.55),
+                        _ => {
+                            // Worn wheel tracks along loose surfaces.
+                            if surface != Surface::Asphalt && ((signed.abs() - 16.0).abs() < 4.0) && noise < 0.7 {
+                                c = scale_px(c, 0.88);
+                            }
+                        }
+                    }
+                    // Darker edges where the road meets the barriers.
+                    let edge = ((signed.abs() - (ROAD_HALF - 8.0)) / 8.0).clamp(0.0, 1.0);
+                    c = scale_px(c, 1.0 - 0.25 * edge);
+                }
+                c
+            } else if d < ROAD_HALF + BARRIER {
+                [50, 42, 34, 255]
+            } else {
+                // Pit lane (with garages) beside a pit straight.
+                let (tx, ty) = (gx / PIECE, gy / PIECE);
+                let pit = owner[ty][tx].map(|si| &parts[si]).filter(|part| part.style == Style::Pit).and_then(|part| {
+                    let (_, along, signed) = part.nearest(p);
+                    let len = *part.cum.last().unwrap();
+                    if along <= 20.0 || along >= len - 20.0 {
+                        return None;
+                    }
+                    let s2 = signed * part.pit_side;
+                    if (s2 - 128.0).abs() < 30.0 {
+                        Some(if (s2 - 128.0).abs() > 26.0 { [235, 235, 235, 255] } else { rgb((74, 74, 82), 4) })
+                    } else if s2 > 160.0 && s2 < 190.0 && (along as i32 % 56) < 46 {
+                        Some(if s2 > 182.0 { [110, 110, 125, 255] } else { rgb((170, 170, 182), 5) })
+                    } else {
+                        None
+                    }
+                });
+                match pit {
+                    Some(c) => c,
+                    None if d < REACH => {
+                        // A worn shoulder of bare earth that frays out into the grass.
+                        let t = (d - ROAD_HALF - BARRIER) / (REACH - ROAD_HALF - BARRIER);
+                        let wear = 1.0 - ease(t);
+                        if hash01(gx / 2, gy / 2) < wear * 0.95 {
+                            mix_px(grass_px, soil(gx, gy), 0.35 + 0.6 * wear)
+                        } else {
+                            grass_px
+                        }
+                    }
+                    None => grass_px,
+                }
+            };
+            data[gy * w + gx] = px_col;
+        }
+    }
+    img
+}
+
+/// Draws with the depth buffer on, using plain screen coordinates.
+struct DepthCamera;
+
+impl Camera for DepthCamera {
+    fn matrix(&self) -> Mat4 {
+        Mat4::orthographic_rh_gl(0.0, screen_width(), screen_height(), 0.0, -1.0, 1.0)
+    }
+    fn depth_enabled(&self) -> bool {
+        true
+    }
+    fn render_pass(&self) -> Option<RenderPass> {
+        None
+    }
+    fn viewport(&self) -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+}
+
+/// Draw a flat polygon in the world (for the cars), depth tested against the scene.
+pub fn draw_poly(v: &[Vec3], col: Color) {
+    let vertices: Vec<Vertex> = v.iter().map(|&p| vertex(p, col)).collect();
+    let indices: Vec<u16> = (1..v.len() as u16 - 1).flat_map(|k| [0, k, k + 1]).collect();
+    draw_mesh(&Mesh { vertices, indices, texture: None });
+}
+
+impl Track {
+    /// Build a fresh random circuit.
+    pub fn generate() -> Self {
+        // Try a number of random loops and keep the one that ended up with the most interesting
+        // big shapes.
+        let mut best: Option<(Vec<(i32, i32)>, Vec<Entry>, usize)> = None;
+        for _ in 0..30 {
+            let path = random_loop();
+            let (entries, score) = plan(&path);
+            let has_start = entries.iter().any(|e| matches!(e, Entry::Single(i) if is_straight(&path, *i)));
+            if has_start && best.as_ref().map_or(true, |b| score > b.2) {
+                best = Some((path, entries, score));
+            }
+        }
+        let (path, entries, _) = best.unwrap_or_else(|| {
+            // Fallback: a plain loop of single pieces (always has straights).
+            let path = random_loop();
+            let entries = (0..path.len()).map(Entry::Single).collect();
+            (path, entries, 0)
+        });
+        let mut parts: Vec<Part> = entries.iter().map(|e| build_part(&path, e)).collect();
+
+        // The start line goes on a random plain straight; rotate the loop so it comes first.
+        let straights: Vec<usize> = (0..parts.len()).filter(|&i| parts[i].plain_straight).collect();
+        let start = straights[rand::gen_range(0, straights.len())];
+        parts.rotate_left(start);
+
+        // Surface sections: a few runs of the same surface around the loop.
+        let m = parts.len();
+        let sections = rand::gen_range(3usize, 6);
+        let mut cur = Surface::Dirt;
+        let cuts: Vec<usize> = (0..sections).map(|s| s * m / sections + rand::gen_range(0, m / sections / 2 + 1)).collect();
+        for (i, part) in parts.iter_mut().enumerate() {
+            if cuts.contains(&i) {
+                let choices: Vec<Surface> = Surface::ALL.iter().copied().filter(|&s| s != cur).collect();
+                cur = choices[rand::gen_range(0, choices.len())];
+            }
+            part.surface = cur;
+        }
+        parts[0].surface = Surface::Asphalt; // the start piece is always paved
+        parts[m - 1].surface = Surface::Asphalt;
+
+        // Which shape owns each grid cell, and which cells hold a pit lane.
+        let mut owner: Vec<Vec<Option<usize>>> = vec![vec![None; COLS]; ROWS];
+        let mut pit_cells = vec![vec![false; COLS]; ROWS];
+        for (si, part) in parts.iter().enumerate() {
+            for &(cx, cy) in &part.cells {
+                owner[cy as usize][cx as usize] = Some(si);
+                pit_cells[cy as usize][cx as usize] |= part.style == Style::Pit;
+            }
+        }
+
+        // One smooth road laid on the land.
+        let land = Land::new();
+        let road = build_road(&parts, &land);
+
+        // Waypoints for the AI and lap counting: every 40px along the road from the start line.
+        let every = (40.0 / STEP) as usize;
+        let points: Vec<Vec2> = (0..road.n() / every).map(|k| road.pos[k * every]).collect();
+
+        let map = Texture2D::from_image(&paint_map(&parts, &road, &owner));
+        map.set_filter(FilterMode::Nearest);
+
+        let (mut textured, mut plain, mut water) = (Builder::new(Some(map)), Builder::new(None), Builder::new(None));
+        build_terrain(&land, &road, &pit_cells, &mut textured, &mut plain, &mut water);
+        build_road_meshes(&road, &mut textured, &mut plain);
+        let mut solid = textured.meshes;
+        solid.extend(plain.meshes);
+        Track { solid, water: water.meshes, road, points, half_width: 36.0 }
+    }
+
+    /// Closest point on the road's centre line: (distance, point, segment, t).
+    fn nearest(&self, p: Vec2) -> (f32, Vec2, usize, f32) {
+        let (d, i, t) = self.road.nearest(p);
+        let n = self.road.n();
+        let q = self.road.pos[i] + (self.road.pos[(i + 1) % n] - self.road.pos[i]) * t;
+        (d, q, i, t)
+    }
+
+    pub fn surface_at(&self, p: Vec2) -> Surface {
+        let (_, _, i, t) = self.nearest(p);
+        self.road.surface[if t < 0.5 { i } else { (i + 1) % self.road.n() }]
+    }
+
+    /// Keep `p` within `wall` pixels of the centre line (the barriers).
+    /// Returns the corrected position and, if the car hit the wall, the road's direction there.
+    pub fn constrain(&self, p: Vec2, wall: f32) -> (Vec2, Option<Vec2>) {
+        let (d, q, i, t) = self.nearest(p);
+        if d > wall {
+            let nrm = self.road.lerp_nrm(i, t);
+            (q + (p - q) / d * wall, Some(vec2(nrm.y, -nrm.x)))
+        } else {
+            (p, None)
+        }
+    }
+
+    pub fn on_track(&self, p: Vec2) -> bool {
+        self.nearest(p).0 <= self.half_width
+    }
+
+    /// Height of the road under `p`, smoothly interpolated along the road.
+    pub fn height_at(&self, p: Vec2) -> f32 {
+        let (_, _, i, t) = self.nearest(p);
+        self.road.lerp_h(i, t)
+    }
+
+    /// Uphill slope in the direction `dir` at `p` (positive = climbing, as height per pixel).
+    pub fn slope_at(&self, p: Vec2, dir: Vec2) -> f32 {
+        (self.height_at(p + dir * 8.0) - self.height_at(p - dir * 8.0)) / 16.0
+    }
+
+    /// Draw the whole scene with the depth buffer, so near hills, walls and cars hide whatever is
+    /// behind them pixel by pixel.
+    pub fn draw_scene(&self, cars: &[Car]) {
+        clear_background(Color::from_rgba(30, 62, 30, 255));
+        draw_rectangle(0.0, 0.0, screen_width(), project(vec2(0.0, 0.0)).0.y, Color::from_rgba(120, 170, 215, 255));
+
+        set_camera(&DepthCamera);
+        for m in &self.solid {
+            draw_mesh(m);
+        }
+        for car in cars {
+            car.draw(self);
+        }
+        for m in &self.water {
+            draw_mesh(m);
+        }
+        set_default_camera();
+    }
+}
