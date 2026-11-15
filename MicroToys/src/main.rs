@@ -57,6 +57,8 @@ struct Game {
     race_no: u32,
     next_place: usize,
     last_prize: u32,
+    /// Car indices in finishing order, fixed when the player finishes (shown on the results screen).
+    race_order: Vec<usize>,
     fx: fx::Fx,
     /// The track was replaced and its meshes need uploading.
     track_dirty: bool,
@@ -273,6 +275,7 @@ impl Game {
             race_no: 0,
             next_place: 1,
             last_prize: 0,
+            race_order: vec![],
             fx: fx::Fx::new(),
             track_dirty: true,
             menu: Some(0),
@@ -702,10 +705,11 @@ impl Game {
         if let Some(place) = self.cars[0].place {
             // End once the player has finished; award cash by finish order.
             self.last_prize = PRIZES[(place - 1).min(PRIZES.len() - 1)];
+            self.race_order = self.standings();
             if let (Mode::Career, Some(cup)) = (self.mode, self.career.active) {
                 self.last_prize = career::prize(cup, place);
                 // Championship points for everyone by their current race order.
-                for (rank, &car) in self.standings().iter().enumerate() {
+                for (rank, &car) in self.race_order.clone().iter().enumerate() {
                     self.career.points[car] += career::POINTS[rank.min(career::POINTS.len() - 1)];
                 }
                 self.career.race += 1;
@@ -744,6 +748,16 @@ impl Game {
         for (row, &car) in self.career.order().iter().enumerate() {
             let s = format!("{}.  {:<10} {:>3} pts", row + 1, names[car], self.career.points[car]);
             out.push(Hud::CenterAt { s, y: y0 + 40.0 * row as f32, size: 32.0, col: cols[car] });
+        }
+    }
+
+    /// Results of the race just finished: one row per car in finishing order, left edge at `x`.
+    fn race_table(&self, out: &mut Vec<Hud>, x: f32, y0: f32) {
+        let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
+        let cols = [GREEN, RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
+        for (row, &car) in self.race_order.iter().enumerate() {
+            let s = format!("{}.  {}", row + 1, names[car]);
+            out.push(Hud::Text { s, x, y: y0 + 40.0 * row as f32, size: 32.0, col: cols[car] });
         }
     }
 
@@ -807,8 +821,19 @@ impl Game {
                 out.push(Hud::Center { s: format!("Finished {}!  +${}", self.cars[0].place.unwrap_or(4), self.last_prize), size: 48.0 });
                 let last = career_cup.is_some_and(|c| self.career.race >= CUPS[c].races);
                 if career_cup.is_some() {
-                    out.push(Hud::CenterAt { s: "Cup standings".into(), y: 270.0, size: 30.0, col: YELLOW });
-                    self.career_table(&mut out, 320.0);
+                    let mid = SCREEN_W / 2.0;
+                    out.push(Hud::Text { s: "Race result".into(), x: mid - 400.0, y: 270.0, size: 30.0, col: YELLOW });
+                    self.race_table(&mut out, mid - 400.0, 320.0);
+                    out.push(Hud::Text { s: "Cup standings".into(), x: mid + 20.0, y: 270.0, size: 30.0, col: YELLOW });
+                    for (row, &car) in self.career.order().iter().enumerate() {
+                        let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
+                        let cols = [GREEN, RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
+                        let s = format!("{}.  {:<10} {:>3} pts", row + 1, names[car], self.career.points[car]);
+                        out.push(Hud::Text { s, x: mid + 20.0, y: 320.0 + 40.0 * row as f32, size: 32.0, col: cols[car] });
+                    }
+                } else {
+                    out.push(Hud::CenterAt { s: "Race result".into(), y: 270.0, size: 30.0, col: YELLOW });
+                    self.race_table(&mut out, SCREEN_W / 2.0 - 100.0, 320.0);
                 }
                 let label = if last { "Cup Results" } else { "Continue to Shop" };
                 out.push(Hud::Button { y: by, w: NEXT_BTN.1, h: NEXT_BTN.2, label: label.into(), col: Color::new(0.15, 0.45, 0.9, 1.0), selected: true });

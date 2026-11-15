@@ -84,10 +84,10 @@ impl Car {
     }
 
     fn accel(&self) -> f32 {
-        140.0 * (1.0 + 0.12 * self.upgrades.accel as f32)
+        125.0 * (1.0 + 0.12 * self.upgrades.accel as f32)
     }
     pub fn top_speed(&self) -> f32 {
-        230.0 * (1.0 + 0.06 * self.upgrades.top_speed as f32)
+        200.0 * (1.0 + 0.06 * self.upgrades.top_speed as f32)
     }
     fn turn_rate(&self) -> f32 {
         2.6 * (1.0 + 0.10 * self.upgrades.tires as f32)
@@ -164,6 +164,9 @@ impl Car {
         let grip = if self.air { 0.0 } else { (self.speed / 80.0).clamp(0.0, 1.0) * surf_grip };
         self.angle += steer * self.turn_rate() * grip * dt;
         self.steer = steer;
+        if self.air {
+            self.spin = 0.0; // no turning in the air
+        }
         self.angle += self.spin * dt;
         self.spin *= (1.0 - 4.0 * dt).max(0.0);
         self.pos += (vec2(self.angle.cos(), self.angle.sin()) * self.speed + self.knock) * dt;
@@ -176,7 +179,7 @@ impl Car {
         self.pos = p;
         let seg = track.follow(self.pos, Some(seg));
         self.seg = Some(seg);
-        if let Some(along) = wall {
+        if let Some(along) = wall.filter(|_| !self.air) {
             self.speed *= 1.0 - 1.5 * dt;
             let heading = vec2(self.angle.cos(), self.angle.sin());
             let along = if along.dot(heading) < 0.0 { -along } else { along };
@@ -225,9 +228,14 @@ impl Car {
         // Look a few waypoints ahead so cutting a corner or flying over one cannot stall the lap.
         let n = track.points.len();
         let mut hit = None;
-        for k in 0..6 {
+        // Rivals only ever take the waypoint they are aiming at, so they do not cut corners early.
+        let look = if self.is_player { 6 } else { 1 };
+        // The finish line is waypoint 0: it only counts once the car is actually past it.
+        let finish_dir = (track.points[1] - track.points[0]).normalize_or_zero();
+        for k in 0..look {
             let wp = (self.next_wp + k) % n;
-            if self.pos.distance(track.points[wp]) < WAYPOINT_RADIUS * (1.0 + k as f32 * 0.5) {
+            let past_line = wp != 0 || (self.pos - track.points[0]).dot(finish_dir) >= 0.0;
+            if past_line && self.pos.distance(track.points[wp]) < WAYPOINT_RADIUS * (1.0 + k as f32 * 0.5) {
                 hit = Some(k);
             }
         }
