@@ -542,6 +542,8 @@ impl Land {
 
 // ---------------------------------------------------------------- the road as one smooth ribbon
 
+/// Tallest jump ramp added to the road's height.
+const RAMP_H_MAX: f32 = 26.0;
 /// Spacing of the road's sample points (pixels).
 const STEP: f32 = 8.0;
 /// Size of the spatial-index buckets used for "what road is near here?" questions.
@@ -790,11 +792,35 @@ fn build_road(parts: &[Part], land: &Land) -> Road {
         }
     }
 
+    // 5b. Keep the road on screen: a stretch near the back of the map must not be lifted so high
+    //     that it (or its barriers, or a ramp on it) rides off the top of the window. The ceiling
+    //     is applied, then the road is re-smoothed so it does not form a cliff, and re-applied.
+    const TOP_MARGIN: f32 = 44.0;
+    let ceiling: Vec<f32> = pos
+        .iter()
+        .map(|&p| {
+            let (s, scale) = project(p);
+            (s.y - TOP_MARGIN) / scale - WALL_H - RAMP_H_MAX
+        })
+        .collect();
+    for _ in 0..40 {
+        for i in 0..n {
+            h[i] = h[i].min(ceiling[i]);
+        }
+        let old = h.clone();
+        for i in 0..n {
+            h[i] = 0.5 * old[i] + 0.25 * (old[(i + n - 1) % n] + old[(i + 1) % n]);
+        }
+    }
+    for i in 0..n {
+        h[i] = h[i].min(ceiling[i]);
+    }
+
     // 6. Jump ramps: a gentle wedge up followed by a sharp drop, on long straight runs well away
     //    from the start line. Added last so the smoothing above does not flatten them.
     const RAMP_LEN: usize = 12;
     const RAMP_DROP: usize = 5;
-    const RAMP_H: f32 = 26.0;
+    const RAMP_H: f32 = RAMP_H_MAX;
     let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
     let straight_run = |i: usize| {
         let d0 = dir(i);
