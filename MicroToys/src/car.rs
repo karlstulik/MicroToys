@@ -86,7 +86,7 @@ impl Car {
     fn accel(&self) -> f32 {
         140.0 * (1.0 + 0.12 * self.upgrades.accel as f32)
     }
-    fn top_speed(&self) -> f32 {
+    pub fn top_speed(&self) -> f32 {
         230.0 * (1.0 + 0.06 * self.upgrades.top_speed as f32)
     }
     fn turn_rate(&self) -> f32 {
@@ -222,11 +222,22 @@ impl Car {
         self.roll += (target_roll - self.roll) * k;
 
         // Waypoint / lap tracking.
-        if self.pos.distance(track.points[self.next_wp]) < WAYPOINT_RADIUS {
-            if self.next_wp == 0 {
-                self.lap += 1;
+        // Look a few waypoints ahead so cutting a corner or flying over one cannot stall the lap.
+        let n = track.points.len();
+        let mut hit = None;
+        for k in 0..6 {
+            let wp = (self.next_wp + k) % n;
+            if self.pos.distance(track.points[wp]) < WAYPOINT_RADIUS * (1.0 + k as f32 * 0.5) {
+                hit = Some(k);
             }
-            self.next_wp = (self.next_wp + 1) % track.points.len();
+        }
+        if let Some(k) = hit {
+            for _ in 0..=k {
+                if self.next_wp == 0 {
+                    self.lap += 1;
+                }
+                self.next_wp = (self.next_wp + 1) % n;
+            }
         }
     }
 

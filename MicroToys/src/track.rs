@@ -88,7 +88,7 @@ impl Surface {
     pub fn handling(self) -> (f32, f32, f32) {
         match self {
             Surface::Dirt => (1.0, 1.0, 1.0),
-            Surface::Sand => (0.4, 0.4, 0.65), // deep sand: nearly bogs the car down
+            Surface::Sand => (0.65, 0.65, 0.8), // soft sand: slows the car without bogging it down
             Surface::Mud => (0.7, 0.75, 0.9),
             Surface::Asphalt => (1.3, 1.35, 1.2),
         }

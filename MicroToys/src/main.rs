@@ -1,6 +1,7 @@
 mod car;
 mod fx;
 mod gfx;
+mod sfx;
 mod track;
 
 use bevy::asset::RenderAssetUsages;
@@ -44,6 +45,8 @@ struct Game {
     menu: Option<usize>,
     /// The menu items only appear once a key has been pressed on the title screen.
     menu_open: bool,
+    /// The game is paused (Esc); nothing advances and progress is kept.
+    paused: bool,
     /// The Options sub-menu is showing instead of the main menu.
     options: bool,
     /// Chosen display mode (index into DISPLAY_MODES), applied to the window by `game_update`.
@@ -54,6 +57,8 @@ struct Game {
     /// Mouse position in game (UI) pixels, and whether the left button was clicked this frame.
     mouse: Option<Vec2>,
     click: bool,
+    /// Sounds queued by the game logic, played by `play_sfx`.
+    sfx: Vec<sfx::Sfx>,
 }
 
 const CARD_W: f32 = 230.0;
@@ -86,8 +91,6 @@ fn shop_hit(p: Vec2) -> Option<usize> {
     in_centered_rect(p, RACE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some(4)
 }
 
-/// Testing aid: cash a new game starts with, and the game then opens in the shop. Set to 0 to disable.
-const TEST_START_MONEY: u32 = 10000;
 const MENU_ITEMS: [&str; 3] = ["New Game", "Options", "Quit"];
 const DISPLAY_MODES: [&str; 3] = ["Windowed", "Borderless Fullscreen", "Exclusive Fullscreen"];
 
@@ -221,12 +224,14 @@ impl Game {
             track_dirty: true,
             menu: Some(0),
             menu_open: false,
+            paused: false,
             options: false,
             display: 0,
             display_dirty: false,
             shop_sel: 0,
             mouse: None,
             click: false,
+            sfx: vec![],
         };
         g.start_race();
         g
@@ -243,15 +248,10 @@ impl Game {
     fn new_game(&mut self) {
         self.menu = None;
         self.upgrades = Upgrades::default();
-        self.money = TEST_START_MONEY;
+        self.money = 0;
         self.race_no = 0;
         self.last_prize = 0;
         self.start_race();
-        if TEST_START_MONEY > 0 {
-            // Testing: open straight in the shop (the cars are already placed for the first race).
-            self.state = State::Shop;
-            self.shop_sel = 0;
-        }
     }
 
     /// Menu input plus the demo race. Returns true when the player chose Quit.
@@ -339,14 +339,22 @@ impl Game {
 
     /// Returns true when the game should quit.
     fn update(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
-        if keys.just_pressed(KeyCode::F5) {
-            self.start_race(); // F5: new random map, race restarts
+        // F5 (new random map) only works behind the menu, never during a started game.
+        if self.menu.is_some() && keys.just_pressed(KeyCode::F5) {
+            self.start_race();
         }
         if let Some(sel) = self.menu {
             return self.update_menu(sel, dt, keys);
         }
         if keys.just_pressed(KeyCode::Escape) {
-            self.open_menu();
+            self.paused = !self.paused; // pause / resume, progress is kept
+            return false;
+        }
+        if self.paused {
+            if keys.just_pressed(KeyCode::KeyQ) {
+                self.paused = false;
+                self.open_menu(); // quit to the main menu (progress is lost)
+            }
             return false;
         }
         match self.state {
@@ -422,6 +430,11 @@ impl Game {
         false
     }
 
+    /// How loud a sound at `at` is: full at the player's car, fading with distance.
+    fn loudness(&self, at: Vec2) -> f32 {
+        1.0 / (1.0 + self.cars[0].pos.distance(at) / 150.0)
+    }
+
     fn cost(&self, level: u32) -> u32 {
         200 * (level + 1)
     }
@@ -430,7 +443,11 @@ impl Game {
         let throttle = if keys.pressed(KeyCode::ArrowUp) { 1.0 } else { 0.0 };
         let steer = keys.pressed(KeyCode::ArrowRight) as i32 as f32 - keys.pressed(KeyCode::ArrowLeft) as i32 as f32;
         if keys.just_pressed(KeyCode::Space) {
+            let before = self.cars[0].nitro_charges;
             self.cars[0].use_nitro();
+            if self.cars[0].nitro_charges < before {
+                self.sfx.push(sfx::Sfx::Nitro { vol: 1.0 });
+            }
         }
         let demo = self.menu.is_some();
 
@@ -444,6 +461,8 @@ impl Game {
                 self.cars[i].update(dt, t, s, &self.track);
                 if (i != 0 || demo) && self.cars[i].nitro_charges > 0 && rand::gen_range(0.0, 1.0) < 0.004 {
                     self.cars[i].use_nitro();
+                    let vol = self.loudness(self.cars[i].pos);
+                    self.sfx.push(sfx::Sfx::Nitro { vol });
                 }
                 if self.cars[i].lap >= LAPS {
                     self.cars[i].place = Some(self.next_place);
@@ -451,7 +470,15 @@ impl Game {
                 }
             }
         }
+        for i in 0..self.cars.len() {
+            if self.cars[i].landed {
+                let vol = self.loudness(self.cars[i].pos);
+                self.sfx.push(sfx::Sfx::Land { vol });
+            }
+        }
         for (at, strength) in collide(&mut self.cars) {
+            let vol = self.loudness(at);
+            self.sfx.push(sfx::Sfx::Crash { strength, vol });
             let z = self.track.height_at(at);
             let col = Color::from_rgba(215, 205, 190, 255);
             self.fx.burst(at, z + 3.0, strength * 3.0, col);
@@ -492,7 +519,7 @@ impl Game {
             if !self.menu_open {
                 return out; // just the race until a key is pressed
             }
-            out.push(Hud::Dim(0.35));
+            out.push(Hud::Dim(0.75));
             out.push(Hud::CenterAt { s: "MicroToys".into(), y: 280.0, size: 110.0, col: YELLOW });
             let items: Vec<String> = if self.options {
                 let mut v: Vec<String> = DISPLAY_MODES.iter().enumerate().map(|(i, m)| if i == self.display { format!("{} (on)", m) } else { m.to_string() }).collect();
@@ -512,6 +539,13 @@ impl Game {
             return out;
         }
         let t = |s: String, x: f32, y: f32, size: f32, col: Color| Hud::Text { s, x, y, size, col };
+        if self.paused {
+            out.push(Hud::Dim(0.75));
+            out.push(Hud::CenterAt { s: "PAUSED".into(), y: 360.0, size: 90.0, col: YELLOW });
+            out.push(Hud::CenterAt { s: "Esc: resume".into(), y: 440.0, size: 36.0, col: WHITE });
+            out.push(Hud::CenterAt { s: "Q: quit to main menu".into(), y: 490.0, size: 28.0, col: LIGHTGRAY });
+            return out;
+        }
         let player = &self.cars[0];
         let order = self.standings();
         let pos = order.iter().position(|&i| i == 0).unwrap() + 1;
@@ -576,8 +610,9 @@ impl Game {
 
 /// The scene is drawn in screen pixels with y flipped, so the camera sits at the window's top-left
 /// corner and looks down -z. Depth comes from each vertex's z (see `track::depth_z`).
-fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>, audio: ResMut<Assets<AudioSource>>) {
     let triangle = images.add(triangle_image());
+    sfx::setup(commands.reborrow(), audio, game.cars.len());
     commands.insert_resource(Icons([0, 1, 2, 3].map(|k| images.add(icon_image(k)))));
     commands.spawn((
         Camera3d::default(),
@@ -637,6 +672,38 @@ struct MiniMap;
 struct MiniDot(usize);
 
 /// A small top-down picture of the circuit, cut from the land picture.
+/// Queued one-shots and the per-car engine loops.
+fn play_sfx(mut commands: Commands, mut game: ResMut<Game>, sounds: Res<sfx::Sounds>, mut engines: Query<(&sfx::Engine, &mut AudioSink), Without<sfx::Puddle>>, mut puddles: Query<(&sfx::Puddle, &mut AudioSink), Without<sfx::Engine>>) {
+    // Quiet behind the menu; silent in the shop and results screens.
+    let master = if game.menu.is_some() { 0.4 } else { 1.0 };
+    let racing = matches!(game.state, State::Countdown(_) | State::Race) && !game.paused;
+    let events = std::mem::take(&mut game.sfx);
+    if racing {
+        sfx::play(&mut commands, &sounds, events, master);
+    }
+    for (e, mut sink) in &mut engines {
+        let Some(car) = game.cars.get(e.0) else { continue };
+        let revving = matches!(game.state, State::Countdown(_));
+        let (frac, loud) = if !racing || car.place.is_some() && car.speed < 1.0 {
+            (0.0, 0.0)
+        } else if revving {
+            (if e.0 == 0 { 0.15 } else { 0.1 }, 0.5)
+        } else {
+            (car.speed / car.top_speed(), 1.0)
+        };
+        let base = if car.is_player && game.menu.is_none() { 0.35 } else { 0.12 };
+        let near = if car.is_player { 1.0 } else { game.loudness(car.pos) };
+        sfx::set_engine(&mut sink, frac, base * loud * master * near);
+    }
+    for (e, mut sink) in &mut puddles {
+        let Some(car) = game.cars.get(e.0) else { continue };
+        let wet = racing && !car.air && game.track.in_puddle(car.pos);
+        let frac = car.speed / car.top_speed();
+        let loud = if wet { (frac * 0.5).min(0.45) * if e.0 == 0 { 1.0 } else { 0.5 * game.loudness(car.pos) } * master } else { 0.0 };
+        sfx::set_splash(&mut sink, frac, loud);
+    }
+}
+
 fn minimap_image(t: &Track) -> Image {
     let off = (MINI_LO - LAND_ORIGIN).as_uvec2();
     let size = (MINI_HI - MINI_LO).as_uvec2() / MINI_DOWN as u32;
@@ -973,7 +1040,7 @@ fn main() {
     }))
     .insert_resource(Game::new())
     .add_systems(Startup, setup)
-    .add_systems(Update, (game_update, fit_view, sync_track, render_dynamic, hud, minimap, shot).chain());
+    .add_systems(Update, (game_update, fit_view, sync_track, render_dynamic, hud, minimap, play_sfx, shot).chain());
     if let Some(path) = env("MICROTOYS_SHOT") {
         app.insert_resource(Shot { path, frame: env("MICROTOYS_FRAMES").and_then(|s| s.parse().ok()).unwrap_or(60) });
     }
