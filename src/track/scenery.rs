@@ -8,7 +8,8 @@
 
 use super::{
     depth_z, ease, hash01, lighting, project3, Builder, Part, Road, Style, BARRIER, GCOLS, GRID,
-    GROWS, LAND_ORIGIN, STEP, WATER_H,
+    GROWS, LAND_H, LAND_ORIGIN, LAND_VIEW_H, LAND_VIEW_W, LAND_W, SCREEN_H, SCREEN_W, STEP,
+    WATER_H,
 };
 use crate::gfx::{rng as rand, Color};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
@@ -493,6 +494,12 @@ enum Prop {
         c: Vec2,
         h: f32,
     },
+    /// A motorboat or sailing boat afloat, bow pointing along `r.f`.
+    Boat {
+        r: Rect,
+        hull: Color,
+        sail: bool,
+    },
 }
 
 pub(super) struct Scenery {
@@ -507,13 +514,21 @@ struct Planner<'a> {
     ti: usize,
 }
 
-/// Is a thing of this size on screen at all (the window is 1024 x 896)?
+/// World x range of the land, kept a little in from its edges.
+const LX: (f32, f32) = (LAND_ORIGIN.x + 24.0, LAND_ORIGIN.x + LAND_W as f32 - 24.0);
+/// World y range of the land, kept a little in from its edges.
+const LY: (f32, f32) = (LAND_ORIGIN.y + 24.0, LAND_ORIGIN.y + LAND_H as f32 - 24.0);
+
+/// Is a thing of this size on screen at all, in the widest view a window can show (the camera
+/// never shows past the drawn land)?
 fn visible(c: Vec2, z: f32, rad: f32, h: f32) -> bool {
     let s = project3(c, z);
-    s.x > -rad * 0.9 - 12.0
-        && s.x < 1036.0 + rad * 0.9
-        && s.y - h * 0.85 < 906.0
-        && s.y + rad * 0.5 > -20.0
+    let (hw, hh) = (LAND_VIEW_W / 2.0, LAND_VIEW_H / 2.0);
+    let (cx, cy) = (SCREEN_W / 2.0, SCREEN_H / 2.0);
+    s.x > cx - hw - rad * 0.9 - 12.0
+        && s.x < cx + hw + rad * 0.9 + 12.0
+        && s.y - h * 0.85 < cy + hh + 10.0
+        && s.y + rad * 0.5 > cy - hh - 20.0
 }
 
 impl<'a> Planner<'a> {
@@ -905,11 +920,11 @@ impl<'a> Planner<'a> {
 
     fn parking(&mut self, hgt: &mut [Vec<f32>], count: usize) {
         let mut placed = 0;
-        for _ in 0..400 {
+        for _ in 0..800 {
             if placed >= count {
                 break;
             }
-            let mut r = self.random_rect(rf(70.0, 120.0), 46.0, (-40.0, 1060.0), (-100.0, 1380.0));
+            let mut r = self.random_rect(rf(70.0, 120.0), 46.0, LX, LY);
             r.hw = (r.hw / 16.0).floor() * 16.0;
             let (lo, hi) = extent(hgt, &r);
             if hi - lo > 26.0 || !self.dry(hgt, &r) || !self.fits(hgt, &r, 8.0, 112.0, 14.0) {
@@ -933,10 +948,14 @@ impl<'a> Planner<'a> {
         }
     }
 
-    fn city(&mut self, hgt: &mut [Vec<f32>]) {
-        for _ in 0..300 {
+    fn city(&mut self, hgt: &mut [Vec<f32>], count: usize) {
+        let mut placed = 0;
+        for _ in 0..600 {
+            if placed >= count {
+                return;
+            }
             let mut r = Rect::new(
-                vec2(rf(-30.0, 1000.0), rf(-130.0, 90.0)),
+                vec2(rf(LX.0 + 150.0, LX.1 - 150.0), rf(-130.0, 90.0)),
                 vec2(1.0, 0.0),
                 vec2(0.0, 1.0),
                 rf(150.0, 210.0),
@@ -983,22 +1002,17 @@ impl<'a> Planner<'a> {
                 }
                 x += rf(40.0, 52.0);
             }
-            return;
+            placed += 1;
         }
     }
 
     fn village(&mut self, hgt: &mut [Vec<f32>], count: usize) {
         let mut placed = 0;
-        for _ in 0..400 {
+        for _ in 0..1200 {
             if placed >= count {
                 break;
             }
-            let r = self.random_rect(
-                rf(80.0, 105.0),
-                rf(55.0, 70.0),
-                (-40.0, 1060.0),
-                (-80.0, 1380.0),
-            );
+            let r = self.random_rect(rf(80.0, 105.0), rf(55.0, 70.0), LX, LY);
             let (lo, hi) = extent(hgt, &r);
             if hi - lo > 30.0 || !self.dry(hgt, &r) || !self.fits(hgt, &r, 24.0, 112.0, 8.0) {
                 continue;
@@ -1073,11 +1087,11 @@ impl<'a> Planner<'a> {
 
     fn turbines(&mut self, hgt: &Hgt, count: usize) {
         let mut placed = 0;
-        for _ in 0..300 {
+        for _ in 0..600 {
             if placed >= count {
                 break;
             }
-            let c = vec2(rf(-60.0, 1080.0), rf(-120.0, 120.0));
+            let c = vec2(rf(LX.0, LX.1), rf(-200.0, 200.0));
             let r = Rect::square(c, 9.0);
             if self.fits(hgt, &r, 95.0, 110.0, 40.0) {
                 self.place(
@@ -1095,9 +1109,9 @@ impl<'a> Planner<'a> {
 
     fn mountains(&mut self, hgt: &Hgt) {
         let mesa = self.ti == 2;
-        for _ in 0..90 {
+        for _ in 0..220 {
             let (r, h) = (rf(90.0, 200.0), rf(90.0, 230.0));
-            let c = vec2(rf(-120.0, 1150.0), rf(-170.0, -10.0));
+            let c = vec2(rf(LX.0 - 60.0, LX.1 + 60.0), rf(-170.0, -10.0));
             let rect = Rect::square(c, r * 0.6);
             let (_, hi) = extent(hgt, &rect);
             if !visible(c, hi, r, h) || self.road.nearest(c).0 < r * 0.6 + 120.0 {
@@ -1122,14 +1136,46 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// Motorboats and sailing boats out on open water.
+    fn boats(&mut self, hgt: &Hgt, count: usize) {
+        let mut placed = 0;
+        for _ in 0..1500 {
+            if placed >= count {
+                break;
+            }
+            let c = vec2(rf(LX.0, LX.1), rf(LY.0, LY.1));
+            let a = rf(0.0, TAU);
+            let f = vec2(a.cos(), a.sin());
+            let len = rf(9.0, 17.0);
+            let r = Rect::new(c, f, vec2(-f.y, f.x), len, len * 0.38);
+            // Afloat in water deep enough that no part of it touches the bottom.
+            let wide = Rect::new(c, r.f, r.s, r.hw + 8.0, r.hd + 8.0);
+            if extent(hgt, &wide).1 > WATER_H - 3.0 || !visible(c, WATER_H, len, 12.0) {
+                continue;
+            }
+            if self.used.iter().any(|u| overlaps(u, &r, 18.0)) || !self.clear(&r, 70.0) {
+                continue;
+            }
+            self.place(
+                r,
+                Prop::Boat {
+                    r,
+                    hull: pal(&BRIGHT, ri(0, BRIGHT.len())),
+                    sail: ri(0, 3) == 0,
+                },
+            );
+            placed += 1;
+        }
+    }
+
     /// Forests, single trees, bushes, cacti and boulders, thickest in clumps.
     fn scatter(&mut self, hgt: &Hgt) {
         let ph = (rf(0.0, TAU), rf(0.0, TAU));
         let ti = self.ti;
-        let mut y = -200.0;
-        while y < 1420.0 {
-            let mut x = -110.0;
-            while x < 1130.0 {
+        let mut y = LY.0;
+        while y < LY.1 {
+            let mut x = LX.0;
+            while x < LX.1 {
                 let p = vec2(x + rf(-11.0, 11.0), y + rf(-11.0, 11.0));
                 x += 22.0;
                 let forest = (p.x * 0.012 + ph.0).sin() * (p.y * 0.010 + ph.1).cos()
@@ -1231,12 +1277,13 @@ pub(super) fn plan(ti: usize, road: &Road, parts: &[Part], hgt: &mut [Vec<f32>])
     pl.circuit(hgt, parts);
     pl.trackside(hgt);
     pl.extras(hgt);
-    pl.city(hgt);
-    pl.parking(hgt, 2);
-    pl.village(hgt, 2);
-    pl.turbines(hgt, 4);
+    pl.city(hgt, 2);
+    pl.parking(hgt, 4);
+    pl.village(hgt, 7);
+    pl.turbines(hgt, 9);
     pl.mountains(hgt);
     pl.scatter(hgt);
+    pl.boats(hgt, 14);
     Scenery {
         props: pl.props,
         ti,
@@ -1323,6 +1370,7 @@ impl Scenery {
                         3,
                     );
                 }
+                Prop::Boat { r, hull, sail } => boat(out, r, *hull, *sail),
                 Prop::Lamp { c, h } => {
                     let z = gh(hgt, *c);
                     cuboid(
@@ -1844,6 +1892,54 @@ fn mountain(
     if mesa {
         let top: Vec<Vec3> = (0..n).map(|i| pt(rm * 0.8, z0 + h, i, 2)).collect();
         out.poly(&top, c8(222, 164, 112));
+    }
+}
+
+/// A small boat floating at the water line: a pointed hull, a deck and either a cabin or a mast
+/// and sail.
+fn boat(out: &mut Builder, r: &Rect, hull: Color, sail: bool) {
+    let z = WATER_H;
+    let (top, bot) = (z + 3.0, z - 2.0);
+    // Outline going round the hull: bow, then the starboard side, stern, and the port side.
+    let ring = |k: f32| -> [Vec2; 5] {
+        [
+            r.at(r.hw * k, 0.0),
+            r.at(r.hw * 0.35 * k, r.hd * k),
+            r.at(-r.hw * k, r.hd * 0.8 * k),
+            r.at(-r.hw * k, -r.hd * 0.8 * k),
+            r.at(r.hw * 0.35 * k, -r.hd * k),
+        ]
+    };
+    let (up, down) = (ring(1.0), ring(0.7));
+    let inside = v3(r.c, z);
+    for i in 0..5 {
+        let j = (i + 1) % 5;
+        facet(
+            out,
+            &[v3(down[i], bot), v3(down[j], bot), v3(up[j], top), v3(up[i], top)],
+            inside,
+            hull,
+            1.0,
+        );
+    }
+    let deck: Vec<Vec3> = up.iter().map(|&p| v3(p, top)).collect();
+    out.poly(&deck, c8(214, 190, 150));
+    if sail {
+        let mast = r.at(r.hw * 0.1, 0.0);
+        let mh = r.hw * 1.9;
+        cuboid(out, &Rect::square(mast, 0.5), top, top + mh, c8(90, 80, 70), c8(90, 80, 70));
+        // A flat sheet, so it is drawn whichever way it faces, shaded by which side is lit.
+        out.poly(
+            &[
+                v3(mast, top + 2.0),
+                v3(mast, top + mh),
+                v3(r.at(-r.hw * 0.85, 0.0), top + 2.0),
+            ],
+            tint(c8(246, 244, 236), side_k(r.s * r.s.y.signum())),
+        );
+    } else {
+        let cab = Rect::new(r.at(-r.hw * 0.25, 0.0), r.f, r.s, r.hw * 0.32, r.hd * 0.6);
+        cuboid(out, &cab, top, top + 4.5, c8(240, 240, 242), c8(60, 80, 110));
     }
 }
 
