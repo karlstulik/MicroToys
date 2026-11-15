@@ -1,5 +1,5 @@
 use crate::gfx::{rng as rand, Color, GMesh, ORANGE};
-use crate::track::{draw_poly, draw_poly_shaded, Track, GRAVITY};
+use crate::track::{draw_poly, draw_poly_shaded, Surface, Track, GRAVITY};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 
 pub const LAPS: u32 = 4;
@@ -108,6 +108,15 @@ pub struct Car {
     pub seg: Option<usize>,
     /// AI driver skill, 0 (easy) ..= 1 (expert). Sets pace, steering sharpness and nitro use.
     pub skill: f32,
+    /// Suspension travel: how far the body rides above its rest height on the wheels (px, up is
+    /// positive), plus the extra nose-up and right-side-up tilt of the body over the wheels, each
+    /// with its rate of change. Bumps, landings and knocks set these bouncing.
+    pub bounce: f32,
+    pub bounce_v: f32,
+    pub bob_pitch: f32,
+    pub bob_pitch_v: f32,
+    pub bob_roll: f32,
+    pub bob_roll_v: f32,
 }
 
 /// Downward pull on a car in the air (px/s^2).
@@ -142,6 +151,12 @@ impl Car {
             roll: 0.0,
             seg: None,
             skill: 1.0,
+            bounce: 0.0,
+            bounce_v: 0.0,
+            bob_pitch: 0.0,
+            bob_pitch_v: 0.0,
+            bob_roll: 0.0,
+            bob_roll_v: 0.0,
         }
     }
 
@@ -175,6 +190,13 @@ impl Car {
         self.knock = v - f * v.dot(f);
         let r = at - self.pos;
         self.spin = (self.spin + (r.x * dv.y - r.y * dv.x) * 0.04).clamp(-3.0, 3.0);
+        // A knock jolts the body on its springs: it dips and rocks away from the hit.
+        let hit = dv.length();
+        let side = vec2(-f.y, f.x);
+        let dir = r.normalize_or_zero();
+        self.bounce_v -= hit * 0.12;
+        self.bob_roll_v += dir.dot(side) * hit * 0.006;
+        self.bob_pitch_v += dir.dot(f) * hit * 0.006;
     }
 
     /// Seconds of nitro one full "charge" holds.
@@ -213,6 +235,8 @@ impl Car {
 
     /// throttle in 0..=1, steer in -1..=1 (positive turns clockwise on screen).
     pub fn update(&mut self, dt: f32, throttle: f32, steer: f32, track: &Track) {
+        let speed_before = self.speed;
+        let angle_before = self.angle;
         if self.nitro_burst > 0.0 {
             self.nitro_burst = (self.nitro_burst - dt).max(0.0);
             self.burn_nitro(dt);
@@ -320,6 +344,7 @@ impl Car {
         // (off the end of a ramp) it leaves the ground; otherwise it follows the road.
         let ground = track.height_on(self.pos, seg);
         let was_air = self.air;
+        let vz_before = self.vz;
         let z_new = self.z + self.vz * dt - 0.5 * AIR_G * dt * dt;
         if z_new > ground + 2.0 {
             self.z = z_new;
@@ -355,6 +380,8 @@ impl Car {
         self.pitch += (target_pitch - self.pitch) * k;
         self.roll += (target_roll - self.roll) * k;
 
+        self.suspension(dt, track, was_air, vz_before, speed_before, angle_before);
+
         // Waypoint / lap tracking.
         // Look a few waypoints ahead so cutting a corner or flying over one cannot stall the lap.
         let n = track.points.len();
@@ -380,6 +407,99 @@ impl Car {
                 self.next_wp = (self.next_wp + 1) % n;
             }
         }
+    }
+
+    /// Bounce the body on its springs over the wheels. The road kicks it when its height changes
+    /// suddenly (bumps, crests, landings), rough ground shakes it, and the body squats and dives as
+    /// the car speeds up and slows down and leans out of corners. Better suspension damps it.
+    fn suspension(
+        &mut self,
+        dt: f32,
+        track: &Track,
+        was_air: bool,
+        vz_before: f32,
+        speed_before: f32,
+        angle_before: f32,
+    ) {
+        if dt <= 0.0 {
+            return;
+        }
+        let soft = self.upgrades.suspension as f32;
+        let w = 19.0; // natural frequency (rad/s): a few bounces a second
+        let zeta = 0.2 + 0.06 * soft; // a lively bounce that upgrades settle faster
+
+        let (mut pitch_rest, mut roll_rest) = (0.0, 0.0);
+        let mut rest = 0.0;
+        if self.air {
+            // The wheels hang down in the air, so the body sits a little high on them.
+            rest = 1.2;
+        } else if self.landed {
+            // Touchdown: the springs take the fall and the body rocks with it.
+            let fall = (-vz_before).max(0.0);
+            self.bounce_v -= fall * 0.3;
+            self.bob_pitch_v -= self.pitch * 4.0 + 0.012 * fall;
+            self.bob_roll_v += rand::gen_range(-1.0, 1.0) * fall * 0.004;
+        } else if !was_air {
+            // The road surging up or dropping away under the wheels: the body lags behind it.
+            let dvz = self.vz - vz_before;
+            self.bounce_v -= dvz * 0.3;
+            self.bob_pitch_v -= dvz * 0.0025;
+
+            // Rough ground rattles the car more the faster it goes (scaled so the shake is the
+            // same at any frame rate).
+            let mut rough: f32 = match track.surface_at(self.pos) {
+                Surface::Asphalt => 0.08,
+                Surface::Dirt => 0.35,
+                Surface::Sand => 0.5,
+                Surface::Mud => 0.6,
+            };
+            if !track.on_track(self.pos) {
+                rough = rough.max(1.2); // bouncing across the verge
+            }
+            if track.in_mud(self.pos) {
+                rough = rough.max(0.8);
+            }
+            if track.in_puddle(self.pos) {
+                rough = rough.max(0.5);
+            }
+            let rough = rough * (1.0 - 0.08 * soft) * (self.speed / 200.0).min(1.5);
+            let shake = rough * dt.sqrt();
+            self.bounce_v += rand::gen_range(-1.0, 1.0) * 95.0 * shake;
+            self.bob_pitch_v += rand::gen_range(-1.0, 1.0) * 2.4 * shake;
+            self.bob_roll_v += rand::gen_range(-1.0, 1.0) * 3.0 * shake;
+
+            // Squat when accelerating, dive under braking, lean out of turns.
+            let accel = (self.speed - speed_before) / dt;
+            pitch_rest = (accel * 0.00022).clamp(-0.06, 0.05);
+            let mut turn = self.angle - angle_before;
+            while turn > std::f32::consts::PI {
+                turn -= std::f32::consts::TAU;
+            }
+            while turn < -std::f32::consts::PI {
+                turn += std::f32::consts::TAU;
+            }
+            roll_rest = (self.speed * turn / dt * 0.00011).clamp(-0.07, 0.07);
+        }
+
+        // Damped springs, stepped semi-implicitly so they stay stable at low frame rates.
+        let spring = |x: &mut f32, v: &mut f32, rest: f32| {
+            *v += (-w * w * (*x - rest) - 2.0 * zeta * w * *v) * dt;
+            *x += *v * dt;
+        };
+        spring(&mut self.bounce, &mut self.bounce_v, rest);
+        spring(&mut self.bob_pitch, &mut self.bob_pitch_v, pitch_rest);
+        spring(&mut self.bob_roll, &mut self.bob_roll_v, roll_rest);
+
+        // Bump stops: the body cannot fall through the wheels or fly off them.
+        let stop = |x: &mut f32, v: &mut f32, lo: f32, hi: f32| {
+            if *x < lo || *x > hi {
+                *x = x.clamp(lo, hi);
+                *v *= -0.3;
+            }
+        };
+        stop(&mut self.bounce, &mut self.bounce_v, -2.2, 2.6);
+        stop(&mut self.bob_pitch, &mut self.bob_pitch_v, -0.12, 0.12);
+        stop(&mut self.bob_roll, &mut self.bob_roll_v, -0.12, 0.12);
     }
 
     /// Simple AI: steer at the next waypoint.
@@ -446,7 +566,16 @@ impl Car {
             }
         }
         let lift = vec3(0.0, 0.0, sink + 0.3);
-        let pt = |l: f32, w: f32, h: f32| origin + f3 * l + s3 * w + up * (h * 1.3) + lift;
+        // The body rides on its springs (`sprung` on); the wheels and what hangs off them do not.
+        let sprung = std::cell::Cell::new(false);
+        let pt = |l: f32, w: f32, h: f32| {
+            let travel = if sprung.get() {
+                self.bounce + l * self.bob_pitch + w * self.bob_roll
+            } else {
+                0.0
+            };
+            origin + f3 * l + s3 * w + up * (h * 1.3 + travel) + lift
+        };
         let paint = |p: Paint, k: f32| -> Color {
             let (r, g, b) = match p {
                 Paint::Body => (self.color.r, self.color.g, self.color.b),
@@ -573,9 +702,11 @@ impl Car {
                 .map(|&(l, c, w, b, t)| (l, c, w, b + raise, t + raise))
                 .collect()
         };
+        sprung.set(true);
         for (secs, sp, tp) in parts.iter().chain(&body_parts) {
             loft(&lifted(secs), *sp, *tp);
         }
+        sprung.set(false);
         for (secs, sp, tp) in &ground_parts {
             loft(secs, *sp, *tp);
         }
@@ -597,6 +728,7 @@ impl Car {
             }
         }
 
+        sprung.set(true); // the flame comes out of the body's exhaust
         if self.boosting || self.nitro_timer > 0.0 {
             // Boost upgrades make the flame longer and hotter (orange towards blue).
             let b = u.boost as f32;
