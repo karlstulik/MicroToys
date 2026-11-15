@@ -355,8 +355,8 @@ pub const KINDS: usize = 5;
 fn model(kind: usize) -> (Vec<(Vec<Sec>, Paint, Paint)>, (f32, f32, f32, f32, f32)) {
     use Paint::*;
     let mut p: Vec<(Vec<Sec>, Paint, Paint)> = vec![];
-    let wheels;
-    match kind % KINDS {
+    
+    let wheels = match kind % KINDS {
         // Sports coupe: low, wide, with a swooping cabin and a rear wing.
         0 => {
             p.push((vec![(-14.0, 0.0, 7.0, 2.0, 5.0), (-10.0, 0.0, 8.0, 2.0, 6.0), (7.0, 0.0, 8.0, 2.0, 6.0), (14.0, 0.0, 6.5, 2.5, 3.8)], Body, Body));
@@ -365,7 +365,7 @@ fn model(kind: usize) -> (Vec<(Vec<Sec>, Paint, Paint)>, (f32, f32, f32, f32, f3
             for s in [-1.0, 1.0] {
                 p.push((vec![(-13.0, s * 5.5, 0.6, 5.0, 7.6), (-12.0, s * 5.5, 0.6, 5.0, 7.6)], Dark, Dark));
             }
-            wheels = (9.0, -9.0, 8.4, 3.0, 1.8);
+            (9.0, -9.0, 8.4, 3.0, 1.8)
         }
         // Pickup truck: tall cab at the front, open bed behind it.
         1 => {
@@ -375,13 +375,13 @@ fn model(kind: usize) -> (Vec<(Vec<Sec>, Paint, Paint)>, (f32, f32, f32, f32, f3
                 p.push((vec![(-14.0, s * 7.2, 0.8, 4.0, 6.4), (-3.0, s * 7.2, 0.8, 4.0, 6.4)], Trim, Trim));
             }
             p.push((vec![(-14.0, 0.0, 8.0, 4.0, 6.4), (-13.2, 0.0, 8.0, 4.0, 6.4)], Trim, Trim));
-            wheels = (9.0, -9.0, 8.4, 3.6, 2.0);
+            (9.0, -9.0, 8.4, 3.6, 2.0)
         }
         // Hatchback: short, boxy and upright.
         2 => {
             p.push((vec![(-13.5, 0.0, 7.5, 2.0, 5.5), (11.0, 0.0, 7.5, 2.0, 5.5), (14.0, 0.0, 7.0, 2.0, 4.4)], Body, Body));
             p.push((vec![(-12.5, 0.0, 7.0, 5.5, 6.5), (-11.0, 0.0, 6.8, 5.5, 10.2), (1.0, 0.0, 6.8, 5.5, 10.2), (6.0, 0.0, 7.0, 5.5, 5.8)], Glass, Body));
-            wheels = (9.0, -9.0, 8.0, 2.8, 1.7);
+            (9.0, -9.0, 8.0, 2.8, 1.7)
         }
         // Open-wheel racer: narrow body, big wings, exposed wheels.
         3 => {
@@ -392,7 +392,7 @@ fn model(kind: usize) -> (Vec<(Vec<Sec>, Paint, Paint)>, (f32, f32, f32, f32, f3
             p.push((vec![(-13.0, 0.0, 0.8, 3.0, 7.0), (-12.0, 0.0, 0.8, 3.0, 7.0)], Dark, Dark));
             p.push((vec![(8.6, 0.0, 8.0, 3.2, 4.2), (9.4, 0.0, 8.0, 3.2, 4.2)], Dark, Dark));
             p.push((vec![(-9.4, 0.0, 8.0, 3.2, 4.2), (-8.6, 0.0, 8.0, 3.2, 4.2)], Dark, Dark));
-            wheels = (9.0, -9.0, 8.8, 3.4, 2.2);
+            (9.0, -9.0, 8.8, 3.4, 2.2)
         }
         // Muscle car: long hood with a scoop, small cabin set back, ducktail spoiler.
         _ => {
@@ -400,9 +400,9 @@ fn model(kind: usize) -> (Vec<(Vec<Sec>, Paint, Paint)>, (f32, f32, f32, f32, f3
             p.push((vec![(-9.0, 0.0, 7.0, 6.4, 6.4), (-6.5, 0.0, 6.2, 6.4, 9.6), (-2.0, 0.0, 6.2, 6.4, 9.6), (1.5, 0.0, 7.0, 6.4, 6.4)], Glass, Body));
             p.push((vec![(3.0, 0.0, 3.0, 5.9, 7.4), (8.0, 0.0, 3.0, 5.6, 7.0)], Dark, Dark));
             p.push((vec![(-14.0, 0.0, 7.5, 6.0, 6.6), (-12.0, 0.0, 7.5, 6.0, 6.8)], Trim, Trim));
-            wheels = (9.5, -9.5, 8.4, 3.2, 1.9);
+            (9.5, -9.5, 8.4, 3.2, 1.9)
         }
-    }
+    };
     if kind % KINDS != 3 {
         // Headlights and tail lights on the first solid's ends.
         let body = &p[0].0;
@@ -438,7 +438,7 @@ pub fn collide(cars: &mut [Car]) -> Vec<(Vec2, f32)> {
                     let d = b - a;
                     let len = d.length();
                     let overlap = 2.0 * R - len;
-                    if len > 0.001 && overlap > 0.0 && deepest.map_or(true, |x| overlap > x.1) {
+                    if len > 0.001 && overlap > 0.0 && deepest.is_none_or(|x| overlap > x.1) {
                         deepest = Some((d / len, overlap, (a + b) / 2.0));
                     }
                 }

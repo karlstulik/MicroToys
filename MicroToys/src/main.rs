@@ -75,7 +75,7 @@ impl Game {
         let dir = (self.track.points[1] - p0).normalize();
         let nrm = Vec2::new(-dir.y, dir.x);
         let angle = dir.y.atan2(dir.x);
-        let slot = |i: usize| p0 - dir * (20.0 + 28.0 * (i / 2) as f32) + nrm * if i % 2 == 0 { -16.0 } else { 16.0 };
+        let slot = |i: usize| p0 - dir * (20.0 + 28.0 * (i / 2) as f32) + nrm * if i.is_multiple_of(2) { -16.0 } else { 16.0 };
 
         self.cars.clear();
         self.fx.clear();

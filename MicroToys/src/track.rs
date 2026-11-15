@@ -518,7 +518,7 @@ impl Land {
         // Hills sit towards the back of the map and dips towards the front, so a low stretch of
         // road is never hidden behind a higher one in front of it.
         Land {
-            phases: (rand::gen_range(0.0, 6.28f32), rand::gen_range(0.0, 6.28f32), rand::gen_range(0.0, 6.28f32)),
+            phases: (rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU)),
             hills: {
                 // A few ordinary hills, plus one or two huge mountains the road can climb.
                 let mut v = bumps(rand::gen_range(8, 13), 100.0, 230.0, 60.0, 170.0, 0.0, 0.7);
@@ -680,7 +680,7 @@ fn build_road(parts: &[Part], land: &Land) -> Road {
     let mut dense: Vec<(Vec2, usize, f32)> = vec![];
     for (pi, part) in parts.iter().enumerate() {
         for (k, &p) in part.line.iter().enumerate() {
-            if dense.last().map_or(false, |&(q, _, _)| q.distance(p) < 0.5) {
+            if dense.last().is_some_and(|&(q, _, _)| q.distance(p) < 0.5) {
                 continue;
             }
             dense.push((p, pi, part.cum[k]));
@@ -1081,7 +1081,7 @@ fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Bui
         Color::from_rgba(198, 172, 114, 255), // sand
         Color::from_rgba(108, 108, 120, 255), // rock
     ];
-    let wave = (rand::gen_range(0.0, 6.28f32), rand::gen_range(0.0, 6.28f32));
+    let wave = (rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU));
     let layers = |x: f32, top: f32| {
         let mut z = [top, top - 6.0, top - 34.0, -50.0 + 9.0 * (x * 0.012 + wave.0).sin(), -105.0 + 9.0 * (x * 0.017 + wave.1).sin(), -SLAB_DEPTH];
         for i in 1..z.len() {
@@ -1195,7 +1195,7 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
                     let edge = ((signed.abs() - (ROAD_HALF - 8.0)) / 8.0).clamp(0.0, 1.0);
                     c = scale_px(c, 1.0 - 0.25 * edge);
                     // Jump ramps get yellow warning stripes.
-                    if road.ramp[seg] && seg % 3 == 0 {
+                    if road.ramp[seg] && seg.is_multiple_of(3) {
                         c = mix_px(c, [240, 200, 30, 255], 0.7);
                     }
                 }
@@ -1269,7 +1269,7 @@ impl Track {
             let path = random_loop();
             let (entries, score) = plan(&path);
             let has_start = entries.iter().any(|e| matches!(e, Entry::Single(i) if is_straight(&path, *i)));
-            if has_start && best.as_ref().map_or(true, |b| score > b.2) {
+            if has_start && best.as_ref().is_none_or(|b| score > b.2) {
                 best = Some((path, entries, score));
             }
         }
