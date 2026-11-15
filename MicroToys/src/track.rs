@@ -20,8 +20,8 @@ pub const SCREEN_H: f32 = (ROWS * PIECE) as f32;
 /// Angled view: world y is squashed with perspective (far = narrower), and anything with a
 /// height is lifted up the screen.
 pub const WALL_H: f32 = 16.0;
-const VIEW_TOP: f32 = 90.0; // screen y of the far edge of the map
-const VIEW_H: f32 = 600.0; // screen height of the whole map
+const VIEW_TOP: f32 = 210.0; // screen y of the far edge of the map
+const VIEW_H: f32 = 500.0; // screen height of the whole map
 const FAR_SCALE: f32 = 0.62; // width of the far edge relative to the near edge
 
 /// How hard gravity pulls cars along slopes (px/s^2 per unit of slope).
@@ -515,7 +515,12 @@ impl Land {
         // road is never hidden behind a higher one in front of it.
         Land {
             phases: (rand::gen_range(0.0, 6.28f32), rand::gen_range(0.0, 6.28f32), rand::gen_range(0.0, 6.28f32)),
-            hills: bumps(rand::gen_range(8, 13), 100.0, 230.0, 60.0, 170.0, 0.0, 0.7),
+            hills: {
+                // A few ordinary hills, plus one or two huge mountains the road can climb.
+                let mut v = bumps(rand::gen_range(8, 13), 100.0, 230.0, 60.0, 170.0, 0.0, 0.7);
+                v.extend(bumps(rand::gen_range(1, 3), 380.0, 520.0, 180.0, 280.0, 0.1, 0.5));
+                v
+            },
             dips: bumps(rand::gen_range(3, 6), 60.0, 130.0, 25.0, 55.0, 0.55, 1.0),
         }
     }
@@ -524,12 +529,12 @@ impl Land {
     fn natural(&self, p: Vec2) -> f32 {
         let (f1, f2, f3) = self.phases;
         let broad = 30.0 * ((p.x * 0.007 + f1).sin() * (p.y * 0.010 + f2).cos() + 0.4 * (p.x * 0.019 + p.y * 0.011 + f3).sin()) + 8.0
-            + 90.0 * (1.0 - p.y / SCREEN_H); // the whole map tilts: high at the back, low at the front
+            + 130.0 * (1.0 - p.y / SCREEN_H); // the whole map tilts: high at the back, low at the front
         let bump = |&(c, r, h): &(Vec2, f32, f32)| {
             let d = p.distance(c) / r;
             if d < 1.0 { h * (1.0 - d * d) * (1.0 - d * d) } else { 0.0 }
         };
-        let up = self.hills.iter().map(bump).sum::<f32>().min(160.0);
+        let up = self.hills.iter().map(bump).sum::<f32>().min(340.0);
         let down = self.dips.iter().map(bump).sum::<f32>().min(60.0);
         (broad + up - down).max(-SLAB_DEPTH * 0.6)
     }
@@ -771,7 +776,7 @@ fn build_road(parts: &[Part], land: &Land) -> Road {
     };
     for _ in 0..80 {
         for i in 0..n {
-            relax(&mut h, i, (i + 1) % n, 0.2 * STEP);
+            relax(&mut h, i, (i + 1) % n, 0.27 * STEP);
         }
         for &(i, j, d) in &pairs {
             relax(&mut h, i, j, 0.12 * d);
@@ -837,7 +842,7 @@ const GCOLS: usize = SCREEN_W as usize / 16;
 const GROWS: usize = SCREEN_H as usize / 16;
 const WATER_H: f32 = -8.0; // water surface height
 /// How far down the slab of earth goes, shown in the cross-section along the front edge.
-const SLAB_DEPTH: f32 = 190.0;
+const SLAB_DEPTH: f32 = 170.0;
 /// The land sits at the road's height out to here (just past the barriers)...
 const ROAD_FLAT: f32 = ROAD_HALF + BARRIER + 8.0;
 /// ...and eases back to its natural height over this much further.
@@ -883,7 +888,7 @@ fn land_height(p: Vec2, land: &Land, road: &Road, in_pit: bool) -> f32 {
 /// camera) and higher up are nearer. The ratio matches the view's tilt, so every pixel ends up
 /// showing whatever is truly in front.
 pub fn depth_z(p: Vec2, h: f32) -> f32 {
-    ((p.y + 0.87 * h) - SCREEN_H * 0.55) / (SCREEN_H * 1.1)
+    ((p.y + 1.1 * h) - SCREEN_H * 0.55) / (SCREEN_H * 1.1)
 }
 
 fn vertex(v: Vec3, col: Color) -> Vertex {
@@ -975,6 +980,34 @@ fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Bui
         for vx in 0..=GCOLS {
             let p = vec2(vx as f32 * GRID, vy as f32 * GRID);
             hgt[vy][vx] = land_height(p, land, road, in_pit_cell(p));
+        }
+    }
+
+    // Keep the road in view: land in front of the road (nearer the camera) may not rise faster
+    // than the view tilts, or it would hide the road behind it. So in front of any stretch of
+    // road the ground can only climb gently, and mountains fall away into slopes towards the
+    // camera instead of walling the road off.
+    const VIEW_SLOPE: f32 = 0.5; // height gained per pixel towards the camera
+    const SIDE: f32 = 100.0; // how far to the side a road still counts as "behind"
+    for vy in 0..=GROWS {
+        for vx in 0..=GCOLS {
+            let p = vec2(vx as f32 * GRID, vy as f32 * GRID);
+            // Right next to the road the land already sits on the road; leave that alone.
+            if road.nearest(p).0 < ROAD_FLAT + 20.0 {
+                continue;
+            }
+            let mut cap = f32::MAX;
+            for k in 0..road.n() {
+                let (r, rh) = (road.pos[k], road.h[k]);
+                let dy = p.y - r.y;
+                let dx = (p.x - r.x).abs();
+                if dy > 0.0 && dx < SIDE {
+                    cap = cap.min(rh + 20.0 + VIEW_SLOPE * dy + 0.6 * (dx - 40.0).max(0.0));
+                }
+            }
+            if hgt[vy][vx] > cap {
+                hgt[vy][vx] = cap;
+            }
         }
     }
 
@@ -1206,6 +1239,13 @@ impl Camera for DepthCamera {
     }
 }
 
+/// Like `draw_poly`, but each corner has its own colour (blended across the face).
+pub fn draw_poly_shaded(v: &[Vec3], cols: &[Color]) {
+    let vertices: Vec<Vertex> = v.iter().zip(cols).map(|(&p, &c)| vertex(p, c)).collect();
+    let indices: Vec<u16> = (1..v.len() as u16 - 1).flat_map(|k| [0, k, k + 1]).collect();
+    draw_mesh(&Mesh { vertices, indices, texture: None });
+}
+
 /// Draw a flat polygon in the world (for the cars), depth tested against the scene.
 pub fn draw_poly(v: &[Vec3], col: Color) {
     let vertices: Vec<Vertex> = v.iter().map(|&p| vertex(p, col)).collect();
@@ -1326,7 +1366,7 @@ impl Track {
 
     /// Draw the whole scene with the depth buffer, so near hills, walls and cars hide whatever is
     /// behind them pixel by pixel.
-    pub fn draw_scene(&self, cars: &[Car]) {
+    pub fn draw_scene(&self, cars: &[Car], fx: &crate::fx::Fx) {
         clear_background(Color::from_rgba(30, 62, 30, 255));
         draw_rectangle(0.0, 0.0, screen_width(), project(vec2(0.0, 0.0)).0.y, Color::from_rgba(120, 170, 215, 255));
 
@@ -1334,9 +1374,11 @@ impl Track {
         for m in &self.solid {
             draw_mesh(m);
         }
+        fx.draw_marks();
         for car in cars {
             car.draw(self);
         }
+        fx.draw_dust();
         for m in &self.water {
             draw_mesh(m);
         }

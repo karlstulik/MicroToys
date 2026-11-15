@@ -1,4 +1,4 @@
-use crate::track::{draw_poly, Track, GRAVITY};
+use crate::track::{draw_poly, draw_poly_shaded, Track, GRAVITY};
 use macroquad::prelude::*;
 
 pub const LAPS: u32 = 4;
@@ -34,6 +34,14 @@ pub struct Car {
     pub air: bool,
     /// Which car design to draw (0..KINDS).
     pub kind: usize,
+    /// Sideways drift from knocks (px/s) and spin from off-centre hits (rad/s).
+    pub knock: Vec2,
+    pub spin: f32,
+    /// Last steering input, where the rear wheels were last frame (for tyre tracks), and whether
+    /// the car just landed from a jump.
+    pub steer: f32,
+    pub trail: Option<[Vec2; 2]>,
+    pub landed: bool,
 }
 
 /// Downward pull on a car in the air (px/s^2).
@@ -57,6 +65,11 @@ impl Car {
             vz: 0.0,
             air: false,
             kind: 0,
+            knock: Vec2::ZERO,
+            spin: 0.0,
+            steer: 0.0,
+            trail: None,
+            landed: false,
         }
     }
 
@@ -68,6 +81,22 @@ impl Car {
     }
     fn turn_rate(&self) -> f32 {
         2.6 * (1.0 + 0.10 * self.upgrades.tires as f32)
+    }
+
+    /// Where the car is going, including any drift from being knocked.
+    pub fn velocity(&self) -> Vec2 {
+        vec2(self.angle.cos(), self.angle.sin()) * self.speed + self.knock
+    }
+
+    /// Change the car's velocity by `dv` from a hit at world point `at`. The part along the car's
+    /// heading changes its speed; the rest becomes sideways drift. Off-centre hits add spin.
+    pub fn shove(&mut self, dv: Vec2, at: Vec2) {
+        let f = vec2(self.angle.cos(), self.angle.sin());
+        let v = self.velocity() + dv;
+        self.speed = v.dot(f).max(0.0);
+        self.knock = v - f * v.dot(f);
+        let r = at - self.pos;
+        self.spin = (self.spin + (r.x * dv.y - r.y * dv.x) * 0.04).clamp(-3.0, 3.0);
     }
 
     pub fn use_nitro(&mut self) {
@@ -114,7 +143,11 @@ impl Car {
         // No steering or grip while in the air.
         let grip = if self.air { 0.0 } else { (self.speed / 80.0).clamp(0.0, 1.0) * surf_grip };
         self.angle += steer * self.turn_rate() * grip * dt;
-        self.pos += vec2(self.angle.cos(), self.angle.sin()) * self.speed * dt;
+        self.steer = steer;
+        self.angle += self.spin * dt;
+        self.spin *= (1.0 - 4.0 * dt).max(0.0);
+        self.pos += (vec2(self.angle.cos(), self.angle.sin()) * self.speed + self.knock) * dt;
+        self.knock *= (1.0 - 3.0 * dt).max(0.0);
 
         // Barriers: can't leave the lane. Hitting one costs speed and turns the car to slide
         // along it rather than stopping it dead.
@@ -137,6 +170,7 @@ impl Car {
         // Fly or stick to the road: if the road falls away faster than gravity pulls the car down
         // (off the end of a ramp) it leaves the ground; otherwise it follows the road.
         let ground = track.height_at(self.pos);
+        let was_air = self.air;
         let z_new = self.z + self.vz * dt - 0.5 * AIR_G * dt * dt;
         if z_new > ground + 2.0 {
             self.z = z_new;
@@ -146,6 +180,7 @@ impl Car {
             self.z = ground;
             self.vz = ((ground - ground_before) / dt.max(1e-3)).clamp(-120.0, 140.0);
             self.air = false;
+            self.landed = was_air;
         }
 
         // Waypoint / lap tracking.
@@ -196,7 +231,9 @@ impl Car {
             let (u, v) = ((l + HALF_LEN) / (2.0 * HALF_LEN), (w + HALF_WID) / (2.0 * HALF_WID));
             let front = ground[0] * (1.0 - v) + ground[1] * v;
             let back = ground[3] * (1.0 - v) + ground[2] * v;
-            back * (1.0 - u) + front * u
+            let flat = (ground[0] + ground[1] + ground[2] + ground[3]) / 4.0;
+            // Tilt is exaggerated so the car visibly pitches on hills and ramps.
+            flat + (back * (1.0 - u) + front * u - flat) * 1.8
         };
         // How far the car is above the road (zero unless it is in the air).
         let air = (self.z - track.height_at(self.pos)).clamp(0.0, 30.0);
@@ -212,7 +249,7 @@ impl Car {
         let lift = air + sink + 0.5;
         let pt = |l: f32, w: f32, h: f32| {
             let p = world(l, w);
-            vec3(p.x, p.y, ground_at(l, w) + h + lift)
+            vec3(p.x, p.y, ground_at(l, w) + h * 1.3 + lift)
         };
         let paint = |p: Paint, k: f32| -> Color {
             let (r, g, b) = match p {
@@ -230,8 +267,26 @@ impl Car {
         let sh: Vec<Vec3> = corners.iter().map(|&(l, w)| { let p = world(l, w); vec3(p.x + 4.0, p.y + 4.0, track.height_at(p) + 0.6) }).collect();
         draw_poly(&sh, Color::new(0.0, 0.0, 0.0, 0.35));
 
-        // Light on a side facing `out` (a direction in the world): sides facing the light are brighter.
-        let side_light = |out: Vec2| 0.5 + 0.25 * (-out.x * 0.4 - out.y * 0.5).max(0.0) + 0.15 * out.y.max(0.0);
+        // One face of a car part. Shaded from its real tilt in 3D against the sun, so a roof, a
+        // windscreen and a side all light differently whichever way the car points or leans. Side
+        // faces fade darker towards the ground, which also grounds the car on the road.
+        // `hint` is roughly which way the face looks outwards; `grad` makes the first two corners
+        // (the bottom edge) darker.
+        let face = |v: [Vec3; 4], p: Paint, hint: Vec3, grad: bool| {
+            let mut n = (v[1] - v[0]).cross(v[3] - v[0]);
+            if n.length_squared() < 1e-6 {
+                n = (v[2] - v[1]).cross(v[0] - v[1]);
+            }
+            let mut n = n.normalize_or_zero();
+            if n.dot(hint) < 0.0 {
+                n = -n;
+            }
+            let sun = vec3(-0.37, -0.46, 0.80).normalize();
+            let k = 0.38 + 0.8 * n.dot(sun).max(0.0);
+            let low = if grad { 0.6 } else { 1.0 };
+            let cols = [paint(p, k * low), paint(p, k * low), paint(p, k), paint(p, k)];
+            draw_poly_shaded(&v, &cols);
+        };
 
         // Draw one solid built from cross-sections along the car, each (length position, centre
         // across, half width, bottom, top): the sides, the top and both end caps.
@@ -241,16 +296,14 @@ impl Car {
                 let (a, b) = (secs[k], secs[k + 1]);
                 for s in [-1.0f32, 1.0] {
                     let (wa, wb) = (a.1 + s * a.2, b.1 + s * b.2);
-                    draw_poly(&[pt(a.0, wa, a.3), pt(b.0, wb, b.3), pt(b.0, wb, b.4), pt(a.0, wa, a.4)], paint(sp, side_light(side * s)));
+                    face([pt(a.0, wa, a.3), pt(b.0, wb, b.3), pt(b.0, wb, b.4), pt(a.0, wa, a.4)], sp, vec3(side.x * s, side.y * s, 0.0), true);
                 }
                 // The steep front of a cabin is the windscreen.
                 let top = if matches!(sp, Paint::Glass) && (a.4 - b.4).abs() > 1.2 { Paint::Glass } else { tp };
-                let slope = (a.4 - b.4) / (b.0 - a.0).max(0.1);
-                let k = (0.95 + slope * (-fwd.x * 0.4 - fwd.y * 0.5) * 0.5).clamp(0.6, 1.2);
-                draw_poly(&[pt(a.0, a.1 - a.2, a.4), pt(a.0, a.1 + a.2, a.4), pt(b.0, b.1 + b.2, b.4), pt(b.0, b.1 - b.2, b.4)], paint(top, k));
+                face([pt(a.0, a.1 - a.2, a.4), pt(a.0, a.1 + a.2, a.4), pt(b.0, b.1 + b.2, b.4), pt(b.0, b.1 - b.2, b.4)], top, vec3(0.0, 0.0, 1.0), false);
             }
             for (s, out) in [(secs[0], -fwd), (secs[n - 1], fwd)] {
-                draw_poly(&[pt(s.0, s.1 - s.2, s.3), pt(s.0, s.1 + s.2, s.3), pt(s.0, s.1 + s.2, s.4), pt(s.0, s.1 - s.2, s.4)], paint(sp, side_light(out)));
+                face([pt(s.0, s.1 - s.2, s.3), pt(s.0, s.1 + s.2, s.3), pt(s.0, s.1 + s.2, s.4), pt(s.0, s.1 - s.2, s.4)], sp, vec3(out.x, out.y, 0.0), true);
             }
         };
 
@@ -361,20 +414,46 @@ fn model(kind: usize) -> (Vec<(Vec<Sec>, Paint, Paint)>, (f32, f32, f32, f32, f3
     (p, wheels)
 }
 
-/// Push overlapping cars apart.
-pub fn collide(cars: &mut [Car]) {
+/// Knock cars into each other: each car is two overlapping circles (nose and tail). Overlaps are
+/// pushed apart and the cars swap momentum, so a hit from behind shoves the car in front forwards,
+/// a side hit throws it sideways and an off-centre hit sets it spinning. Returns where cars hit
+/// and how hard.
+pub fn collide(cars: &mut [Car]) -> Vec<(Vec2, f32)> {
+    const R: f32 = 8.5;
+    let mut hits = vec![];
     for i in 0..cars.len() {
         for j in (i + 1)..cars.len() {
-            let d = cars[j].pos - cars[i].pos;
-            let len = d.length();
-            if len < 18.0 && len > 0.001 {
-                let push = d / len * (18.0 - len) * 0.5;
-                cars[i].pos -= push;
-                cars[j].pos += push;
-                let (a, b) = (cars[i].speed, cars[j].speed);
-                cars[i].speed = a * 0.9 + b * 0.1;
-                cars[j].speed = b * 0.9 + a * 0.1;
+            if cars[i].pos.distance(cars[j].pos) > 40.0 || (cars[i].z - cars[j].z).abs() > 8.0 {
+                continue;
+            }
+            let circles = |c: &Car| {
+                let f = vec2(c.angle.cos(), c.angle.sin());
+                [c.pos + f * 6.0, c.pos - f * 6.0]
+            };
+            let (ci, cj) = (circles(&cars[i]), circles(&cars[j]));
+            let mut deepest: Option<(Vec2, f32, Vec2)> = None;
+            for a in ci {
+                for b in cj {
+                    let d = b - a;
+                    let len = d.length();
+                    let overlap = 2.0 * R - len;
+                    if len > 0.001 && overlap > 0.0 && deepest.map_or(true, |x| overlap > x.1) {
+                        deepest = Some((d / len, overlap, (a + b) / 2.0));
+                    }
+                }
+            }
+            if let Some((n, overlap, at)) = deepest {
+                cars[i].pos -= n * overlap * 0.5;
+                cars[j].pos += n * overlap * 0.5;
+                let approach = (cars[j].velocity() - cars[i].velocity()).dot(n);
+                if approach < 0.0 {
+                    let dv = n * (-approach * 0.8); // equal masses, a lively bounce
+                    cars[i].shove(-dv, at);
+                    cars[j].shove(dv, at);
+                    hits.push((at, -approach));
+                }
             }
         }
     }
+    hits
 }

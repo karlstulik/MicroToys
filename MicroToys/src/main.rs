@@ -1,4 +1,5 @@
 mod car;
+mod fx;
 mod track;
 
 use car::*;
@@ -25,6 +26,7 @@ struct Game {
     race_no: u32,
     next_place: usize,
     last_prize: u32,
+    fx: fx::Fx,
 }
 
 fn window_conf() -> Conf {
@@ -42,6 +44,7 @@ impl Game {
             race_no: 0,
             next_place: 1,
             last_prize: 0,
+            fx: fx::Fx::new(),
         };
         g.start_race();
         g
@@ -56,6 +59,7 @@ impl Game {
         let slot = |i: usize| p0 - dir * (20.0 + 28.0 * (i / 2) as f32) + nrm * if i % 2 == 0 { -16.0 } else { 16.0 };
 
         self.cars.clear();
+        self.fx.clear();
         self.cars.push(Car::new(slot(3), angle, GREEN, true, self.upgrades));
         for (i, (_, color)) in RIVALS.iter().enumerate() {
             // Rivals get a little stronger each race.
@@ -135,7 +139,12 @@ impl Game {
                 }
             }
         }
-        collide(&mut self.cars);
+        for (at, strength) in collide(&mut self.cars) {
+            let z = self.track.height_at(at);
+            let col = Color::from_rgba(215, 205, 190, 255);
+            self.fx.burst(at, z + 3.0, strength * 3.0, col);
+        }
+        self.fx.update(dt, &mut self.cars, &self.track);
 
         if let Some(place) = self.cars[0].place {
             // End once the player has finished; award cash by finish order.
@@ -158,7 +167,7 @@ impl Game {
     }
 
     fn draw(&self) {
-        self.track.draw_scene(&self.cars);
+        self.track.draw_scene(&self.cars, &self.fx);
         let player = &self.cars[0];
         let order = self.standings();
         let pos = order.iter().position(|&i| i == 0).unwrap() + 1;
