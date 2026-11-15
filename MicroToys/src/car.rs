@@ -47,6 +47,8 @@ pub struct Car {
     /// side up across it. Eased towards the road under the wheels so the car tilts smoothly.
     pub pitch: f32,
     pub roll: f32,
+    /// The road segment the car is on (see `Track::follow`); None until first placed.
+    pub seg: Option<usize>,
 }
 
 /// Downward pull on a car in the air (px/s^2).
@@ -77,6 +79,7 @@ impl Car {
             landed: false,
             pitch: 0.0,
             roll: 0.0,
+            seg: None,
         }
     }
 
@@ -135,7 +138,8 @@ impl Car {
             top *= 0.45; // verge drag
         }
 
-        let ground_before = track.height_at(self.pos);
+        let seg = track.follow(self.pos, self.seg);
+        let ground_before = track.height_on(self.pos, seg);
         if !self.air {
             if self.speed > top {
                 self.speed -= 300.0 * dt;
@@ -162,8 +166,11 @@ impl Car {
 
         // Barriers: can't leave the lane. Hitting one costs speed and turns the car to slide
         // along it rather than stopping it dead.
-        let (p, wall) = track.constrain(self.pos, track.half_width - 2.0);
+        let seg = track.follow(self.pos, Some(seg));
+        let (p, wall) = track.constrain(self.pos, track.half_width - 2.0, seg);
         self.pos = p;
+        let seg = track.follow(self.pos, Some(seg));
+        self.seg = Some(seg);
         if let Some(along) = wall {
             self.speed *= 1.0 - 1.5 * dt;
             let heading = vec2(self.angle.cos(), self.angle.sin());
@@ -180,7 +187,7 @@ impl Car {
 
         // Fly or stick to the road: if the road falls away faster than gravity pulls the car down
         // (off the end of a ramp) it leaves the ground; otherwise it follows the road.
-        let ground = track.height_at(self.pos);
+        let ground = track.height_on(self.pos, seg);
         let was_air = self.air;
         let z_new = self.z + self.vz * dt - 0.5 * AIR_G * dt * dt;
         if z_new > ground + 2.0 {

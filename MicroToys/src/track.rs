@@ -708,6 +708,21 @@ impl Road {
         best
     }
 
+    /// Like `nearest`, but only looks at the `span` segments either side of segment `hint`, so a
+    /// point is never handed over to another part of the circuit that happens to run close by.
+    fn nearest_from(&self, p: Vec2, hint: usize, span: usize) -> (f32, usize, f32) {
+        let n = self.n();
+        let mut best = (f32::MAX, hint % n, 0.0);
+        for k in 0..=2 * span {
+            let i = (hint + n + k - span) % n;
+            let (d, t) = self.seg_dist(p, i);
+            if d < best.0 {
+                best = (d, i, t);
+            }
+        }
+        best
+    }
+
     fn lerp_h(&self, i: usize, t: f32) -> f32 {
         self.h[i] + (self.h[(i + 1) % self.n()] - self.h[i]) * t
     }
@@ -914,10 +929,22 @@ fn build_road(parts: &[Part], land: &mut Land) -> Road {
     let lap_len = n as f32 * STEP;
     let (c1, c2) = ((lap_len / 520.0).round().max(2.0), (lap_len / 260.0).round().max(3.0));
     let (p1, p2) = (rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU));
+    //       A few stretches open out much wider than normal (up to 1.55x ROAD_HALF).
+    let wide: Vec<(usize, f32, f32)> = (0..rand::gen_range(3, 6))
+        .map(|_| (rand::gen_range(0, n), rand::gen_range(18.0f32, 40.0), rand::gen_range(0.4f32, 0.65)))
+        .collect();
     let hw: Vec<f32> = (0..n)
         .map(|i| {
             let a = std::f32::consts::TAU * i as f32 / n as f32;
-            ROAD_HALF * (0.82 + 0.14 * (c1 * a + p1).sin() + 0.08 * (c2 * a + p2).sin()).clamp(0.6, 1.0)
+            let base = (0.82 + 0.14 * (c1 * a + p1).sin() + 0.08 * (c2 * a + p2).sin()).clamp(0.6, 1.0);
+            let extra = wide
+                .iter()
+                .map(|&(c, r, amp)| {
+                    let g = (i as i32 - c as i32).unsigned_abs() as usize;
+                    amp * ease(1.0 - g.min(n - g) as f32 / r)
+                })
+                .fold(0.0, f32::max);
+            ROAD_HALF * (base + extra).min(1.55)
         })
         .collect();
 
@@ -1010,7 +1037,7 @@ const GCOLS: usize = LAND_W / GRID as usize;
 const GROWS: usize = LAND_H / GRID as usize;
 const WATER_H: f32 = -8.0; // water surface height
 /// The land sits at the road's height out to here (just past the barriers)...
-const ROAD_FLAT: f32 = ROAD_HALF + BARRIER + 8.0;
+const ROAD_FLAT: f32 = ROAD_HALF * 1.55 + BARRIER + 8.0;
 /// ...and eases back to its natural height over this much further.
 const ROAD_BLEND: f32 = 110.0;
 
@@ -1476,10 +1503,36 @@ impl Track {
         self.road.surface[if t < 0.5 { i } else { (i + 1) % self.road.n() }]
     }
 
-    /// Keep `p` within `wall` pixels of the centre line (the barriers).
-    /// Returns the corrected position and, if the car hit the wall, the road's direction there.
-    pub fn constrain(&self, p: Vec2, wall: f32) -> (Vec2, Option<Vec2>) {
-        let (d, q, i, t) = self.nearest(p);
+    /// Which road segment `p` is on, following on from `seg` (the segment it was on last time, or
+    /// None to search the whole map). Following the road from where a car was, instead of taking
+    /// whichever bit of road is closest, stops cars jumping across to another part of the circuit
+    /// that runs alongside (straight through the barriers between them).
+    pub fn follow(&self, p: Vec2, seg: Option<usize>) -> usize {
+        match seg {
+            Some(s) => self.road.nearest_from(p, s, 16).1,
+            None => self.road.nearest(p).1,
+        }
+    }
+
+    /// Closest point on segment `seg` and its neighbours: (distance, point, segment, t).
+    fn nearest_on(&self, p: Vec2, seg: usize) -> (f32, Vec2, usize, f32) {
+        let (d, i, t) = self.road.nearest_from(p, seg, 2);
+        let n = self.road.n();
+        let q = self.road.pos[i] + (self.road.pos[(i + 1) % n] - self.road.pos[i]) * t;
+        (d, q, i, t)
+    }
+
+    /// Height of the road under `p`, on the stretch of road at segment `seg` (from `follow`).
+    pub fn height_on(&self, p: Vec2, seg: usize) -> f32 {
+        let (_, _, i, t) = self.nearest_on(p, seg);
+        self.road.lerp_h(i, t)
+    }
+
+    /// Keep `p` within `wall` pixels of the centre line (the barriers) of the road at segment
+    /// `seg` (from `follow`). Returns the corrected position and, if the car hit the wall, the
+    /// road's direction there.
+    pub fn constrain(&self, p: Vec2, wall: f32, seg: usize) -> (Vec2, Option<Vec2>) {
+        let (d, q, i, t) = self.nearest_on(p, seg);
         let wall = wall * self.road.hw_at(i, t) / ROAD_HALF; // the lane narrows with the road
         if d > wall {
             let nrm = self.road.lerp_nrm(i, t);
