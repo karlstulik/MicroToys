@@ -1,6 +1,8 @@
 use crate::gfx::{rng as rand, Color, GMesh};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 
+mod scenery;
+
 // The map is a grid of square cells. Each road shape holds a bit of road plus its own barriers
 // and covers one or more cells:
 //   Straight  - 1 cell, road runs edge to edge
@@ -229,13 +231,41 @@ fn road_pattern(s: Surface, variant: usize) -> Pixels {
     }
 }
 
-fn grass_pattern(variant: usize) -> Pixels {
+/// A look for a whole map: ground colours, barrier stripes and water tint.
+struct Theme {
+    ground: (i32, i32, i32),
+    tufts: (i32, i32, i32),
+    flowers: (i32, i32, i32),
+    rocks: (i32, i32, i32),
+    soil: (i32, i32, i32),
+    verge: [u8; 4],
+    stripe_a: (u8, u8, u8),
+    stripe_b: (u8, u8, u8),
+    water: (f32, f32, f32),
+    /// A proper racetrack: all asphalt, clean edges, no mud, sand or puddles.
+    paved: bool,
+}
+
+const THEMES: [Theme; 5] = [
+    // Meadow
+    Theme { ground: (52, 110, 48), tufts: (80, 150, 60), flowers: (220, 220, 90), rocks: (120, 120, 120), soil: (122, 90, 56), verge: [50, 42, 34, 255], stripe_a: (205, 45, 45), stripe_b: (240, 240, 240), water: (0.2, 0.45, 0.7), paved: false },
+    // Racetrack
+    Theme { ground: (58, 128, 52), tufts: (74, 146, 60), flowers: (58, 128, 52), rocks: (58, 128, 52), soil: (58, 128, 52), verge: [96, 96, 100, 255], stripe_a: (215, 30, 30), stripe_b: (245, 245, 245), water: (0.2, 0.45, 0.7), paved: true },
+    // Desert
+    Theme { ground: (206, 170, 105), tufts: (180, 140, 80), flowers: (200, 110, 70), rocks: (140, 110, 90), soil: (160, 110, 70), verge: [70, 52, 36, 255], stripe_a: (230, 120, 30), stripe_b: (245, 235, 210), water: (0.15, 0.55, 0.6), paved: false },
+    // Snow
+    Theme { ground: (225, 232, 240), tufts: (190, 205, 222), flowers: (150, 190, 230), rocks: (130, 135, 150), soil: (120, 112, 104), verge: [60, 64, 74, 255], stripe_a: (40, 90, 200), stripe_b: (245, 245, 250), water: (0.35, 0.6, 0.85), paved: false },
+    // Autumn
+    Theme { ground: (118, 92, 40), tufts: (170, 100, 30), flowers: (200, 60, 30), rocks: (110, 100, 95), soil: (100, 66, 40), verge: [48, 36, 28, 255], stripe_a: (200, 90, 20), stripe_b: (235, 225, 200), water: (0.25, 0.4, 0.5), paved: false },
+];
+
+fn grass_pattern(variant: usize, th: &Theme) -> Pixels {
     let sp = spots(4);
     paint(|x, y| match variant {
-        1 if (x * 5 + y * 3) % 17 == 0 => rgb((80, 150, 60), 5), // tufts
-        2 if near_spot(&sp, x, y, 1) => rgb((220, 220, 90), 8),  // flowers
-        3 if near_spot(&sp, x, y, 3) => rgb((120, 120, 120), 10), // rocks
-        _ => rgb((52, 110, 48), 8),
+        1 if (x * 5 + y * 3) % 17 == 0 => rgb(th.tufts, 5),
+        2 if near_spot(&sp, x, y, 1) => rgb(th.flowers, 8),
+        3 if near_spot(&sp, x, y, 3) => rgb(th.rocks, 10),
+        _ => rgb(th.ground, 8),
     })
 }
 
@@ -488,7 +518,7 @@ const BOTTOM: i32 = ROWS as i32 - 1;
 
 /// Random closed loop of grid cells: start from a rectangle, then push random edges outwards
 /// or inwards into free cells to make it wander.
-fn random_loop() -> Vec<(i32, i32)> {
+fn random_loop(wiggles: std::ops::Range<i32>) -> Vec<(i32, i32)> {
     let mut path: Vec<(i32, i32)> = vec![];
     let (x0, x1, y0, y1) = (0, COLS as i32 - 1, 0, ROWS as i32 - 1);
     for x in x0..x1 {
@@ -504,7 +534,7 @@ fn random_loop() -> Vec<(i32, i32)> {
         path.push((x0, y));
     }
 
-    for _ in 0..rand::gen_range(40, 80) {
+    for _ in 0..rand::gen_range(wiggles.start, wiggles.end) {
         let i = rand::gen_range(0, path.len());
         let (a, b) = (path[i], path[(i + 1) % path.len()]);
         let d = dir_of(a, b);
@@ -1171,7 +1201,7 @@ fn lighting(normal: Vec3) -> f32 {
 }
 
 /// Road surface and barriers.
-fn build_road_meshes(road: &Road, textured: &mut Builder, plain: &mut Builder, water: &mut Builder) {
+fn build_road_meshes(road: &Road, th: &Theme, textured: &mut Builder, plain: &mut Builder, water: &mut Builder) {
     let n = road.n();
     let at = |i: usize, off: f32, dh: f32| {
         let p = road.pos[i] + road.nrm[i] * off;
@@ -1190,7 +1220,7 @@ fn build_road_meshes(road: &Road, textured: &mut Builder, plain: &mut Builder, w
         textured.poly(&top, Color::new(lit, lit, lit, 1.0));
 
         // Striped tyre barriers, a stripe every 16px.
-        let stripe = if (i / 2) % 2 == 0 { c(205, 45, 45) } else { c(240, 240, 240) };
+        let stripe = if (i / 2) % 2 == 0 { c(th.stripe_a.0, th.stripe_a.1, th.stripe_a.2) } else { c(th.stripe_b.0, th.stripe_b.1, th.stripe_b.2) };
         for side in [-1.0f32, 1.0] {
             let (ai, aj) = (side * hi, side * hj);
             let (bi, bj) = (side * (hi + BARRIER), side * (hj + BARRIER));
@@ -1214,7 +1244,7 @@ fn build_road_meshes(road: &Road, textured: &mut Builder, plain: &mut Builder, w
                 vec3(p.x, p.y, u.z)
             })
             .collect();
-        water.poly(&ring, Color::new(0.25, 0.5, 0.75, 0.78));
+        water.poly(&ring, Color::new(th.water.0 + 0.05, th.water.1 + 0.05, th.water.2 + 0.05, 0.78));
     }
 }
 
@@ -1222,7 +1252,7 @@ fn build_road_meshes(road: &Road, textured: &mut Builder, plain: &mut Builder, w
 /// rolls into hills and sinks into holes. Each triangle is lit flat, which gives the faceted look.
 /// Holes that dip below the water line fill with water. Near the road the land settles onto the
 /// road's own height, so the road lies in the ground rather than floating over it.
-fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Builder, water: &mut Builder) {
+fn build_terrain(land: &Land, road: &Road, parts: &[Part], ti: usize, th: &Theme, pit: &[Vec<bool>], textured: &mut Builder, plain: &mut Builder, water: &mut Builder) {
     let in_pit_cell = |p: Vec2| {
         let (cx, cy) = ((p.x / PIECE as f32).floor(), (p.y / PIECE as f32).floor());
         cx >= 0.0 && cy >= 0.0 && (cx as usize) < COLS && (cy as usize) < ROWS && pit[cy as usize][cx as usize]
@@ -1235,6 +1265,9 @@ fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Bui
             hgt[vy][vx] = land_height(p, land, road, in_pit_cell(p));
         }
     }
+
+    // Decide what stands around the circuit; this levels the ground under the big things.
+    let scenery = scenery::plan(ti, road, parts, &mut hgt);
 
     // Keep the road in view: land in front of the road (nearer the camera) may not rise faster
     // than the view tilts, or it would hide the road behind it. So in front of any stretch of
@@ -1263,6 +1296,9 @@ fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Bui
             }
         }
     }
+
+    // Everything that stands on the finished ground.
+    scenery.emit(&hgt, plain);
 
     for cy in 0..GROWS {
         for cx in 0..GCOLS {
@@ -1298,7 +1334,7 @@ fn build_terrain(land: &Land, road: &Road, pit: &[Vec<bool>], textured: &mut Bui
                     }
                 }
                 if poly.len() >= 3 {
-                    water.poly(&poly[..poly.len().min(4)], Color::new(0.2, 0.45, 0.7, 0.72));
+                    water.poly(&poly[..poly.len().min(4)], Color::new(th.water.0, th.water.1, th.water.2, 0.72));
                 }
             }
         }
@@ -1324,11 +1360,11 @@ fn mix_px(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
 /// Paint the top-down picture of the whole map once: grass, the road surface with its markings,
 /// a worn dirt shoulder fading out from the barriers, and pit lanes. The land and the road are
 /// both draped with this one image.
-fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[u8; 4]> {
+fn paint_map(parts: &[Part], road: &Road, th: &Theme, owner: &[Vec<Option<usize>>]) -> Vec<[u8; 4]> {
     let (w, hgt) = (LAND_W, LAND_H);
     let off = -LAND_ORIGIN; // image pixel = world position + off
     let road_pats: Vec<Vec<Pixels>> = Surface::ALL.iter().map(|&s| (0..3).map(|v| road_pattern(s, v)).collect()).collect();
-    let grass: Vec<Pixels> = (0..4).map(grass_pattern).collect();
+    let grass: Vec<Pixels> = (0..4).map(|v| grass_pattern(v, th)).collect();
     let blocks = (w / PAT + 1) * (hgt / PAT + 1);
     let variant: Vec<usize> = (0..blocks).map(|_| rand::gen_range(0, 100)).collect();
     let var_at = |gx: usize, gy: usize| variant[(gy / PAT) * (w / PAT + 1) + gx / PAT];
@@ -1354,7 +1390,7 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
     }
 
     let mut data = vec![[0u8, 0, 0, 255]; w * hgt];
-    let soil = |gx: usize, gy: usize| rgb((122, 90, 56), 0).map(|v| v.saturating_sub((hash01(gx, gy) * 18.0) as u8));
+    let soil = |gx: usize, gy: usize| rgb(th.soil, 0).map(|v| v.saturating_sub((hash01(gx, gy) * 18.0) as u8));
     for gy in 0..hgt {
         for gx in 0..w {
             let (px, py) = (gx % PAT, gy % PAT);
@@ -1385,7 +1421,7 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
                 }
                 // Mounds are plain, smooth earth: no ruts, stripes or wheel tracks.
                 let on_mound = road.mound[seg] > 0.0 || road.mound[i2] > 0.0;
-                let mut c = road_pats[surface.index()][if on_mound { 0 } else { v % 3 }][py * PAT + px];
+                let mut c = road_pats[surface.index()][if on_mound || th.paved { 0 } else { v % 3 }][py * PAT + px];
 
                 if pi == 0 && (along - PIECE as f32 / 2.0).abs() < 12.0 {
                     // Start line: a chequered strip across the middle of the start straight.
@@ -1420,7 +1456,7 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
                 }
                 c
             } else if d < hwl + BARRIER {
-                [50, 42, 34, 255]
+                th.verge
             } else {
                 // Pit lane (with garages) beside a pit straight.
                 let (tx, ty) = ((p.x / PIECE as f32).floor() as i32, (p.y / PIECE as f32).floor() as i32);
@@ -1446,7 +1482,7 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
                         // A worn shoulder of bare earth that frays out into the grass.
                         let t = ((d - hwl - BARRIER) / (REACH - hwl - BARRIER)).clamp(0.0, 1.0);
                         let wear = 1.0 - ease(t);
-                        if hash01(gx / 2, gy / 2) < wear * 0.95 {
+                        if !th.paved && hash01(gx / 2, gy / 2) < wear * 0.95 {
                             mix_px(grass_px, soil(gx, gy), 0.35 + 0.6 * wear)
                         } else {
                             grass_px
@@ -1482,11 +1518,15 @@ pub fn draw_poly(out: &mut GMesh, v: &[Vec3], col: Color) {
 impl Track {
     /// Build a fresh random circuit.
     pub fn generate() -> Self {
+        let ti = rand::gen_range(0, THEMES.len());
+        let th = &THEMES[ti];
+        // A racetrack has few, long bends; other maps wander more.
+        let wiggles = if th.paved { 6..16 } else { 40..80 };
         // Try a number of random loops and keep the one that ended up with the most interesting
         // big shapes.
         let mut best: Option<(Vec<(i32, i32)>, Vec<Entry>, usize)> = None;
         for _ in 0..30 {
-            let path = random_loop();
+            let path = random_loop(wiggles.clone());
             let (entries, score) = plan(&path);
             let has_start = entries.iter().any(|e| matches!(e, Entry::Single(i) if is_straight(&path, *i) && path[*i].1 == BOTTOM));
             if has_start && best.as_ref().is_none_or(|b| score > b.2) {
@@ -1496,7 +1536,7 @@ impl Track {
         let (path, entries, _) = best.unwrap_or_else(|| {
             // Fallback: a plain loop of single pieces with a straight along the bottom row.
             let path = loop {
-                let path = random_loop();
+                let path = random_loop(wiggles.clone());
                 if (0..path.len()).any(|i| is_straight(&path, i) && path[i].1 == BOTTOM) {
                     break path;
                 }
@@ -1535,6 +1575,9 @@ impl Track {
                 parts[i].surface = back;
             }
         }
+        if th.paved {
+            parts.iter_mut().for_each(|p| p.surface = Surface::Asphalt);
+        }
         parts[0].surface = Surface::Asphalt; // the start piece is always paved
         parts[m - 1].surface = Surface::Asphalt;
 
@@ -1556,11 +1599,11 @@ impl Track {
         let every = (40.0 / STEP) as usize;
         let points: Vec<Vec2> = (0..road.n() / every).map(|k| road.pos[k * every]).collect();
 
-        let map = paint_map(&parts, &road, &owner);
+        let map = paint_map(&parts, &road, th, &owner);
 
         let (mut textured, mut plain, mut water) = (Builder::new(), Builder::new(), Builder::new());
-        build_terrain(&land, &road, &pit_cells, &mut textured, &mut water);
-        build_road_meshes(&road, &mut textured, &mut plain, &mut water);
+        build_terrain(&land, &road, &parts, ti, th, &pit_cells, &mut textured, &mut plain, &mut water);
+        build_road_meshes(&road, th, &mut textured, &mut plain, &mut water);
         Track { textured: textured.mesh, plain: plain.mesh, water: water.mesh, map, road, points, half_width: 42.0 }
     }
 
