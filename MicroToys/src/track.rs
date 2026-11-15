@@ -571,8 +571,17 @@ impl Land {
 
 // ---------------------------------------------------------------- the road as one smooth ribbon
 
-/// Tallest jump ramp added to the road's height.
-const RAMP_H_MAX: f32 = 26.0;
+/// Tallest mound added to the road's height.
+const MOUND_H_MAX: f32 = 15.0;
+
+/// A puddle lying on the road: an ellipse (`rx` along the road, `ry` across it) at height `z`.
+struct Puddle {
+    c: Vec2,
+    dir: Vec2,
+    rx: f32,
+    ry: f32,
+    z: f32,
+}
 /// Spacing of the road's sample points (pixels).
 const STEP: f32 = 8.0;
 /// Size of the spatial-index buckets used for "what road is near here?" questions.
@@ -637,13 +646,35 @@ struct Road {
     local: Vec<f32>,
     surface: Vec<Surface>,
     buckets: Buckets,
-    /// True on samples that are part of a jump ramp (painted with yellow stripes).
-    ramp: Vec<bool>,
+    /// Half-width of the road surface at each sample (it pinches and opens out along the lap).
+    hw: Vec<f32>,
+    puddles: Vec<Puddle>,
 }
 
 impl Road {
     fn n(&self) -> usize {
         self.pos.len()
+    }
+
+    fn hw_at(&self, i: usize, t: f32) -> f32 {
+        self.hw[i] + (self.hw[(i + 1) % self.n()] - self.hw[i]) * t
+    }
+
+    /// Squared distance from `u`'s centre in units of its radii (< 1 is inside the water).
+    fn puddle_d2(u: &Puddle, p: Vec2) -> f32 {
+        let q = p - u.c;
+        let (a, b) = (q.dot(u.dir) / u.rx, q.dot(vec2(-u.dir.y, u.dir.x)) / u.ry);
+        a * a + b * b
+    }
+
+    /// Water surface height if `p` is in a puddle.
+    fn puddle_at(&self, p: Vec2) -> Option<f32> {
+        self.puddles.iter().find(|u| Self::puddle_d2(u, p) < 1.0).map(|u| u.z)
+    }
+
+    /// How wet the road is at `p`: 1 in a puddle, fading to 0 at twice its size.
+    fn wetness(&self, p: Vec2) -> f32 {
+        self.puddles.iter().map(|u| ((4.0 - Self::puddle_d2(u, p)) / 3.0).clamp(0.0, 1.0)).fold(0.0, f32::max)
     }
 
     /// Closest point on segment `i`: (distance, t along the segment).
@@ -855,7 +886,7 @@ fn build_road(parts: &[Part], land: &mut Land) -> Road {
     let mut fit = 1.0f32;
     for i in 0..n {
         let (sp, scale) = project(pos[i]);
-        let ceiling = (sp.y - TOP_MARGIN) / scale - WALL_H - RAMP_H_MAX;
+        let ceiling = (sp.y - TOP_MARGIN) / scale - WALL_H - MOUND_H_MAX - 3.0;
         if h[i] > ceiling.max(1.0) {
             fit = fit.min(ceiling.max(1.0) / h[i]);
         }
@@ -865,15 +896,38 @@ fn build_road(parts: &[Part], land: &mut Land) -> Road {
     }
     land.scale = fit;
 
-    // 6. Jump ramps: a gentle wedge up followed by a sharp drop, on long straight runs well away
-    //    from the start line. Added last so the smoothing above does not flatten them.
-    const RAMP_LEN: usize = 12;
-    const RAMP_DROP: usize = 5;
-    const RAMP_H: f32 = RAMP_H_MAX;
+    // 6. Surface detail, added last so the smoothing above does not flatten it.
+    //    a) Bumpy road: small random undulation along the whole lap.
+    let mut bump: Vec<f32> = (0..n).map(|_| rand::gen_range(-1.0f32, 1.0)).collect();
+    for _ in 0..3 {
+        let old = bump.clone();
+        for i in 0..n {
+            bump[i] = 0.5 * old[i] + 0.25 * (old[(i + n - 1) % n] + old[(i + 1) % n]);
+        }
+    }
+    let peak = bump.iter().fold(1e-4f32, |m, b| m.max(b.abs()));
+    for i in 0..n {
+        h[i] += bump[i] / peak * 1.6;
+    }
+
+    //    b) Width: the road pinches in and opens out again along the lap.
+    let lap_len = n as f32 * STEP;
+    let (c1, c2) = ((lap_len / 520.0).round().max(2.0), (lap_len / 260.0).round().max(3.0));
+    let (p1, p2) = (rand::gen_range(0.0, std::f32::consts::TAU), rand::gen_range(0.0, std::f32::consts::TAU));
+    let hw: Vec<f32> = (0..n)
+        .map(|i| {
+            let a = std::f32::consts::TAU * i as f32 / n as f32;
+            ROAD_HALF * (0.82 + 0.14 * (c1 * a + p1).sin() + 0.08 * (c2 * a + p2).sin()).clamp(0.6, 1.0)
+        })
+        .collect();
+
+    //    c) Mounds: smooth round humps across the road on long straight runs well away from the
+    //       start line, to be driven over.
+    const MOUND_HALF: i32 = 11;
     let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
     let straight_run = |i: usize| {
         let d0 = dir(i);
-        // A ramp's drop would hide the landing if it fell away from the camera, so never on a
+        // The far side of a mound would be hidden if it fell away from the camera, so never on a
         // stretch heading towards the back.
         if d0.y < -0.2 {
             return false;
@@ -894,32 +948,66 @@ fn build_road(parts: &[Part], land: &mut Land) -> Road {
             let gap = (i as i32 - s as i32).unsigned_abs() as usize;
             gap.min(n - gap) > 45
         });
-        if far && starts.len() < 4 && straight_run(i) {
+        if far && starts.len() < 6 && straight_run(i) {
             starts.push(i);
         }
     }
-    let mut ramp = vec![false; n];
     for &i in &starts {
-        // Curved lip: starts gentle and gets steeper towards the top, then falls away.
-        for s in 0..=RAMP_LEN {
-            let t = s as f32 / RAMP_LEN as f32;
-            h[(i + s) % n] += RAMP_H * t * t;
-            ramp[(i + s) % n] = true;
-        }
-        for s in 1..=RAMP_DROP {
-            h[(i + RAMP_LEN + s) % n] += RAMP_H * (1.0 - s as f32 / (RAMP_DROP + 1) as f32);
+        let height = rand::gen_range(MOUND_H_MAX * 0.7, MOUND_H_MAX);
+        for s in -MOUND_HALF..=MOUND_HALF {
+            let t = s as f32 / MOUND_HALF as f32;
+            h[(i as i32 + s).rem_euclid(n as i32) as usize] += height * 0.5 * (1.0 + (std::f32::consts::PI * t).cos());
         }
     }
 
+    //    d) Puddles: flatten a short stretch of road and lay a pool of water on it, away from the
+    //       mounds and the start line.
+    let mut puddles: Vec<Puddle> = vec![];
+    let mut centres: Vec<usize> = vec![];
+    let mut tries: Vec<usize> = (0..n).collect();
+    for k in (1..n).rev() {
+        tries.swap(k, rand::gen_range(0, k + 1));
+    }
+    let gap = |a: usize, b: usize| {
+        let g = (a as i32 - b as i32).unsigned_abs() as usize;
+        g.min(n - g)
+    };
+    for i in tries {
+        if puddles.len() >= 7 {
+            break;
+        }
+        if part[i] == 0 || part[(i + 12) % n] == 0 || part[(i + n - 12) % n] == 0 {
+            continue;
+        }
+        if starts.iter().any(|&s| gap(i, s) < 20) || centres.iter().any(|&c| gap(i, c) < 28) {
+            continue;
+        }
+        let ry = rand::gen_range(14.0f32, 20.0).min(hw[i] * 0.5);
+        let reach = hw[i] - 12.0 - ry;
+        if reach < 0.0 {
+            continue;
+        }
+        let off = rand::gen_range(-reach, reach);
+        let tangent = vec2(nrm[i].y, -nrm[i].x);
+        let zc = h[i];
+        for k in -9i32..=9 {
+            let idx = (i as i32 + k).rem_euclid(n as i32) as usize;
+            let w = if k.abs() <= 4 { 1.0 } else { 1.0 - (k.abs() - 4) as f32 / 5.0 };
+            h[idx] += (zc - h[idx]) * w;
+        }
+        puddles.push(Puddle { c: pos[i] + nrm[i] * off, dir: tangent, rx: rand::gen_range(24.0, 34.0), ry, z: zc + 0.9 });
+        centres.push(i);
+    }
+
     let surface = part.iter().map(|&p| parts[p].surface).collect();
-    Road { pos, nrm, h, part, local, surface, buckets, ramp }
+    Road { pos, nrm, h, part, local, surface, buckets, hw, puddles }
 }
 
 // ---------------------------------------------------------------- land shaped around the road
 
-const GRID: f32 = 16.0; // spacing of the terrain's corner points
-const GCOLS: usize = LAND_W / 16;
-const GROWS: usize = LAND_H / 16;
+const GRID: f32 = 8.0; // spacing of the terrain's corner points (smaller = finer polygons)
+const GCOLS: usize = LAND_W / GRID as usize;
+const GROWS: usize = LAND_H / GRID as usize;
 const WATER_H: f32 = -8.0; // water surface height
 /// The land sits at the road's height out to here (just past the barriers)...
 const ROAD_FLAT: f32 = ROAD_HALF + BARRIER + 8.0;
@@ -1002,9 +1090,8 @@ fn lighting(normal: Vec3) -> f32 {
 }
 
 /// Road surface and barriers.
-fn build_road_meshes(road: &Road, textured: &mut Builder, plain: &mut Builder) {
+fn build_road_meshes(road: &Road, textured: &mut Builder, plain: &mut Builder, water: &mut Builder) {
     let n = road.n();
-    let out = ROAD_HALF + BARRIER;
     let at = |i: usize, off: f32, dh: f32| {
         let p = road.pos[i] + road.nrm[i] * off;
         vec3(p.x, p.y, road.h[i] + dh)
@@ -1015,7 +1102,8 @@ fn build_road_meshes(road: &Road, textured: &mut Builder, plain: &mut Builder) {
     for i in 0..n {
         let j = (i + 1) % n;
         // Road top, reaching just under the barriers so no gap can show.
-        let top = [at(i, -ROAD_HALF - 2.0, 0.0), at(i, ROAD_HALF + 2.0, 0.0), at(j, ROAD_HALF + 2.0, 0.0), at(j, -ROAD_HALF - 2.0, 0.0)];
+        let (hi, hj) = (road.hw[i], road.hw[j]);
+        let top = [at(i, -hi - 2.0, 0.0), at(i, hi + 2.0, 0.0), at(j, hj + 2.0, 0.0), at(j, -hj - 2.0, 0.0)];
         let normal = (top[3] - top[0]).cross(top[1] - top[0]);
         let lit = lighting(normal);
         textured.poly(&top, Color::new(lit, lit, lit, 1.0));
@@ -1023,14 +1111,29 @@ fn build_road_meshes(road: &Road, textured: &mut Builder, plain: &mut Builder) {
         // Striped tyre barriers, a stripe every 16px.
         let stripe = if (i / 2) % 2 == 0 { c(205, 45, 45) } else { c(240, 240, 240) };
         for side in [-1.0f32, 1.0] {
-            let (a, b) = (side * ROAD_HALF, side * out);
+            let (ai, aj) = (side * hi, side * hj);
+            let (bi, bj) = (side * (hi + BARRIER), side * (hj + BARRIER));
             let face_in = 0.55 + 0.45 * (-side * (road.nrm[i].y)).max(0.0);
             let face_out = 0.45 + 0.4 * (side * (road.nrm[i].y)).max(0.0);
-            plain.poly(&[at(i, a, 0.0), at(j, a, 0.0), at(j, a, WALL_H), at(i, a, WALL_H)], shade(stripe, face_in));
+            plain.poly(&[at(i, ai, 0.0), at(j, aj, 0.0), at(j, aj, WALL_H), at(i, ai, WALL_H)], shade(stripe, face_in));
             // The outer face reaches below the land so it always meets the ground.
-            plain.poly(&[at(i, b, -8.0), at(j, b, -8.0), at(j, b, WALL_H), at(i, b, WALL_H)], shade(stripe, face_out));
-            plain.poly(&[at(i, a, WALL_H), at(i, b, WALL_H), at(j, b, WALL_H), at(j, a, WALL_H)], stripe);
+            plain.poly(&[at(i, bi, -8.0), at(j, bj, -8.0), at(j, bj, WALL_H), at(i, bi, WALL_H)], shade(stripe, face_out));
+            plain.poly(&[at(i, ai, WALL_H), at(i, bi, WALL_H), at(j, bj, WALL_H), at(j, aj, WALL_H)], stripe);
         }
+    }
+
+    // Puddles: a wobbly pool lying flat on the road.
+    for (k, u) in road.puddles.iter().enumerate() {
+        let side = vec2(-u.dir.y, u.dir.x);
+        let ring: Vec<Vec3> = (0..14)
+            .map(|v| {
+                let a = v as f32 * std::f32::consts::TAU / 14.0;
+                let wob = 0.88 + 0.24 * hash01(k * 31 + v, 7);
+                let p = u.c + u.dir * (a.cos() * u.rx * wob) + side * (a.sin() * u.ry * wob);
+                vec3(p.x, p.y, u.z)
+            })
+            .collect();
+        water.poly(&ring, Color::new(0.25, 0.5, 0.75, 0.78));
     }
 }
 
@@ -1180,7 +1283,8 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
             let seg = seg as usize;
             let p = vec2(gx as f32 + 0.5, gy as f32 + 0.5) - off; // world position
 
-            let px_col = if d < ROAD_HALF + 2.0 {
+            let hwl = road.hw_at(seg, t);
+            let px_col = if d < hwl + 2.0 {
                 let (pi, along) = road.part_at(seg, t);
                 let part = &parts[pi];
                 let len = *part.cum.last().unwrap();
@@ -1215,15 +1319,17 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
                         }
                     }
                     // Darker edges where the road meets the barriers.
-                    let edge = ((signed.abs() - (ROAD_HALF - 8.0)) / 8.0).clamp(0.0, 1.0);
+                    let edge = ((signed.abs() - (hwl - 8.0)) / 8.0).clamp(0.0, 1.0);
                     c = scale_px(c, 1.0 - 0.25 * edge);
-                    // Jump ramps get yellow warning stripes.
-                    if road.ramp[seg] && seg.is_multiple_of(3) {
-                        c = mix_px(c, [240, 200, 30, 255], 0.7);
+                    // Wet, dark road under and around puddles.
+                    let wet = road.wetness(p);
+                    if wet > 0.0 {
+                        let ragged = 0.75 + 0.25 * hash01(gx / 3, gy / 3);
+                        c = mix_px(scale_px(c, 1.0 - 0.45 * wet * ragged), [30, 42, 60, 255], 0.18 * wet);
                     }
                 }
                 c
-            } else if d < ROAD_HALF + BARRIER {
+            } else if d < hwl + BARRIER {
                 [50, 42, 34, 255]
             } else {
                 // Pit lane (with garages) beside a pit straight.
@@ -1248,7 +1354,7 @@ fn paint_map(parts: &[Part], road: &Road, owner: &[Vec<Option<usize>>]) -> Vec<[
                     Some(c) => c,
                     None if d < REACH => {
                         // A worn shoulder of bare earth that frays out into the grass.
-                        let t = (d - ROAD_HALF - BARRIER) / (REACH - ROAD_HALF - BARRIER);
+                        let t = ((d - hwl - BARRIER) / (REACH - hwl - BARRIER)).clamp(0.0, 1.0);
                         let wear = 1.0 - ease(t);
                         if hash01(gx / 2, gy / 2) < wear * 0.95 {
                             mix_px(grass_px, soil(gx, gy), 0.35 + 0.6 * wear)
@@ -1353,7 +1459,7 @@ impl Track {
 
         let (mut textured, mut plain, mut water) = (Builder::new(), Builder::new(), Builder::new());
         build_terrain(&land, &road, &pit_cells, &mut textured, &mut water);
-        build_road_meshes(&road, &mut textured, &mut plain);
+        build_road_meshes(&road, &mut textured, &mut plain, &mut water);
         Track { textured: textured.mesh, plain: plain.mesh, water: water.mesh, map, road, points, half_width: 42.0 }
     }
 
@@ -1374,6 +1480,7 @@ impl Track {
     /// Returns the corrected position and, if the car hit the wall, the road's direction there.
     pub fn constrain(&self, p: Vec2, wall: f32) -> (Vec2, Option<Vec2>) {
         let (d, q, i, t) = self.nearest(p);
+        let wall = wall * self.road.hw_at(i, t) / ROAD_HALF; // the lane narrows with the road
         if d > wall {
             let nrm = self.road.lerp_nrm(i, t);
             (q + (p - q) / d * wall, Some(vec2(nrm.y, -nrm.x)))
@@ -1383,7 +1490,23 @@ impl Track {
     }
 
     pub fn on_track(&self, p: Vec2) -> bool {
-        self.nearest(p).0 <= self.half_width
+        let (d, _, i, t) = self.nearest(p);
+        d <= self.half_width * self.road.hw_at(i, t) / ROAD_HALF
+    }
+
+    /// True if `p` is in a puddle on the road.
+    pub fn in_puddle(&self, p: Vec2) -> bool {
+        self.road.puddle_at(p).is_some()
+    }
+
+    /// Height of the water surface if `p` is in a puddle.
+    pub fn puddle_z(&self, p: Vec2) -> Option<f32> {
+        self.road.puddle_at(p)
+    }
+
+    /// 0..1: how wet the road is at `p` (1 in a puddle, fading out around it).
+    pub fn wetness(&self, p: Vec2) -> f32 {
+        self.road.wetness(p)
     }
 
     /// Height of the road under `p`, smoothly interpolated along the road.
@@ -1417,7 +1540,8 @@ mod tests {
                 let d = r.pos[j] - r.pos[i];
                 let back = -d.y / d.length();
                 if back > 0.2 {
-                    assert!(r.h[j] >= r.h[i] - 0.05, "seed {seed}: road dips going back at {:?} ({} -> {})", r.pos[i], r.h[i], r.h[j]);
+                    // (the road is deliberately bumpy, by up to about 3 between neighbours)
+                    assert!(r.h[j] >= r.h[i] - 3.5, "seed {seed}: road dips going back at {:?} ({} -> {})", r.pos[i], r.h[i], r.h[j]);
                 }
                 let top = project3(r.pos[i], r.h[i] + WALL_H).y;
                 assert!(top > 0.0, "seed {seed}: road off the top of the screen at {:?}", r.pos[i]);

@@ -23,8 +23,41 @@ struct Mark {
     za: f32,
     zb: f32,
     col: Color,
+    /// Seconds before it has faded away (wet tracks dry out; ordinary tracks last).
+    life: f32,
 }
 
+/// A droplet thrown up from a puddle: flies on an arc, then lands as a ripple or a wet spot.
+struct Drop {
+    pos: Vec2,
+    z: f32,
+    vel: Vec2,
+    vz: f32,
+    size: f32,
+}
+
+/// A ring spreading across the water.
+struct Ripple {
+    pos: Vec2,
+    z: f32,
+    age: f32,
+    life: f32,
+    speed: f32,
+}
+
+/// A dark wet spot where a splash landed on the road; it dries slowly.
+struct Splat {
+    pos: Vec2,
+    z: f32,
+    r: f32,
+    life: f32,
+    total: f32,
+}
+
+const DROP_G: f32 = 340.0;
+const MAX_DROPS: usize = 300;
+const MAX_RIPPLES: usize = 90;
+const MAX_SPLATS: usize = 500;
 const MAX_PUFFS: usize = 500;
 const MAX_MARKS: usize = 1600;
 
@@ -32,6 +65,11 @@ const MAX_MARKS: usize = 1600;
 pub struct Fx {
     puffs: Vec<Puff>,
     marks: VecDeque<Mark>,
+    drops: Vec<Drop>,
+    ripples: Vec<Ripple>,
+    splats: VecDeque<Splat>,
+    /// How wet each car's tyres are (1 straight out of a puddle, drying to 0).
+    wet: Vec<f32>,
 }
 
 fn dust_colour(s: Surface) -> Color {
@@ -55,12 +93,43 @@ fn track_colour(s: Surface, alpha: f32) -> Color {
 
 impl Fx {
     pub fn new() -> Self {
-        Fx { puffs: vec![], marks: VecDeque::new() }
+        Fx { puffs: vec![], marks: VecDeque::new(), drops: vec![], ripples: vec![], splats: VecDeque::new(), wet: vec![] }
     }
 
     pub fn clear(&mut self) {
         self.puffs.clear();
         self.marks.clear();
+        self.drops.clear();
+        self.ripples.clear();
+        self.splats.clear();
+        self.wet.clear();
+    }
+
+    fn ripple(&mut self, pos: Vec2, z: f32, speed: f32) {
+        if self.ripples.len() >= MAX_RIPPLES {
+            self.ripples.remove(0);
+        }
+        self.ripples.push(Ripple { pos, z, age: 0.0, life: rand::gen_range(0.7, 1.1), speed });
+    }
+
+    fn splat(&mut self, pos: Vec2, z: f32, r: f32) {
+        if self.splats.len() >= MAX_SPLATS {
+            self.splats.pop_front();
+        }
+        let total = rand::gen_range(5.0, 9.0);
+        self.splats.push_back(Splat { pos, z, r, life: total, total });
+    }
+
+    /// Throw `count` droplets out low across the water from `pos`, mainly along `base`.
+    fn spray(&mut self, pos: Vec2, z: f32, base: Vec2, count: usize, power: f32) {
+        for _ in 0..count {
+            if self.drops.len() >= MAX_DROPS {
+                self.drops.remove(0);
+            }
+            let a = rand::gen_range(0.0, std::f32::consts::TAU);
+            let vel = base + vec2(a.cos(), a.sin()) * rand::gen_range(3.0, 12.0) * power;
+            self.drops.push(Drop { pos, z, vel, vz: rand::gen_range(8.0, 20.0) * power, size: rand::gen_range(1.1, 2.0) });
+        }
     }
 
     fn puff(&mut self, pos: Vec2, z: f32, vel: Vec2, col: Color, size: f32) {
@@ -92,17 +161,81 @@ impl Fx {
         }
         self.puffs.retain(|p| p.life > 0.0);
 
-        for car in cars.iter_mut() {
+        // Wet tracks and splats dry out.
+        for m in self.marks.iter_mut() {
+            m.life -= dt;
+        }
+        self.marks.retain(|m| m.life > 0.0);
+        for s in self.splats.iter_mut() {
+            s.life -= dt;
+        }
+        self.splats.retain(|s| s.life > 0.0);
+        for r in &mut self.ripples {
+            r.age += dt;
+        }
+        self.ripples.retain(|r| r.age < r.life);
+
+        // Droplets fly on an arc and, where they land, either ripple the puddle or wet the road.
+        let mut landed: Vec<(Vec2, f32, Option<f32>)> = vec![];
+        for d in &mut self.drops {
+            d.pos += d.vel * dt;
+            d.vel *= 1.0 - 0.8 * dt;
+            d.vz -= DROP_G * dt;
+            d.z += d.vz * dt;
+        }
+        self.drops.retain(|d| {
+            let ground = track.puddle_z(d.pos).unwrap_or_else(|| track.height_at(d.pos));
+            if d.z <= ground + 0.5 && d.vz < 0.0 {
+                landed.push((d.pos, ground, track.puddle_z(d.pos)));
+                false
+            } else {
+                true
+            }
+        });
+        for (pos, z, in_water) in landed {
+            if in_water.is_some() {
+                if rand::gen_range(0.0, 1.0) < 0.5 {
+                    self.ripple(pos, z, rand::gen_range(14.0, 24.0));
+                }
+            } else if track.on_track(pos) && track.wetness(pos) > 0.05 {
+                self.splat(pos, z + 0.5, rand::gen_range(1.4, 3.0));
+            }
+        }
+
+        if self.wet.len() < cars.len() {
+            self.wet.resize(cars.len(), 0.0);
+        }
+        for (ci, car) in cars.iter_mut().enumerate() {
             let fwd = vec2(car.angle.cos(), car.angle.sin());
             let side = vec2(-fwd.y, fwd.x);
             let surf = track.surface_at(car.pos);
             let loose = surf != Surface::Asphalt;
             let wheels = [car.pos - fwd * 9.0 - side * 8.4, car.pos - fwd * 9.0 + side * 8.4];
 
+            let water = track.puddle_z(car.pos);
             if car.landed {
                 car.landed = false;
-                self.burst(car.pos, track.height_at(car.pos), 90.0, dust_colour(surf));
+                if let Some(z) = water {
+                    // Landing in a puddle: a big splash and rings spreading out.
+                    for _ in 0..14 {
+                        let a = rand::gen_range(0.0, std::f32::consts::TAU);
+                        self.spray(car.pos, z + 0.5, vec2(a.cos(), a.sin()) * rand::gen_range(35.0, 60.0), 1, 1.3);
+                    }
+                    for _ in 0..3 {
+                        self.ripple(car.pos + vec2(rand::gen_range(-6.0, 6.0), rand::gen_range(-6.0, 6.0)), z, rand::gen_range(30.0, 50.0));
+                    }
+                    self.wet[ci] = 1.0;
+                } else {
+                    self.burst(car.pos, track.height_at(car.pos), 90.0, dust_colour(surf));
+                }
             }
+            // Tyres get wet in water and stay damp on wet ground, then dry out.
+            if water.is_some() {
+                self.wet[ci] = 1.0;
+            } else {
+                self.wet[ci] = (self.wet[ci] - dt / 3.0).max(track.wetness(car.pos) * 0.6);
+            }
+            let wet = self.wet[ci];
             if car.air || car.speed < 25.0 {
                 car.trail = None;
                 continue;
@@ -117,19 +250,46 @@ impl Fx {
             // Tyre tracks.
             if let Some(prev) = car.trail {
                 let alpha = if loose { 0.22 + 0.4 * work } else { 0.6 * work };
-                if alpha > 0.12 {
-                    for k in 0..2 {
-                        let (a, b) = (prev[k], wheels[k]);
-                        if a.distance(b) > 0.5 && a.distance(b) < 30.0 {
-                            if self.marks.len() >= MAX_MARKS {
-                                self.marks.pop_front();
-                            }
-                            self.marks.push_back(Mark { a, b, za: track.height_at(a) + 0.7, zb: track.height_at(b) + 0.7, col: track_colour(surf, alpha) });
-                        }
+                for k in 0..2 {
+                    let (a, b) = (prev[k], wheels[k]);
+                    if a.distance(b) < 0.5 || a.distance(b) > 30.0 || track.in_puddle(b) {
+                        continue; // (water hides marks; the wake ripples show there instead)
                     }
+                    // Wet tyres leave dark damp tracks that dry slowly; otherwise the usual marks.
+                    let (col, life) = if wet > 0.05 {
+                        (Color::from_rgba(14, 22, 36, (255.0 * (0.25 + 0.4 * wet).max(alpha.min(0.6))) as u8), 1.0 + 7.0 * wet)
+                    } else if alpha > 0.12 {
+                        (track_colour(surf, alpha), f32::MAX)
+                    } else {
+                        continue;
+                    };
+                    if self.marks.len() >= MAX_MARKS {
+                        self.marks.pop_front();
+                    }
+                    self.marks.push_back(Mark { a, b, za: track.height_at(a) + 0.7, zb: track.height_at(b) + 0.7, col, life });
                 }
             }
             car.trail = Some(wheels);
+
+            // Driving through a puddle: a little water pushed out sideways from the wheels, and a
+            // wake of ripples.
+            if let Some(z) = water {
+                let k = car.speed / 230.0;
+                let rate = |per_sec: f32| {
+                    let n = per_sec * k * dt;
+                    n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize
+                };
+                for _ in 0..rate(28.0) {
+                    let wi = rand::gen_range(0, 2);
+                    let out = if wi == 0 { -side } else { side };
+                    let v = out * rand::gen_range(25.0, 45.0) * (0.6 + 0.4 * k) + fwd * car.speed * 0.15;
+                    self.spray(wheels[wi], z + 0.5, v, 1, 1.0);
+                }
+                for _ in 0..rate(16.0) {
+                    let w = wheels[rand::gen_range(0, 2)];
+                    self.ripple(w, z, rand::gen_range(18.0, 30.0));
+                }
+            }
 
             // Dust: plenty on loose ground, only when sliding on asphalt.
             let rate = 45.0 * (car.speed / 230.0) * if loose { 0.6 + work } else { work * 0.8 };
@@ -150,11 +310,68 @@ impl Fx {
         for m in &self.marks {
             let d = m.b - m.a;
             let n = vec2(-d.y, d.x).normalize_or_zero() * 1.3;
-            draw_poly(out, &[vec3(m.a.x - n.x, m.a.y - n.y, m.za), vec3(m.a.x + n.x, m.a.y + n.y, m.za), vec3(m.b.x + n.x, m.b.y + n.y, m.zb), vec3(m.b.x - n.x, m.b.y - n.y, m.zb)], m.col);
+            let col = Color::new(m.col.r, m.col.g, m.col.b, m.col.a * (m.life / 1.5).min(1.0));
+            draw_poly(out, &[vec3(m.a.x - n.x, m.a.y - n.y, m.za), vec3(m.a.x + n.x, m.a.y + n.y, m.za), vec3(m.b.x + n.x, m.b.y + n.y, m.zb), vec3(m.b.x - n.x, m.b.y - n.y, m.zb)], col);
+        }
+
+        // Wet spots where splashes landed.
+        for s in &self.splats {
+            let alpha = 0.5 * (s.life / s.total).min(1.0) * (s.life / 1.5).min(1.0);
+            let col = Color::new(0.06, 0.09, 0.14, alpha);
+            let ring: Vec<Vec3> = (0..6)
+                .map(|k| {
+                    let a = k as f32 * std::f32::consts::TAU / 6.0;
+                    vec3(s.pos.x + s.r * a.cos(), s.pos.y + s.r * a.sin(), s.z)
+                })
+                .collect();
+            draw_poly(out, &ring, col);
+        }
+
+        // Ripples spreading over the water: a bright crest with a darker trough just inside it,
+        // slowing as it spreads and fading out smoothly.
+        const SEG: usize = 18;
+        for r in &self.ripples {
+            let t = r.age / r.life;
+            let rad = 1.5 + r.speed * r.life * (1.0 - (1.0 - t) * (1.0 - t)) * 0.6;
+            let fade = (1.0 - t) * (1.0 - t) * (t * 8.0).min(1.0);
+            let w = 0.9 + 0.8 * t;
+            let bands = [
+                (rad - w * 2.2, rad - w, Color::new(0.05, 0.16, 0.3, 0.28 * fade)),
+                (rad - w, rad, Color::new(0.88, 0.96, 1.0, 0.6 * fade)),
+            ];
+            for (inner, outer, col) in bands {
+                let inner = inner.max(0.0);
+                if outer <= inner {
+                    continue;
+                }
+                for k in 0..SEG {
+                    let (a0, a1) = (k as f32 * std::f32::consts::TAU / SEG as f32, (k + 1) as f32 * std::f32::consts::TAU / SEG as f32);
+                    let pt = |a: f32, rd: f32| vec3(r.pos.x + rd * a.cos(), r.pos.y + rd * a.sin(), r.z + 0.6);
+                    draw_poly(out, &[pt(a0, inner), pt(a0, outer), pt(a1, outer), pt(a1, inner)], col);
+                }
+            }
         }
     }
 
     pub fn draw_dust(&self, out: &mut GMesh) {
+        // Flying droplets: short tapering streaks along their path, with a bright bead at the
+        // front, so the spray reads as flicked-out water rather than dots.
+        for d in &self.drops {
+            let head = vec3(d.pos.x, d.pos.y, d.z);
+            let tail = vec3(d.pos.x - d.vel.x * 0.05, d.pos.y - d.vel.y * 0.05, d.z - d.vz * 0.05);
+            let dir = vec2(head.x - tail.x, head.y - tail.y - (head.z - tail.z));
+            let across = vec2(-dir.y, dir.x).normalize_or_zero() * d.size * 0.5;
+            let side = vec3(across.x, across.y, 0.0);
+            draw_poly(out, &[tail, head - side, head + side], Color::new(0.75, 0.88, 1.0, 0.45));
+            let ring: Vec<Vec3> = (0..6)
+                .map(|k| {
+                    let a = k as f32 * std::f32::consts::TAU / 6.0;
+                    let r = d.size * 0.6;
+                    vec3(head.x + r * a.cos(), head.y, head.z + r * a.sin())
+                })
+                .collect();
+            draw_poly(out, &ring, Color::new(0.92, 0.97, 1.0, 0.85));
+        }
         for p in &self.puffs {
             let age = 1.0 - p.life / p.total;
             let r = p.size * (1.0 + 1.6 * age);

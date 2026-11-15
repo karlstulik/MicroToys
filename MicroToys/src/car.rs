@@ -124,7 +124,11 @@ impl Car {
             top *= 1.4;
             acc *= 2.5;
         }
-        let (surf_top, surf_acc, surf_grip) = track.surface_at(self.pos).handling();
+        let (surf_top, surf_acc, mut surf_grip) = track.surface_at(self.pos).handling();
+        if !self.air && track.in_puddle(self.pos) {
+            top *= 0.7; // wading through water
+            surf_grip *= 0.6;
+        }
         top *= surf_top;
         acc *= surf_acc;
         if !track.on_track(self.pos) {
