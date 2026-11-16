@@ -292,10 +292,8 @@ pub(super) fn paint_map(
                 {
                     surface = next;
                 }
-                // Mounds are plain, smooth earth: no ruts, stripes or wheel tracks.
-                let on_mound = road.mound[seg] > 0.0 || road.mound[i2] > 0.0;
                 let mut c = road_pats[surface.index()]
-                    [if on_mound || th.paved { 0 } else { v % 3 }][py * PAT + px];
+                    [if th.paved { 0 } else { v % 3 }][py * PAT + px];
 
                 if pi == 0 && (along - PIECE as f32 / 2.0).abs() < 12.0 {
                     // Start line: a chequered strip across the middle of the start straight.
@@ -323,8 +321,7 @@ pub(super) fn paint_map(
                         }
                         _ => {
                             // Worn wheel tracks along loose surfaces.
-                            if !on_mound
-                                && surface != Surface::Asphalt
+                            if surface != Surface::Asphalt
                                 && ((signed.abs() - 16.0).abs() < 4.0)
                                 && noise < 0.7
                             {
@@ -334,7 +331,7 @@ pub(super) fn paint_map(
                     }
                     let dist = (seg as f32 + t) * STEP; // distance round the lap
                     let from_edge = hwl - signed.abs();
-                    if surface == Surface::Asphalt && !on_mound {
+                    if surface == Surface::Asphalt {
                         // Kerbs: red-and-white blocks on the inside of tight bends.
                         let b = bend[seg] * (1.0 - t) + bend[i2] * t;
                         let kerb = b.abs() > 0.035 && b * signed > 0.0 && from_edge < 8.0;
@@ -359,7 +356,7 @@ pub(super) fn paint_map(
                             // A darker, rubbered-in racing line through the apex of bends.
                             c = scale_px(c, 0.88 + 0.06 * noise);
                         }
-                    } else if !on_mound && from_edge < 6.0 && hash01(gx, gy) < 0.25 {
+                    } else if from_edge < 6.0 && hash01(gx, gy) < 0.25 {
                         // Loose surfaces: stones kicked out to the edges.
                         c = scale_px(c, 0.7 + 0.5 * hash01(gy, gx));
                     }

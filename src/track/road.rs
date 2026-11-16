@@ -2,8 +2,42 @@
 
 use super::*;
 
-/// Tallest mound added to the road's height.
+/// Tallest dirt lump on the road (also the headroom kept above the road so lumps stay on screen).
 pub(super) const MOUND_H_MAX: f32 = 48.0;
+
+/// A heap of earth lying on a dirt road, to be driven over (or round). It slopes up for `len`
+/// pixels behind its crest at `c` (in the direction of travel `dir`), then drops away abruptly,
+/// throwing cars into the air. Across the road it covers `hw` either side of `c` and falls away
+/// smoothly towards its sides.
+pub(super) struct Lump {
+    pub(super) c: Vec2,
+    pub(super) dir: Vec2,
+    pub(super) len: f32,
+    pub(super) hw: f32,
+    pub(super) h: f32,
+}
+
+/// Length of a lump's abrupt drop-off lip (pixels).
+pub(super) const LUMP_LIP: f32 = 14.0;
+
+impl Lump {
+    /// Height of the lump above the road at `p` (0 outside it).
+    pub(super) fn height_at(&self, p: Vec2) -> f32 {
+        let q = p - self.c;
+        let (a, b) = (q.dot(self.dir), q.dot(vec2(-self.dir.y, self.dir.x)).abs());
+        if a < -self.len || a > LUMP_LIP || b >= self.hw {
+            return 0.0;
+        }
+        let along = if a <= 0.0 {
+            let up = (a + self.len) / self.len;
+            up * up * (3.0 - 2.0 * up) * 0.35 + up * 0.65 // mostly linear, eased at the foot
+        } else {
+            1.0 - a / LUMP_LIP
+        };
+        let across = ease(((1.0 - b / self.hw) * 2.2).clamp(0.0, 1.0));
+        self.h * along * across
+    }
+}
 
 /// A puddle lying on the road: an ellipse (`rx` along the road, `ry` across it) at height `z`.
 pub(super) struct Puddle {
@@ -81,13 +115,13 @@ pub(super) struct Road {
     pub(super) local: Vec<f32>,
     pub(super) surface: Vec<Surface>,
     pub(super) buckets: Buckets,
-    /// Half-width of the road surface at each sample (constant, apart from a few wide sections).
+    /// Half-width of the road surface at each sample (constant, apart from one wide section on a lumpy dirt straight).
     pub(super) hw: Vec<f32>,
     pub(super) puddles: Vec<Puddle>,
     /// Patches of thick mud on dirt stretches (slow the cars down).
     pub(super) mud: Vec<Puddle>,
-    /// Where the road is raised into a mound (0 = flat); used to keep those stretches plain.
-    pub(super) mound: Vec<f32>,
+    /// Heaps of earth on dirt stretches (raise the road under them).
+    pub(super) lumps: Vec<Lump>,
 }
 
 impl Road {
@@ -179,6 +213,11 @@ impl Road {
             }
         }
         best
+    }
+
+    /// Height of every lump together at `p`.
+    pub(super) fn lump_h(&self, p: Vec2) -> f32 {
+        self.lumps.iter().map(|l| l.height_at(p)).sum()
     }
 
     pub(super) fn lerp_h(&self, i: usize, t: f32) -> f32 {
@@ -395,93 +434,104 @@ pub(super) fn build_road(parts: &[Part], land: &mut Land) -> Road {
         h[i] += bump[i] / peak * rough;
     }
 
-    //    b) Width: constant, with a few wide sections.
-    // Two throwaway draws keep the random sequence (and so every seeded map) as it was.
-    let _ = (rand::gen_range(0.0f32, 1.0), rand::gen_range(0.0f32, 1.0));
-    //       A few stretches open out much wider than normal (up to 1.55x ROAD_HALF).
-    let wide: Vec<(usize, f32, f32)> = (0..rand::gen_range(3, 6))
-        .map(|_| {
-            (
-                rand::gen_range(0, n),
-                rand::gen_range(18.0f32, 40.0),
-                rand::gen_range(0.4f32, 0.65),
-            )
-        })
-        .collect();
-    let hw: Vec<f32> = (0..n)
-        .map(|i| {
-            // Constant width everywhere except the wide stretches, which open out with a flat
-            // middle (so they read as deliberate wide sections, not a wobbly road).
-            let extra = wide
-                .iter()
-                .map(|&(c, r, amp)| {
-                    let g = (i as i32 - c as i32).unsigned_abs() as usize;
-                    amp * ease((2.0 * (1.0 - g.min(n - g) as f32 / r)).clamp(0.0, 1.0))
-                })
-                .fold(0.0, f32::max);
-            ROAD_HALF * (1.0 + extra).min(1.55)
-        })
-        .collect();
-
-    //    c) Ramps: dirt ramps (slope up, sharp drop) across the road on long straight dirt runs
-    //       well away from the start line, to be driven over.
-    const MOUND_HALF: i32 = 20;
+    //    c) Dirt lumps: heaps of earth sitting in the middle of dirt roads, to be driven over (or
+    //       sometimes round). Only on long straight, horizontal dirt stretches (never on
+    //       tarmac, corners or vertical roads), often several in a row.
     let loose = |k: usize| matches!(parts[part[k]].surface, Surface::Dirt | Surface::Mud);
     let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
     let straight_run = |i: usize| {
         let d0 = dir(i);
-        // Ramps are only ever driven horizontally across the screen (left or right), so the
+        // Lumps are only ever driven horizontally across the screen (left or right), so the
         // profile is seen from the side; never on a stretch running up or down the screen.
-        if d0.x.abs() < 0.8 {
+        if d0.x.abs() < 0.98 {
             return false;
         }
-        (0..=11).all(|s| {
-            let k = (i + n + s * 5) % n; // from 0 to 55 samples ahead (the ramp spans 20 each way)
-            let kb = (i + n - s * 4) % n; // and 44 behind, so no corner touches a ramp
-            part[k] != 0
-                && part[kb] != 0
-                && loose(k)
-                && loose(kb)
-                && dir(k).dot(d0) > 0.998
-                && dir(kb).dot(d0) > 0.998
+        // The road must be straight, dirt, and clear of corners for 15 samples either side.
+        (-5isize..=5).all(|s| {
+            let k = (i + n).wrapping_add_signed(s * 3) % n;
+            part[k] != 0 && loose(k) && dir(k).dot(d0) > 0.995
         })
     };
     let mut order: Vec<usize> = (0..n).collect();
     for k in (1..n).rev() {
         order.swap(k, rand::gen_range(0, k + 1));
     }
+    // A chain: lumps this many samples apart, each one's lip landing before the next slope.
+    const CHAIN_GAP: usize = 14;
+    let sample_gap = |a: usize, b: usize| {
+        let g = (a as i32 - b as i32).unsigned_abs() as usize;
+        g.min(n - g)
+    };
     let mut starts: Vec<usize> = vec![];
+    let mut chains: Vec<Vec<(usize, f32)>> = vec![];
+
     for i in order {
-        let far = starts.iter().all(|&s| {
-            let gap = (i as i32 - s as i32).unsigned_abs() as usize;
-            gap.min(n - gap) > 40
-        });
-        if far && starts.len() < 9 && straight_run(i) {
-            starts.push(i);
+        if starts.iter().any(|&s| sample_gap(i, s) <= 4 * CHAIN_GAP) || !straight_run(i) {
+            continue;
         }
-    }
-    let mut mound = vec![0.0f32; n];
-    for &i in &starts {
-        let height = rand::gen_range(MOUND_H_MAX * 0.6, MOUND_H_MAX);
-        // A dirt ramp in the direction of travel: a long, steady slope up to a crest, then an
-        // abrupt drop-off lip that throws cars into the air.
-        const LIP: i32 = 3;
-        for s in -MOUND_HALF..=MOUND_HALF {
-            let idx = (i as i32 + s).rem_euclid(n as i32) as usize;
-            let up = ((s + MOUND_HALF) as f32 / MOUND_HALF as f32).clamp(0.0, 1.0);
-            let rise = up * up * (3.0 - 2.0 * up) * 0.35 + up * 0.65; // mostly linear, eased at the foot
-            let drop = if s <= 0 {
-                1.0
+        if starts.len() >= 24 {
+            break;
+        }
+        starts.push(i);
+        let mut off_hint = rand::gen_range(-1.0f32, 1.0);
+        let mut chain = vec![(i, off_hint)];
+        let slalom = rand::gen_range(0, 2) == 0;
+        let links = rand::gen_range(1, 5); // 1..=4 more lumps after the first
+        for j in 1..=links {
+            let k = (i + j * CHAIN_GAP) % n;
+            if !straight_run(k) || starts.iter().any(|&s| sample_gap(k, s) < CHAIN_GAP) {
+                break;
+            }
+            starts.push(k);
+            // Either the same line again, or weaving left and right round them.
+            off_hint = if slalom {
+                -off_hint
             } else {
-                (1.0 - s as f32 / LIP as f32).max(0.0)
+                rand::gen_range(-1.0f32, 1.0)
             };
-            h[idx] += height * rise * drop;
-            mound[idx] = 1.0;
+            chain.push((k, off_hint));
         }
+        chains.push(chain);
+    }
+
+    //    b) Width: the same everywhere, except for one wide section per track, only where a chain
+    //       of lumps sits on dirt (so there is room to drive round them).
+    let mut wide_span: Option<(f32, f32)> = None; // (centre sample, half length of the flat part)
+    if !chains.is_empty() {
+        let chain = &chains[rand::gen_range(0, chains.len())];
+        let span = ((chain.len() - 1) * CHAIN_GAP) as f32;
+        wide_span = Some(((chain[0].0 as f32 + span / 2.0) % n as f32, span / 2.0 + 6.0));
+    }
+    let wide_amp = rand::gen_range(0.4f32, 0.55);
+    let hw: Vec<f32> = (0..n)
+        .map(|i| {
+            let extra = wide_span.map_or(0.0, |(c, core)| {
+                let g = (i as f32 - c).abs();
+                let g = g.min(n as f32 - g);
+                wide_amp * ease((1.0 - (g - core) / 9.0).clamp(0.0, 1.0))
+            });
+            ROAD_HALF * (1.0 + extra)
+        })
+        .collect();
+
+    // The lumps themselves, now the road width is known.
+    let mut lumps: Vec<Lump> = vec![];
+    for &(i, off_hint) in chains.iter().flatten() {
+        let height = rand::gen_range(MOUND_H_MAX * 0.4, MOUND_H_MAX * 0.65);
+        // Half-width across the road: small ones leave room to drive round, big ones fill it.
+        let w = rand::gen_range(26.0f32, 42.0).min(hw[i] - 4.0);
+        let reach = (hw[i] - 4.0 - w).max(0.0);
+        lumps.push(Lump {
+            c: pos[i] + nrm[i] * (off_hint * reach).clamp(-reach, reach),
+            dir: dir(i),
+            len: height / rand::gen_range(0.36f32, 0.46),
+            hw: w,
+            h: height,
+        });
     }
 
     //    d) Puddles: flatten a short stretch of road and lay a pool of water on it, away from the
-    //       mounds and the start line.
+    //       lumps and the start line.
     let mut puddles: Vec<Puddle> = vec![];
     let mut centres: Vec<usize> = vec![];
     let mut tries: Vec<usize> = (0..n).collect();
@@ -532,7 +582,7 @@ pub(super) fn build_road(parts: &[Part], land: &mut Land) -> Road {
         centres.push(i);
     }
 
-    //    e) Mud: wide, ragged patches of thick mud on dirt and mud stretches, clear of the mounds
+    //    e) Mud: wide, ragged patches of thick mud on dirt and mud stretches, clear of the lumps
     //       and puddles.
     let mut mud: Vec<Puddle> = vec![];
     let mut tries: Vec<usize> = (0..n).collect();
@@ -579,6 +629,6 @@ pub(super) fn build_road(parts: &[Part], land: &mut Land) -> Road {
         hw,
         puddles,
         mud,
-        mound,
+        lumps,
     }
 }

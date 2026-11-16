@@ -398,7 +398,7 @@ impl Track {
     /// Height of the road under `p`, on the stretch of road at segment `seg` (from `follow`).
     pub fn height_on(&self, p: Vec2, seg: usize) -> f32 {
         let (_, _, i, t) = self.nearest_on(p, seg);
-        self.road.lerp_h(i, t)
+        self.road.lerp_h(i, t) + self.road.lump_h(p)
     }
 
     /// Keep `p` within `wall` pixels of the centre line (the barriers) of the road at segment
@@ -449,7 +449,7 @@ impl Track {
     /// Height of the road under `p`, smoothly interpolated along the road.
     pub fn height_at(&self, p: Vec2) -> f32 {
         let (_, _, i, t) = self.nearest(p);
-        self.road.lerp_h(i, t)
+        self.road.lerp_h(i, t) + self.road.lump_h(p)
     }
 
     /// Uphill slope in the direction `dir` at `p` (positive = climbing, as height per pixel).
@@ -515,9 +515,9 @@ mod tests {
                 let d = r.pos[j] - r.pos[i];
                 let back = -d.y / d.length();
                 if back > 0.2 {
-                    // (the road is deliberately bumpy, by up to about 3 between neighbours)
+                    // (the road is deliberately bumpy, by up to about 4 between neighbours)
                     assert!(
-                        r.h[j] >= r.h[i] - 3.5,
+                        r.h[j] >= r.h[i] - 4.5,
                         "seed {seed}: road dips going back at {:?} ({} -> {})",
                         r.pos[i],
                         r.h[i],

@@ -223,6 +223,36 @@ pub(super) fn build_road_meshes(
         }
     }
 
+    // Dirt lumps: a grid of quads over each heap, with the road's dirt texture.
+    for (k, l) in road.lumps.iter().enumerate() {
+        let side = vec2(-l.dir.y, l.dir.x);
+        let mut along: Vec<f32> = (0..=10).map(|s| -l.len + l.len * s as f32 / 10.0).collect();
+        along.extend((1..=3).map(|s| LUMP_LIP * s as f32 / 3.0));
+        const ACROSS: usize = 8;
+        let vert = |a: f32, bi: usize| {
+            let b = -l.hw + 2.0 * l.hw * bi as f32 / ACROSS as f32;
+            let p = l.c + l.dir * a + side * b;
+            let (_, seg, t) = road.nearest(p);
+            vec3(p.x, p.y, road.lerp_h(seg, t) + l.height_at(p) + 0.4)
+        };
+        for w in along.windows(2) {
+            for bi in 0..ACROSS {
+                let q = [
+                    vert(w[0], bi),
+                    vert(w[0], bi + 1),
+                    vert(w[1], bi + 1),
+                    vert(w[1], bi),
+                ];
+                // Textured with the road's own dirt (the ground texture under it), a little
+                // darker and wetter looking, and lit by the slope.
+                let lit = 0.92
+                    * lighting((q[3] - q[0]).cross(q[1] - q[0]))
+                    * (0.95 + 0.08 * hash01(k * 97 + bi, (w[0] * 3.0) as usize));
+                textured.poly(&q, Color::new(lit, lit, lit, 1.0));
+            }
+        }
+    }
+
     // Puddles: a wobbly pool lying flat on the road.
     for (k, u) in road.puddles.iter().enumerate() {
         let side = vec2(-u.dir.y, u.dir.x);

@@ -456,9 +456,15 @@ impl Game {
 
     /// Returns true when the game should quit.
     pub fn update(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
-        // F5 (new random map) only works behind the menu, never during a started game.
-        if self.menu.is_some() && keys.just_pressed(KeyCode::F5) {
+        // F5 (new random map) works behind the menu and during a quick-play race, but never in
+        // a career (where the map is part of the cup).
+        let quick_race = self.menu.is_none()
+            && self.mode == Mode::Quick
+            && matches!(self.state, State::Countdown(_) | State::Race);
+        if (self.menu.is_some() || quick_race) && keys.just_pressed(KeyCode::F5) {
+            self.paused = false;
             self.start_race();
+            return false;
         }
         if let Some(sel) = self.menu {
             return self.update_menu(sel, dt, keys);
