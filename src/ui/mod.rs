@@ -79,6 +79,29 @@ pub const HELP_LINES: [&str; 6] = [
     "Gamepad: A or RT gas, B or LT brake, Y nitro,",
     "stick or d-pad steer, bumpers zoom, Start pause",
 ];
+/// Garage rows: baseline of the first and the pitch, text size, and the Continue button's top.
+pub const GARAGE_Y: (f32, f32) = (380.0, 64.0);
+pub const GARAGE_SIZE: f32 = 36.0;
+pub const GARAGE_BTN_Y: f32 = 690.0;
+/// Number of editable rows in the garage (the `Livery` fields).
+pub const LIVERY_ROWS: usize = 4;
+
+/// What the point is over in the garage: (row, direction), where row `LIVERY_ROWS` is the
+/// Continue button and the direction is -1 on the left half of a row and +1 on the right.
+pub fn garage_hit(p: Vec2) -> Option<(usize, i32)> {
+    let dir = if p.x < SCREEN_W / 2.0 { -1 } else { 1 };
+    for i in 0..LIVERY_ROWS {
+        let y = GARAGE_Y.0 + GARAGE_Y.1 * i as f32;
+        if p.y >= y - GARAGE_SIZE * 0.8
+            && p.y <= y + GARAGE_SIZE * 0.3
+            && (p.x - SCREEN_W / 2.0).abs() < 330.0
+        {
+            return Some((i, dir));
+        }
+    }
+    in_centered_rect(p, GARAGE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some((LIVERY_ROWS, 1))
+}
+
 pub const CUP_ROW_Y: f32 = 272.0;
 pub const CUP_ROW: (f32, f32, f32) = (112.0, 760.0, 98.0); // pitch, w, h
 pub const CUP_BACK_Y: f32 = 740.0;
@@ -208,6 +231,18 @@ mod tests {
                 assert!(apart, "cards {i} and {j} overlap");
             }
         }
+    }
+
+    #[test]
+    fn every_garage_row_hits_itself() {
+        for i in 0..LIVERY_ROWS {
+            let y = GARAGE_Y.0 + GARAGE_Y.1 * i as f32 - GARAGE_SIZE * 0.3;
+            assert_eq!(garage_hit(Vec2::new(SCREEN_W / 2.0 - 100.0, y)), Some((i, -1)));
+            assert_eq!(garage_hit(Vec2::new(SCREEN_W / 2.0 + 100.0, y)), Some((i, 1)));
+        }
+        let go = Vec2::new(SCREEN_W / 2.0, GARAGE_BTN_Y + 10.0);
+        assert_eq!(garage_hit(go), Some((LIVERY_ROWS, 1)));
+        assert_eq!(garage_hit(Vec2::new(2.0, 2.0)), None);
     }
 
     #[test]

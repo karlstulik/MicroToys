@@ -100,17 +100,24 @@ pub enum Surface {
     Sand,
     Mud,
     Asphalt,
-    /// Packed snow: fast enough, but very slippery.
+    /// Snow versions of the four surfaces above, used only on snow maps: packed snow (sand),
+    /// snow-dusted dirt, slush (mud) and ice (asphalt). All are slippery.
     Snow,
+    SnowDirt,
+    Slush,
+    Ice,
 }
 
 impl Surface {
-    const ALL: [Surface; 5] = [
+    const ALL: [Surface; 8] = [
         Surface::Dirt,
         Surface::Sand,
         Surface::Mud,
         Surface::Asphalt,
         Surface::Snow,
+        Surface::SnowDirt,
+        Surface::Slush,
+        Surface::Ice,
     ];
 
     fn index(self) -> usize {
@@ -125,6 +132,36 @@ impl Surface {
             Surface::Mud => (0.7, 0.75, 0.9),
             Surface::Asphalt => (1.3, 1.35, 1.2),
             Surface::Snow => (0.9, 0.7, 0.4), // slippery: the car barely answers the wheel
+            Surface::SnowDirt => (0.95, 0.85, 0.55),
+            Surface::Slush => (0.65, 0.7, 0.6),
+            Surface::Ice => (1.15, 0.9, 0.3),
+        }
+    }
+
+    /// The snow-covered version of a surface (snow surfaces stay as they are).
+    pub fn snowy(self) -> Surface {
+        match self {
+            Surface::Dirt => Surface::SnowDirt,
+            Surface::Sand => Surface::Snow,
+            Surface::Mud => Surface::Slush,
+            Surface::Asphalt => Surface::Ice,
+            s => s,
+        }
+    }
+
+    /// Hard, smooth road (tar or ice) rather than loose ground.
+    pub fn is_paved(self) -> bool {
+        matches!(self, Surface::Asphalt | Surface::Ice)
+    }
+
+    /// How far a turning car skids sideways on this surface (0 = not at all).
+    pub fn slide(self) -> f32 {
+        match self {
+            Surface::Snow => 1.6,
+            Surface::SnowDirt => 1.0,
+            Surface::Slush => 0.6,
+            Surface::Ice => 2.0,
+            _ => 0.0,
         }
     }
 }
@@ -233,7 +270,14 @@ impl Layout {
     fn random() -> Self {
         /// A candidate loop: its path, the planned shapes and their score.
         type Candidate = (Vec<(i32, i32)>, Vec<Entry>, usize);
-        let ti = rand::gen_range(0, THEMES.len());
+        // Debug: MICROTOYS_THEME=0..4 (meadow, racetrack, desert, snow, autumn) forces the theme.
+        // The random draw still happens so a fixed MICROTOYS_SEED gives the same loop either way.
+        let drawn = rand::gen_range(0, THEMES.len());
+        let ti = std::env::var("MICROTOYS_THEME")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&i| i < THEMES.len())
+            .unwrap_or(drawn);
         let th = &THEMES[ti];
         // A racetrack has few, long bends; other maps wander more.
         let wiggles = if th.paved { 6..16 } else { 40..80 };
@@ -243,8 +287,26 @@ impl Layout {
         // Most maps cross over themselves: a jump ramp leaps one stretch over the other.
         // Crossings are fairly rare and never on a paved (tar) circuit. Most are flat (the two
         // roads just cross); only some have a jump ramp.
-        let figure8 = !th.paved && rand::gen_range(0, 10) < 2;
-        let ramp = figure8 && rand::gen_range(0, 10) < 3;
+        let mut figure8 = !th.paved && rand::gen_range(0, 10) < 2;
+        let roll = if figure8 { rand::gen_range(0, 10) } else { 10 };
+        let mut kind = match roll {
+            0..=2 => Cross::Jump,
+            3..=5 => Cross::Bridge,
+            _ => Cross::Flat,
+        };
+        // Debug: MICROTOYS_CROSS=none|flat|jump|bridge forces the crossing (never on paved themes).
+        match std::env::var("MICROTOYS_CROSS").as_deref() {
+            Ok("none") => figure8 = false,
+            Ok(s @ ("flat" | "jump" | "bridge")) if !th.paved => {
+                figure8 = true;
+                kind = match s {
+                    "jump" => Cross::Jump,
+                    "bridge" => Cross::Bridge,
+                    _ => Cross::Flat,
+                };
+            }
+            _ => {}
+        }
         for _ in 0..30 {
             let path = random_loop(wiggles.clone(), figure8);
             let (entries, score) = plan(&path, th.shapes);
@@ -321,6 +383,10 @@ impl Layout {
                 part.surface = Surface::Dirt;
             }
         }
+        // Snow maps: every surface gets its snowy version, and only snow maps have them.
+        if th.snowy {
+            parts.iter_mut().for_each(|p| p.surface = p.surface.snowy());
+        }
 
         // Which shape owns each grid cell, and which cells hold a pit lane.
         let mut owner: Vec<Vec<Option<usize>>> = vec![vec![None; COLS]; ROWS];
@@ -334,7 +400,7 @@ impl Layout {
 
         // One smooth road laid on the land.
         let mut land = Land::new();
-        let road = build_road(&parts, &mut land, cross, ramp);
+        let road = build_road(&parts, &mut land, cross, kind);
         Layout {
             theme: ti,
             parts,
@@ -414,7 +480,8 @@ impl Track {
             return self.road.nearest(p).1;
         };
         let (d, i, _) = self.road.nearest_from(p, s, 16);
-        if self.road.cross.is_some_and(|x| p.distance(x) < 90.0) {
+        // (on a bridge the roads are on different levels: no switching)
+        if !self.road.bridge && self.road.cross.is_some_and(|x| p.distance(x) < 90.0) {
             // The nearest bit of the other road (a stretch far from this one round the lap).
             let n = self.road.n();
             let other = self
@@ -444,6 +511,12 @@ impl Track {
         (d, q, i, t)
     }
 
+    /// Height of the ground under something at `p` that was last on road segment `seg` (if
+    /// known): on a bridge this tells the deck from the road beneath it.
+    pub fn height_near(&self, p: Vec2, seg: Option<usize>) -> f32 {
+        seg.map_or_else(|| self.height_at(p), |s| self.height_on(p, s))
+    }
+
     /// Height of the road under `p`, on the stretch of road at segment `seg` (from `follow`).
     pub fn height_on(&self, p: Vec2, seg: usize) -> f32 {
         let (_, _, i, t) = self.nearest_on(p, seg);
@@ -455,7 +528,9 @@ impl Track {
     /// road's direction there.
     pub fn constrain(&self, p: Vec2, wall: f32, seg: usize) -> (Vec2, Option<Vec2>) {
         // Inside the crossing itself there are no barriers: cars can go any way.
-        if self.road.cross.is_some_and(|x| (p - x).abs().max_element() < 66.0) {
+        if !self.road.bridge
+            && self.road.cross.is_some_and(|x| (p - x).abs().max_element() < 66.0)
+        {
             return (p, None);
         }
         let (d, q, i, t) = self.nearest_on(p, seg);
@@ -532,6 +607,12 @@ impl Track {
         self.road.lerp_h(i, t) + self.road.lump_h(p)
     }
 
+    #[cfg(test)]
+    /// True if the circuit crosses itself on a bridge (the two roads are on different levels).
+    pub fn bridge(&self) -> bool {
+        self.road.bridge
+    }
+
     /// Uphill slope in the direction `dir` at `p` (positive = climbing, as height per pixel).
     pub fn slope_at(&self, p: Vec2, dir: Vec2) -> f32 {
         (self.height_at(p + dir * 8.0) - self.height_at(p - dir * 8.0)) / 16.0
@@ -568,7 +649,11 @@ mod tests {
                     let q = edge(i);
                     for k in 0..n {
                         let arc = (k + n - i) % n;
-                        if bw[s][i] >= 1.5 && arc.min(n - arc) > 3 {
+                        // (a stretch on another level, at a bridge, is not in the way)
+                        if bw[s][i] >= 1.5
+                            && arc.min(n - arc) > 3
+                            && (r.h[k] - r.h[i]).abs() <= 14.0
+                        {
                             let (d, t) = r.seg_dist(q, k);
                             assert!(
                                 d - r.hw_at(k, t) >= bw[s][i] - 1.5,
@@ -649,7 +734,7 @@ mod tests {
         for seed in 1..=150u64 {
             rand::srand(seed);
             let layout = Layout::random();
-            let has_cross = layout.road.no_wall.iter().any(|&w| w);
+            let has_cross = layout.road.bridge || layout.road.no_wall.iter().any(|&w| w);
             if has_cross {
                 crossings += 1;
                 assert!(!THEMES[layout.theme].paved, "seed {seed}: crossing on a tar circuit");
@@ -672,6 +757,9 @@ mod tests {
             let r = &layout.road;
             let n = r.n();
             if !r.gap.iter().any(|&g| g) {
+                if r.bridge {
+                    continue;
+                }
                 assert!(r.lift.iter().all(|&l| l == 0.0), "seed {seed}: ramp without a trench");
                 continue;
             }
@@ -694,6 +782,87 @@ mod tests {
         }
         assert!(crossings >= 3, "only {crossings} of 150 maps have a jump ramp");
         assert!(crossings < 50, "{crossings} of 150 maps have a jump ramp: too common");
+    }
+
+    /// A bridge carries the horizontal road level over the other road, which stays on the ground;
+    /// the deck passes over exactly one road and keeps its barriers.
+    #[test]
+    fn bridges_go_over_exactly_one_road() {
+        let _guard = rand::test_lock();
+        let mut bridges = 0;
+        for seed in 1..=300u64 {
+            rand::srand(seed);
+            let layout = Layout::random();
+            let r = &layout.road;
+            if !r.bridge {
+                continue;
+            }
+            bridges += 1;
+            let n = r.n();
+            assert!(!THEMES[layout.theme].paved, "seed {seed}: bridge on a paved circuit");
+            assert!(r.gap.iter().all(|&g| !g), "seed {seed}: bridge with a trench");
+            let deck: Vec<usize> = (0..n).filter(|&i| r.span[i] > 0.0).collect();
+            assert!(!deck.is_empty(), "seed {seed}: bridge without a deck");
+            for &i in &deck {
+                assert!(!r.no_wall[i], "seed {seed}: deck without barriers");
+                // Whichever other stretch of road lies below this point of the deck...
+                let below: Vec<usize> = (0..n)
+                    .filter(|&k| {
+                        let gap = (k as i32 - i as i32).unsigned_abs() as usize;
+                        gap.min(n - gap) > 40 && r.pos[k].distance(r.pos[i]) < ROAD_HALF + BARRIER
+                    })
+                    .collect();
+                // ...is level ground, a full deck-height beneath it, and only ever one road.
+                for &k in &below {
+                    let clearance = r.h[i] - r.h[k];
+                    assert!(clearance > BRIDGE_H * 0.8, "seed {seed}: only {clearance} clearance");
+                }
+                let mut runs = 0;
+                for w in below.windows(2) {
+                    runs += usize::from(w[1] - w[0] > 1);
+                }
+                assert!(runs == 0, "seed {seed}: deck passes over more than one road");
+            }
+            // The deck is level and the ramps are not steeper than the road elsewhere.
+            let top = r.lift.iter().copied().fold(0.0, f32::max);
+            assert!((top - BRIDGE_H).abs() < 0.01, "seed {seed}: deck {top} high");
+            for i in 0..n {
+                let j = (i + 1) % n;
+                assert!((r.lift[j] - r.lift[i]).abs() < 0.5 * STEP, "seed {seed}: ramp too steep");
+            }
+        }
+        assert!(bridges >= 3, "only {bridges} of 300 maps have a bridge");
+        assert!(bridges < 60, "{bridges} of 300 maps have a bridge: too common");
+    }
+
+    /// Cars stay on their own level at a bridge: one on the deck is not switched onto the road
+    /// below, even right over it.
+    #[test]
+    fn cars_stay_on_the_bridge_deck() {
+        let _guard = rand::test_lock();
+        let mut tested = 0;
+        for seed in 1..=300u64 {
+            rand::srand(seed);
+            let tr = Track::generate();
+            let r = &tr.road;
+            if !r.bridge {
+                continue;
+            }
+            let (n, x) = (r.n(), r.cross.unwrap());
+            let i = (0..n)
+                .filter(|&i| r.span[i] > 0.0)
+                .min_by(|&a, &b| r.pos[a].distance(x).total_cmp(&r.pos[b].distance(x)))
+                .unwrap();
+            // Heading along the road below, standing over it.
+            let seg = tr.follow(r.pos[i], Some(i), vec2(0.0, 1.0));
+            let gap = (seg as i32 - i as i32).unsigned_abs() as usize;
+            assert!(gap.min(n - gap) < 20, "seed {seed}: car switched roads on the bridge");
+            // The barriers still hold it in on the deck.
+            let (_, hit) = tr.constrain(r.pos[i] + vec2(0.0, 200.0), 50.0, i);
+            assert!(hit.is_some(), "seed {seed}: no barrier on the deck");
+            tested += 1;
+        }
+        assert!(tested >= 3);
     }
 
     /// Beside a pit straight the barrier is open: a car can reach the pit lane through the gaps at

@@ -2,7 +2,7 @@
 
 use crate::car::*;
 use crate::career::{Career, CUPS};
-use crate::gfx::{Color, GMesh, BLUE, GREEN, RED, YELLOW};
+use crate::gfx::{Color, GMesh, BLUE, RED, YELLOW};
 use crate::track::{Track, SCREEN_H, SCREEN_W};
 use crate::ui::*;
 use crate::{car, career, fx, sfx};
@@ -21,6 +21,8 @@ pub enum State {
     Race,
     Results,
     Shop,
+    /// Career: choose the car's design, paint and stripes (once, at the start of a career).
+    Garage,
     /// Career: pick which cup to enter.
     CupSelect,
     /// Career: final standings of a finished cup.
@@ -73,6 +75,10 @@ pub struct Game {
     /// Quick-play difficulty: 0 Easy, 1 Normal, 2 Hard.
     pub difficulty: usize,
     pub career: Career,
+    /// How the player's car looks (chosen in the garage at the start of a career).
+    pub livery: Livery,
+    /// Selected garage row: 0..4 are the `Livery` fields, 4 is the Continue button.
+    pub garage_sel: usize,
     /// A career save file exists (checked when the menu opens).
     pub save_exists: bool,
     pub save_info: String,
@@ -164,6 +170,8 @@ impl Game {
             mode: Mode::Quick,
             difficulty: 1,
             career: Career::new(),
+            livery: Livery::default(),
+            garage_sel: 0,
             save_exists: Career::exists(),
             save_info: String::new(),
             cup_sel: 0,
@@ -197,6 +205,7 @@ impl Game {
     pub fn new_game(&mut self) {
         self.mode = Mode::Quick;
         self.menu = None;
+        self.livery = Livery::default();
         self.upgrades = Upgrades::default();
         self.money = 0;
         self.race_no = 0;
@@ -204,10 +213,12 @@ impl Game {
         self.start_race();
     }
 
-    /// Start a fresh career at the cup screen.
+    /// Start a fresh career in the garage, where the player picks their car.
     pub fn new_career(&mut self) {
         self.mode = Mode::Career;
         self.career = Career::new();
+        self.livery = Livery::default();
+        self.garage_sel = 0;
         self.upgrades = Upgrades::default();
         self.money = 0;
         self.race_no = 0;
@@ -215,7 +226,7 @@ impl Game {
         self.cup_sel = 0;
         self.menu = None;
         self.start_race();
-        self.state = State::CupSelect;
+        self.state = State::Garage;
         self.save_career();
     }
 
@@ -226,6 +237,7 @@ impl Game {
         };
         self.mode = Mode::Career;
         self.upgrades = Upgrades::from_array(c.upgrades);
+        self.livery = Livery::from_array(c.livery);
         self.money = c.money;
         self.race_no = 0;
         self.last_prize = 0;
@@ -251,6 +263,7 @@ impl Game {
     pub fn save_career(&mut self) {
         self.career.money = self.money;
         self.career.upgrades = self.upgrades.to_array();
+        self.career.livery = self.livery.to_array();
         if let Err(e) = self.career.save() {
             warn!("could not save the career: {e}");
         }
@@ -424,8 +437,11 @@ impl Game {
 
         self.cars.clear();
         self.fx.clear();
-        self.cars
-            .push(Car::new(slot(3), angle, GREEN, true, self.upgrades));
+        let mut player = Car::new(slot(3), angle, self.livery.color(), true, self.upgrades);
+        self.livery.apply(&mut player);
+        self.cars.push(player);
+        // Rivals drive the other designs, so nobody shares the player's.
+        let other_kinds: Vec<usize> = (0..car::KINDS).filter(|&k| k != self.livery.kind).collect();
         for (i, &(_, color, personality)) in RIVALS.iter().enumerate() {
             // Every rival drives a stock car, exactly as the player's starts out: only how well
             // they drive changes. In a career that follows the cup; quick play follows the chosen
@@ -442,7 +458,7 @@ impl Game {
             let mut rival = Car::new(slot(i), angle, color, false, Upgrades::default());
             rival.personality = personality;
             rival.skill = skill;
-            rival.kind = (i + 1) % car::KINDS;
+            rival.kind = other_kinds[i % other_kinds.len()];
             self.cars.push(rival);
         }
         self.next_place = 1;
@@ -541,6 +557,7 @@ impl Game {
                     }
                 }
             }
+            State::Garage => self.update_garage(keys),
             State::CupResults => {
                 let clicked = self.click
                     && self
@@ -661,6 +678,52 @@ impl Game {
             }
         }
         false
+    }
+
+    /// The player's colour in tables and the HUD.
+    pub fn player_color(&self) -> Color {
+        self.livery.color()
+    }
+
+    /// Garage input: Up/Down pick a row, Left/Right (or clicking either half of a row) change it,
+    /// and the Continue button moves on to the cup screen.
+    fn update_garage(&mut self, keys: &ButtonInput<KeyCode>) {
+        let n = LIVERY_ROWS + 1;
+        let mut dir = keys.just_pressed(KeyCode::ArrowRight) as i32
+            - keys.just_pressed(KeyCode::ArrowLeft) as i32;
+        let mut go = false;
+        if keys.just_pressed(KeyCode::ArrowDown) {
+            self.garage_sel = (self.garage_sel + 1) % n;
+        }
+        if keys.just_pressed(KeyCode::ArrowUp) {
+            self.garage_sel = (self.garage_sel + n - 1) % n;
+        }
+        if let Some((row, d)) = self.pointer().and_then(garage_hit) {
+            self.garage_sel = row;
+            if self.click {
+                if row == LIVERY_ROWS {
+                    go = true;
+                } else {
+                    dir = d;
+                }
+            }
+        }
+        if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
+            if self.garage_sel == LIVERY_ROWS {
+                go = true;
+            } else {
+                dir = 1;
+            }
+        }
+        if dir != 0 && self.garage_sel < LIVERY_ROWS {
+            self.livery.step(self.garage_sel, dir);
+            let livery = self.livery;
+            livery.apply(&mut self.cars[0]);
+        }
+        if go {
+            self.state = State::CupSelect;
+            self.save_career();
+        }
     }
 
     /// The mouse position when it should pick what is under it: it moved or clicked this frame,

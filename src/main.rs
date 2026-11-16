@@ -37,6 +37,22 @@ use ui::{hud, icon_image, Icons, FLASH_TIME};
 
 // ---------------------------------------------------------------- Bevy glue
 
+/// Sets the window (title bar / taskbar) icon once the OS window exists.
+fn set_window_icon(mut done: Local<bool>) {
+    if *done {
+        return;
+    }
+    bevy::winit::WINIT_WINDOWS.with_borrow(|ww| {
+        for w in ww.windows.values() {
+            let rgba = include_bytes!("../icon/window.rgba").to_vec();
+            if let Ok(icon) = winit::window::Icon::from_rgba(rgba, 64, 64) {
+                w.set_window_icon(Some(icon));
+            }
+            *done = true;
+        }
+    });
+}
+
 /// The scene is drawn in screen pixels with y flipped, so the camera sits at the window's top-left
 /// corner and looks down -z. Depth comes from each vertex's z (see `track::depth_z`).
 fn setup(
@@ -513,6 +529,19 @@ fn apply_debug_start(game: &mut Game) {
     // Debug: MICROTOYS_LEVEL=n gives the player's car every upgrade at level n (to see the visuals).
     if let Some(n) = env("MICROTOYS_LEVEL").and_then(|s| s.parse::<u32>().ok()) {
         game.upgrades = Upgrades::from_array([n.min(MAX_LEVEL); UPGRADE_COUNT]);
+    }
+    // Debug: MICROTOYS_UPGRADES=a,b,c,... sets individual levels in shop order (accel, top speed,
+    // tires, nitro, suspension, armor, boost, traction); missing or invalid entries are left alone.
+    if let Some(list) = env("MICROTOYS_UPGRADES") {
+        let mut a = game.upgrades.to_array();
+        for (slot, s) in a.iter_mut().zip(list.split(',')) {
+            if let Ok(n) = s.trim().parse::<u32>() {
+                *slot = n.min(MAX_LEVEL);
+            }
+        }
+        game.upgrades = Upgrades::from_array(a);
+    }
+    if env("MICROTOYS_LEVEL").is_some() || env("MICROTOYS_UPGRADES").is_some() {
         if let Some(car) = game.cars.first_mut() {
             car.upgrades = game.upgrades;
         }
@@ -560,6 +589,7 @@ fn main() {
     .add_systems(
         Update,
         (
+            set_window_icon,
             game_update,
             fit_view,
             sync_track,

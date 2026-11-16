@@ -16,6 +16,10 @@ Debug environment variables (read in `src/main.rs`):
 - `MICROTOYS_SHOT=<file.png>` – save a screenshot after `MICROTOYS_FRAMES` frames (default 60), then quit
 - `MICROTOYS_RES=<W>x<H>` – window size (default 1024x896)
 - `MICROTOYS_LEVEL=<n>` – give the player's car every upgrade at level n
+- `MICROTOYS_UPGRADES=a,b,..` – set individual upgrade levels in shop order (accel, top speed, tires, nitro, suspension, armor, boost, traction)
+- `MICROTOYS_THEME=<0..4>` – force theme (meadow, racetrack, desert, snow, autumn)
+- `MICROTOYS_CROSS=none|flat|jump|bridge` – force the crossing type (ignored on paved themes)
+- `MICROTOYS_START=career|menu|help|shop|race|results|cupresults`, `MICROTOYS_BUY=<i>`, `MICROTOYS_DIRT=<0..1>`, `MICROTOYS_AUTO=1` (AI drives the player) – jump to a screen / set up a state
 
 Use SEED + SHOT to verify visual changes headlessly-ish. Dev profile is `opt-level = 1` (deps at 3), so debug runs are playable.
 

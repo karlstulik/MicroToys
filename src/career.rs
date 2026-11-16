@@ -113,6 +113,8 @@ pub struct Career {
     pub points: [u32; 4],
     pub money: u32,
     pub upgrades: [u32; crate::car::UPGRADE_COUNT],
+    /// The player's car design, paint, stripe and stripe paint (see `car::Livery`).
+    pub livery: [u32; 4],
 }
 
 impl Career {
@@ -144,14 +146,15 @@ impl Career {
                 .join(",")
         };
         format!(
-            "unlocked={}\nbest={}\nactive={}\nrace={}\npoints={}\nmoney={}\nupgrades={}\n",
+            "unlocked={}\nbest={}\nactive={}\nrace={}\npoints={}\nmoney={}\nupgrades={}\nlivery={}\n",
             self.unlocked,
             list(&self.best),
             self.active.map_or(-1, |c| c as i32),
             self.race,
             list(&self.points),
             self.money,
-            list(&self.upgrades)
+            list(&self.upgrades),
+            list(&self.livery)
         )
     }
 
@@ -182,6 +185,7 @@ impl Career {
                 }
                 "race" => c.race = v.parse().ok()?,
                 "points" => c.points = arr(v)?,
+                "livery" => c.livery = arr(v)?,
                 "money" => c.money = v.parse().ok()?,
                 "upgrades" => {
                     // Older saves hold only the first four levels; the rest start at 0.
@@ -266,6 +270,7 @@ mod tests {
             points: [16, 12, 6, 3],
             money: 4321,
             upgrades: [1, 2, 3, 4, 5, 0, 1, 2],
+            livery: [4, 7, 2, 1],
         };
         let back = Career::parse(&c.to_save_text()).expect("parses");
         assert_eq!(back.unlocked, 3);
@@ -275,6 +280,7 @@ mod tests {
         assert_eq!(back.points, c.points);
         assert_eq!(back.money, 4321);
         assert_eq!(back.upgrades, c.upgrades);
+        assert_eq!(back.livery, [4, 7, 2, 1]);
     }
 
     #[test]

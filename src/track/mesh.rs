@@ -77,6 +77,9 @@ pub(super) fn barrier_widths(road: &Road) -> [Vec<f32>; 2] {
                     if arc.min(n - arc) <= 3 {
                         return false; // this stretch itself
                     }
+                    if (road.h[k] - road.h[i]).abs() > 14.0 {
+                        return false; // on another level (a bridge): not in the way
+                    }
                     let (d, t) = road.seg_dist(q, k);
                     d - road.hw_at(k, t) < own
                 });
@@ -229,14 +232,35 @@ pub(super) fn build_road_meshes(
                 plain.poly(&face, shade(stripe, k));
             }
             // The outer face reaches below the land so it always meets the ground.
+            // (a bridge deck is a slab hanging in the air, not a solid embankment)
+            let deep = |k: usize| -8.0 - (road.lift[k] - road.span[k]) - road.span[k].min(8.0);
             plain.poly(
                 &[
-                    at(i, bi, -8.0 - road.lift[i]),
-                    at(j, bj, -8.0 - road.lift[j]),
+                    at(i, bi, deep(i)),
+                    at(j, bj, deep(j)),
                     at(j, bj, WALL_H),
                     at(i, bi, WALL_H),
                 ],
                 shade(stripe, face_out),
+            );
+        }
+    }
+
+    // A bridge casts a shadow on the road beneath it, so it reads as a deck overhead (and so cars
+    // passing under it are seen to be below it, not on it).
+    if let (true, Some(x)) = (road.bridge, road.cross) {
+        let floors: Vec<f32> = (0..n)
+            .filter(|&i| road.span[i] > 0.0)
+            .map(|i| road.h[i] - road.span[i])
+            .collect();
+        if !floors.is_empty() {
+            let floor = floors.iter().sum::<f32>() / floors.len() as f32 + 0.5;
+            let d = BRIDGE_H * 0.3; // cast away from the light, like the cars' shadows
+            let (hx, hy) = (BRIDGE_SPAN + d, ROAD_HALF + BARRIER);
+            let corner = |sx: f32, sy: f32| vec3(x.x + sx * hx + d, x.y + sy * hy + d, floor);
+            water.poly(
+                &[corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
+                Color::new(0.0, 0.0, 0.0, 0.55),
             );
         }
     }

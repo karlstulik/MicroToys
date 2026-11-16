@@ -117,7 +117,7 @@ pub(super) fn land_height(p: Vec2, land: &Land, road: &Road, in_pit: bool) -> f3
         .iter()
         .map(|&i| {
             let (d, t) = road.seg_dist(p, i);
-            (d, road.lerp_h(i, t))
+            (d, road.ground_h(i, t))
         })
         .filter(|&(d, _)| d < reach)
         .collect();

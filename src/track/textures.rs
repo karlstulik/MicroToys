@@ -72,6 +72,36 @@ pub(super) fn road_pattern(s: Surface, variant: usize) -> Pixels {
                 _ => rgb((232, 238, 246), 5),
             })
         }
+        Surface::SnowDirt => {
+            let sp = spots(7);
+            paint(|x, y| match variant {
+                1 if near_spot(&sp, x, y, 1) => rgb((150, 105, 60), 6), // dirt poking through
+                2 if (x + y) % 11 < 2 => rgb((170, 150, 135), 6),       // slushy ruts
+                _ if near_spot(&sp, x, y, 3) => rgb((196, 178, 160), 6), // thin snow over dirt
+                _ => rgb((224, 228, 236), 5),
+            })
+        }
+        Surface::Slush => {
+            let sp = spots(3);
+            paint(|x, y| {
+                if variant > 0 && near_spot(&sp, x, y, 3 + variant as i32) {
+                    rgb((120, 108, 98), 4) // dirty meltwater
+                } else {
+                    rgb((176, 170, 166), 8)
+                }
+            })
+        }
+        Surface::Ice => paint(|x, y| {
+            let crack = variant == 1 && ((x as i32 - y as i32 * 2 + 20).rem_euclid(37) == 0);
+            let glaze = variant == 2 && x > 6 && x < 24 && y > 8 && y < 22;
+            if crack {
+                rgb((225, 238, 250), 3)
+            } else if glaze {
+                rgb((150, 185, 215), 3)
+            } else {
+                rgb((172, 200, 224), 5)
+            }
+        }),
         Surface::Asphalt => paint(|x, y| {
             let crack = variant == 1
                 && ((x as i32 - y as i32 * 2 + 20).rem_euclid(37) == 0 || x == y && y > 10);
@@ -105,6 +135,8 @@ pub(super) struct Theme {
     pub(super) shapes: &'static [&'static str],
     /// The road surfaces this map's circuits use (the first is the starting one), so each theme
     /// has its own feel. The start line is always asphalt.
+    /// A snowy map: every road surface is covered in snow or ice.
+    pub(super) snowy: bool,
     pub(super) surfaces: &'static [Surface],
 }
 
@@ -123,6 +155,7 @@ pub(super) const THEMES: [Theme; 5] = [
         paved: false,
         shapes: &["sweeper", "chicane"],
         surfaces: &[Surface::Dirt, Surface::Mud],
+        snowy: false,
     },
     // Racetrack
     Theme {
@@ -138,6 +171,7 @@ pub(super) const THEMES: [Theme; 5] = [
         paved: true,
         shapes: &["sweeper", "hairpin"],
         surfaces: &[Surface::Asphalt],
+        snowy: false,
     },
     // Desert
     Theme {
@@ -153,6 +187,7 @@ pub(super) const THEMES: [Theme; 5] = [
         paved: false,
         shapes: &["dogleg", "sweeper"],
         surfaces: &[Surface::Sand, Surface::Dirt],
+        snowy: false,
     },
     // Snow
     Theme {
@@ -167,7 +202,8 @@ pub(super) const THEMES: [Theme; 5] = [
         water: (0.35, 0.6, 0.85),
         paved: false,
         shapes: &["chamfer", "hairpin"],
-        surfaces: &[Surface::Snow, Surface::Dirt],
+        surfaces: &[Surface::Sand, Surface::Dirt],
+        snowy: true,
     },
     // Autumn
     Theme {
@@ -183,6 +219,7 @@ pub(super) const THEMES: [Theme; 5] = [
         paved: false,
         shapes: &["chicane", "dogleg"],
         surfaces: &[Surface::Dirt, Surface::Asphalt],
+        snowy: false,
     },
 ];
 
@@ -338,7 +375,7 @@ pub(super) fn paint_map(
                         }
                         _ => {
                             // Worn wheel tracks along loose surfaces.
-                            if surface != Surface::Asphalt
+                            if !surface.is_paved()
                                 && ((signed.abs() - 16.0).abs() < 4.0)
                                 && noise < 0.7
                             {
@@ -348,7 +385,7 @@ pub(super) fn paint_map(
                     }
                     let dist = (seg as f32 + t) * STEP; // distance round the lap
                     let from_edge = hwl - signed.abs();
-                    if surface == Surface::Asphalt {
+                    if surface.is_paved() {
                         // Kerbs: red-and-white blocks on the inside of tight bends.
                         let b = bend[seg] * (1.0 - t) + bend[i2] * t;
                         let kerb = b.abs() > 0.035 && b * signed > 0.0 && from_edge < 8.0;

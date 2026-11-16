@@ -4,14 +4,14 @@ use super::*;
 use crate::car::*;
 use crate::career::CUPS;
 use crate::game::{Game, Mode, Page, State, RIVALS};
-use crate::gfx::{Color, GREEN, LIGHTGRAY, WHITE, YELLOW};
+use crate::gfx::{Color, LIGHTGRAY, WHITE, YELLOW};
 use crate::track::SCREEN_W;
 
 impl Game {
     /// Cup standings table: one row per driver, best first, starting at baseline `y0`.
     pub fn career_table(&self, out: &mut Vec<Hud>, y0: f32) {
         let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
-        let cols = [GREEN, RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
+        let cols = [self.player_color(), RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
         for (row, &car) in self.career.order().iter().enumerate() {
             let s = format!(
                 "{}.  {:<10} {:>3} pts",
@@ -31,7 +31,7 @@ impl Game {
     /// Results of the race just finished: one row per car in finishing order, left edge at `x`.
     pub fn race_table(&self, out: &mut Vec<Hud>, x: f32, y0: f32) {
         let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
-        let cols = [GREEN, RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
+        let cols = [self.player_color(), RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
         for (row, &car) in self.race_order.iter().enumerate() {
             let s = format!("{}.  {}", row + 1, names[car]);
             out.push(Hud::Text {
@@ -162,7 +162,7 @@ impl Game {
         let pos = order.iter().position(|&i| i == 0).map_or(1, |p| p + 1);
         if matches!(
             self.state,
-            State::Results | State::Shop | State::CupSelect | State::CupResults
+            State::Results | State::Shop | State::Garage | State::CupSelect | State::CupResults
         ) {
             out.push(Hud::Dim(0.65));
         }
@@ -292,7 +292,7 @@ impl Game {
                     });
                     for (row, &car) in self.career.order().iter().enumerate() {
                         let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
-                        let cols = [GREEN, RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
+                        let cols = [self.player_color(), RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
                         let s = format!(
                             "{}.  {:<10} {:>3} pts",
                             row + 1,
@@ -357,6 +357,71 @@ impl Game {
                     label: "Continue".into(),
                     col: Color::new(0.15, 0.45, 0.9, 1.0),
                     selected: true,
+                });
+            }
+            State::Garage => {
+                out.push(Hud::Preview {
+                    y: PREVIEW.0,
+                    w: PREVIEW.1,
+                    h: PREVIEW.2,
+                    caption: None,
+                });
+                out.push(Hud::CenterAt {
+                    s: "CHOOSE YOUR CAR".into(),
+                    y: GARAGE_Y.0 - 62.0,
+                    size: 44.0,
+                    col: YELLOW,
+                });
+                let l = &self.livery;
+                let rows = [
+                    ("Design", KIND_NAMES[l.kind], None),
+                    ("Paint", PAINTS[l.paint].0, Some(PAINTS[l.paint].1)),
+                    ("Stripes", STRIPES[l.stripe].0, None),
+                    (
+                        "Stripe colour",
+                        PAINTS[l.stripe_paint].0,
+                        Some(PAINTS[l.stripe_paint].1),
+                    ),
+                ];
+                for (i, (label, value, paint)) in rows.iter().enumerate() {
+                    let sel = self.garage_sel == i;
+                    let s = if sel {
+                        format!("> {label}:  < {value} > <")
+                    } else {
+                        format!("{label}:  {value}")
+                    };
+                    // Colour rows are written in the colour itself (lifted so black stays legible).
+                    let k = if sel { 1.0 } else { 0.7 };
+                    let col = match paint {
+                        Some(c) => Color::new(
+                            (c.r.max(0.4) * k).min(1.0),
+                            (c.g.max(0.4) * k).min(1.0),
+                            (c.b.max(0.4) * k).min(1.0),
+                            1.0,
+                        ),
+                        None if sel => WHITE,
+                        None => LIGHTGRAY,
+                    };
+                    out.push(Hud::CenterAt {
+                        s,
+                        y: GARAGE_Y.0 + GARAGE_Y.1 * i as f32,
+                        size: GARAGE_SIZE,
+                        col,
+                    });
+                }
+                out.push(Hud::Button {
+                    y: GARAGE_BTN_Y,
+                    w: RACE_BTN.0,
+                    h: RACE_BTN.1,
+                    label: "CONTINUE".into(),
+                    col: Color::new(0.1, 0.65, 0.25, 1.0),
+                    selected: self.garage_sel == LIVERY_ROWS,
+                });
+                out.push(Hud::CenterAt {
+                    s: "Up/Down: choose   Left/Right or click: change   Enter: continue".into(),
+                    y: GARAGE_BTN_Y + RACE_BTN.1 + 34.0,
+                    size: 22.0,
+                    col: LIGHTGRAY,
                 });
             }
             State::CupSelect => {

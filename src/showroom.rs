@@ -34,7 +34,7 @@ pub fn showroom(
     mut spin: Local<f32>,
     mut scratch: Local<(GMesh, GMesh)>,
 ) {
-    let open = matches!(game.state, State::Shop) && game.menu.is_none();
+    let open = matches!(game.state, State::Shop | State::Garage) && game.menu.is_none();
     for mut c in &mut cam {
         c.is_active = open;
     }
@@ -77,7 +77,7 @@ pub fn showroom(
 
     let player = &game.cars[0];
     let mut car = Car::new(SHOW_POS, *spin, player.color, true, game.upgrades);
-    car.kind = player.kind;
+    game.livery.apply(&mut car);
     car.dirt = player.dirt;
     car.z = 7.0 * (k * std::f32::consts::PI).sin().max(0.0);
     // Show the flame off when it was the nitro or boost that just got better.

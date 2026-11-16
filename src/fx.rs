@@ -91,7 +91,9 @@ fn dust_colour(s: Surface) -> Color {
         Surface::Sand => Color::from_rgba(228, 208, 152, 255),
         Surface::Mud => Color::from_rgba(112, 86, 60, 255),
         Surface::Asphalt => Color::from_rgba(178, 178, 184, 255),
-        Surface::Snow => Color::from_rgba(240, 244, 250, 255),
+        Surface::Snow | Surface::SnowDirt => Color::from_rgba(240, 244, 250, 255),
+        Surface::Slush => Color::from_rgba(190, 184, 180, 255),
+        Surface::Ice => Color::from_rgba(214, 232, 248, 255),
     }
 }
 
@@ -101,7 +103,9 @@ fn track_colour(s: Surface, alpha: f32) -> Color {
         Surface::Sand => (150, 120, 72),
         Surface::Mud => (40, 27, 18),
         Surface::Asphalt => (20, 20, 24),
-        Surface::Snow => (150, 165, 190),
+        Surface::Snow | Surface::SnowDirt => (150, 165, 190),
+        Surface::Slush => (90, 82, 76),
+        Surface::Ice => (120, 150, 180),
     };
     Color::from_rgba(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0) as u8)
 }
@@ -330,7 +334,7 @@ impl Fx {
             let fwd = vec2(car.angle.cos(), car.angle.sin());
             let side = vec2(-fwd.y, fwd.x);
             let surf = track.surface_at(car.pos);
-            let loose = surf != Surface::Asphalt;
+            let loose = !surf.is_paved();
             let wheels = [
                 car.pos - fwd * 9.0 - side * 8.4,
                 car.pos - fwd * 9.0 + side * 8.4,
@@ -360,7 +364,7 @@ impl Fx {
                     }
                     self.wet[ci] = 1.0;
                 } else {
-                    self.burst(car.pos, track.height_at(car.pos), 90.0, dust_colour(surf));
+                    self.burst(car.pos, track.height_near(car.pos, car.seg), 90.0, dust_colour(surf));
                 }
             }
             // Tyres get wet in water and stay damp on wet ground, then dry out.
@@ -378,7 +382,7 @@ impl Fx {
                 let count = n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;
                 let base = car.pos - fwd * 14.0;
                 // car.z is already an absolute height (ground included); don't add the ground again.
-                let z0 = car.z.max(track.height_at(car.pos))
+                let z0 = car.z.max(track.height_near(car.pos, car.seg))
                     + 4.0
                     + 0.5 * car.upgrades.suspension as f32;
                 for _ in 0..count {
@@ -454,8 +458,8 @@ impl Fx {
                     self.marks.push_back(Mark {
                         a,
                         b,
-                        za: track.height_at(a) + 0.7,
-                        zb: track.height_at(b) + 0.7,
+                        za: track.height_near(a, car.seg) + 0.7,
+                        zb: track.height_near(b, car.seg) + 0.7,
                         col,
                         life,
                     });
@@ -495,7 +499,11 @@ impl Fx {
                         Surface::Mud => (55.0, 1.0, (1.8, 3.4), Some(dust_colour(surf))),
                         Surface::Sand => (70.0, 0.8, (0.9, 1.7), Some(dust_colour(surf))),
                         Surface::Dirt => (28.0, 0.8, (1.2, 2.4), Some(dust_colour(surf))),
-                        Surface::Snow => (45.0, 0.7, (1.0, 2.0), Some(dust_colour(surf))),
+                        Surface::Snow | Surface::SnowDirt => {
+                            (45.0, 0.7, (1.0, 2.0), Some(dust_colour(surf)))
+                        }
+                        Surface::Slush => (50.0, 0.9, (1.4, 2.6), Some(dust_colour(surf))),
+                        Surface::Ice => (12.0, 0.5, (0.8, 1.4), Some(dust_colour(surf))),
                         Surface::Asphalt if wet > 0.25 => (45.0 * wet, 0.8, (1.0, 1.8), None),
                         Surface::Asphalt => (0.0, 0.0, (0.0, 0.0), None),
                     }
@@ -511,7 +519,7 @@ impl Fx {
                         + vec2(rand::gen_range(-8.0, 8.0), rand::gen_range(-8.0, 8.0));
                     let vz = rand::gen_range(45.0, 95.0) * kick * (0.7 + 0.5 * k);
                     let w = wheels[wi];
-                    let z = water.unwrap_or_else(|| track.height_at(w)) + 1.0;
+                    let z = water.unwrap_or_else(|| track.height_near(w, car.seg)) + 1.0;
                     self.fling(w, z, v, vz, rand::gen_range(sz.0, sz.1), col);
                 }
             }
@@ -529,7 +537,7 @@ impl Fx {
                 } else {
                     Color::from_rgba(200, 200, 205, 255)
                 };
-                self.puff(w, track.height_at(w) + 1.0, v, c, rand::gen_range(2.5, 4.5));
+                self.puff(w, track.height_near(w, car.seg) + 1.0, v, c, rand::gen_range(2.5, 4.5));
             }
         }
     }

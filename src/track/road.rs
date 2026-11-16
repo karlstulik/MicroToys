@@ -11,6 +11,22 @@ pub(super) const MOUND_H_MAX: f32 = 48.0;
 pub(super) const GAP_HALF: f32 = 54.0;
 pub(super) const RAMP_LEN: f32 = 100.0;
 pub(super) const RAMP_H: f32 = 34.0;
+/// A bridge instead lifts the horizontal road onto a flat deck, `BRIDGE_H` above the ground, that
+/// spans `BRIDGE_SPAN` either side of the crossing; the other road runs underneath at ground
+/// level. The deck climbs on and off over `BRIDGE_RAMP`. It crosses exactly one road.
+pub(super) const BRIDGE_SPAN: f32 = 76.0;
+pub(super) const BRIDGE_RAMP: f32 = 104.0;
+pub(super) const BRIDGE_H: f32 = 34.0;
+/// How the two roads of a crossing meet.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Cross {
+    /// Both at ground level, cars may turn from one to the other.
+    Flat,
+    /// One road leaps a trench the other runs along.
+    Jump,
+    /// One road passes over the other on a bridge.
+    Bridge,
+}
 /// Lumps, puddles and mud keep this far from a crossing.
 const CROSS_CLEAR: f32 = 240.0;
 
@@ -136,6 +152,10 @@ pub(super) struct Road {
     /// Samples inside the trench of a jump: no road surface is drawn there (the other road runs
     /// along the floor).
     pub(super) gap: Vec<bool>,
+    /// How far each sample is raised on a bridge deck (the land does not rise under it).
+    pub(super) span: Vec<f32>,
+    /// True if the crossing is a bridge: the two roads are on different levels.
+    pub(super) bridge: bool,
     /// Samples whose barriers are left out because a jump ramp or the other road is in the way.
     pub(super) no_wall: Vec<bool>,
     /// Beside a pit straight: which side (+1 = the +normal side, -1 = the other, 0 = neither) has
@@ -257,6 +277,12 @@ impl Road {
         self.h[i] + (self.h[(i + 1) % self.n()] - self.h[i]) * t
     }
 
+    /// Height of the ground under the road: the road itself, except on a bridge deck.
+    pub(super) fn ground_h(&self, i: usize, t: f32) -> f32 {
+        let j = (i + 1) % self.n();
+        self.lerp_h(i, t) - (self.span[i] + (self.span[j] - self.span[i]) * t)
+    }
+
     pub(super) fn lerp_nrm(&self, i: usize, t: f32) -> Vec2 {
         (self.nrm[i] * (1.0 - t) + self.nrm[(i + 1) % self.n()] * t).normalize_or_zero()
     }
@@ -279,13 +305,21 @@ impl Road {
 
 /// Join all the shapes' centre lines, resample evenly, smooth out the joins between shapes and lay
 /// the result on the land. `cross` is the world position of a crossing, if the loop has one;
-/// `ramp` says whether one road jumps the other (otherwise they just cross at one level).
+/// `kind` says whether one road jumps or bridges the other (or they just cross at one level).
 pub(super) fn build_road(
     parts: &[Part],
     land: &mut Land,
     cross: Option<Vec2>,
-    ramp: bool,
+    kind: Cross,
 ) -> Road {
+    let reach = match kind {
+        Cross::Bridge => BRIDGE_SPAN + BRIDGE_RAMP,
+        _ => GAP_HALF + RAMP_LEN,
+    };
+    let flat_to = match kind {
+        Cross::Bridge => BRIDGE_SPAN,
+        _ => GAP_HALF,
+    };
     // 1. One dense polyline, remembering which shape each point came from.
     let mut dense: Vec<(Vec2, usize, f32)> = vec![];
     for (pi, part) in parts.iter().enumerate() {
@@ -379,7 +413,7 @@ pub(super) fn build_road(
             .filter(|&i| {
                 nrm[i].y.abs() > 0.9
                     && (pos[i].y - x.y).abs() < 10.0
-                    && (pos[i].x - x.x).abs() <= GAP_HALF + RAMP_LEN + 6.0
+                    && (pos[i].x - x.x).abs() <= reach + 6.0
             })
             .collect()
     });
@@ -397,7 +431,7 @@ pub(super) fn build_road(
     if let (Some(x), Some((ia, ib))) = (cross, hubs) {
         let floor = 0.5 * (h[ia] + h[ib]);
         for &i in &over {
-            if (pos[i].x - x.x).abs() < GAP_HALF + 16.0 {
+            if (pos[i].x - x.x).abs() < flat_to + 16.0 {
                 h[i] = floor;
             }
         }
@@ -499,7 +533,7 @@ pub(super) fn build_road(
     let peak = bump.iter().fold(1e-4f32, |m, b| m.max(b.abs()));
     for i in 0..n {
         // Paved stretches are smooth; loose surfaces stay bumpy.
-        let rough = if parts[part[i]].surface == Surface::Asphalt {
+        let rough = if parts[part[i]].surface.is_paved() {
             0.0
         } else {
             1.6
@@ -710,26 +744,42 @@ pub(super) fn build_road(
     let mut lift = vec![0.0f32; n];
     let mut gap = vec![false; n];
     let mut no_wall = vec![false; n];
+    let mut span = vec![0.0f32; n];
     if let (Some(x), Some((_, ib))) = (cross, hubs) {
         let floor = h[ib];
         for &i in &over {
             let ax = (pos[i].x - x.x).abs();
-            if !ramp {
+            match kind {
                 // A flat crossing: no barriers where the two roads run into each other.
-                no_wall[i] = ax < ROAD_HALF + BARRIER + 4.0;
-            } else if ax < GAP_HALF {
-                gap[i] = true;
-                no_wall[i] = true;
-                h[i] = floor;
-            } else {
-                let u = 1.0 - (ax - GAP_HALF) / RAMP_LEN;
-                lift[i] = RAMP_H * u.clamp(0.0, 1.0).powf(1.4);
-                h[i] += lift[i];
+                Cross::Flat => no_wall[i] = ax < ROAD_HALF + BARRIER + 4.0,
+                Cross::Jump if ax < GAP_HALF => {
+                    gap[i] = true;
+                    no_wall[i] = true;
+                    h[i] = floor;
+                }
+                Cross::Jump => {
+                    let u = 1.0 - (ax - GAP_HALF) / RAMP_LEN;
+                    lift[i] = RAMP_H * u.clamp(0.0, 1.0).powf(1.4);
+                    h[i] += lift[i];
+                }
+                Cross::Bridge if ax < BRIDGE_SPAN => {
+                    // The deck: level, with barriers, over the other road.
+                    lift[i] = BRIDGE_H;
+                    span[i] = BRIDGE_H;
+                    h[i] = floor + BRIDGE_H;
+                }
+                Cross::Bridge => {
+                    let u = (1.0 - (ax - BRIDGE_SPAN) / BRIDGE_RAMP).clamp(0.0, 1.0);
+                    lift[i] = BRIDGE_H * (0.7 * u + 0.3 * ease(u));
+                    h[i] += lift[i];
+                }
             }
         }
-        // The road below has no barriers where the ramps cross it.
-        for &i in &under {
-            no_wall[i] = (pos[i].y - x.y).abs() < ROAD_HALF + BARRIER + 4.0;
+        // The road below has no barriers where the ramps cross it (a bridge keeps them).
+        if kind != Cross::Bridge {
+            for &i in &under {
+                no_wall[i] = (pos[i].y - x.y).abs() < ROAD_HALF + BARRIER + 4.0;
+            }
         }
     }
 
@@ -761,6 +811,8 @@ pub(super) fn build_road(
         pit_wall,
         lift,
         gap,
+        span,
+        bridge: kind == Cross::Bridge && cross.is_some() && hubs.is_some(),
         no_wall,
         pos,
         nrm,

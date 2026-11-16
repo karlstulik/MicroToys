@@ -1,4 +1,4 @@
-use crate::gfx::{rng as rand, Color, GMesh, ORANGE};
+use crate::gfx::{rng as rand, Color, GMesh, BLUE, GREEN, ORANGE, RED, WHITE, YELLOW};
 use crate::track::{draw_poly, draw_poly_shaded, Surface, Track, GRAVITY};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 
@@ -66,6 +66,83 @@ impl Upgrades {
 }
 
 pub const MAX_LEVEL: u32 = 5;
+
+/// Paint choices for the body and the stripes, as (name, colour).
+pub const PAINTS: [(&str, Color); 10] = [
+    ("Green", GREEN),
+    ("Red", RED),
+    ("Blue", BLUE),
+    ("Yellow", YELLOW),
+    ("Orange", ORANGE),
+    ("Purple", Color::new(0.62, 0.30, 0.92, 1.0)),
+    ("Pink", Color::new(1.0, 0.42, 0.72, 1.0)),
+    ("White", WHITE),
+    ("Black", Color::new(0.13, 0.13, 0.15, 1.0)),
+    ("Silver", Color::new(0.70, 0.72, 0.78, 1.0)),
+];
+
+/// Names of the car designs (see `model`), in order.
+pub const KIND_NAMES: [&str; KINDS] = ["Coupe", "Pickup", "Hatchback", "Open-wheel", "Muscle"];
+
+/// Stripe designs down the bodywork as (name, [(centre across, half width)]); mirrored stripes
+/// are listed once per side.
+pub const STRIPES: [(&str, &[(f32, f32)]); 5] = [
+    ("None", &[]),
+    ("Single", &[(0.0, 2.0)]),
+    ("GT Twin", &[(-2.7, 1.3), (2.7, 1.3)]),
+    ("Racing", &[(0.0, 1.2), (-3.9, 0.5), (3.9, 0.5)]),
+    ("Rally", &[(-5.4, 0.8), (5.4, 0.8)]),
+];
+
+/// How the player's car looks, as indices into `KIND_NAMES`, `PAINTS`, `STRIPES` and `PAINTS`
+/// again (for the stripes). Chosen at the start of a career and saved with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Livery {
+    pub kind: usize,
+    pub paint: usize,
+    pub stripe: usize,
+    pub stripe_paint: usize,
+}
+
+impl Livery {
+    /// Number of choices in each of the four fields, in field order.
+    pub const COUNTS: [usize; 4] = [KINDS, PAINTS.len(), STRIPES.len(), PAINTS.len()];
+
+    pub fn to_array(self) -> [u32; 4] {
+        [self.kind, self.paint, self.stripe, self.stripe_paint].map(|n| n as u32)
+    }
+
+    /// Build from saved numbers, clamping each into range.
+    pub fn from_array(a: [u32; 4]) -> Self {
+        let f = |i: usize| (a[i] as usize).min(Self::COUNTS[i] - 1);
+        Livery {
+            kind: f(0),
+            paint: f(1),
+            stripe: f(2),
+            stripe_paint: f(3),
+        }
+    }
+
+    /// Step field `i` by `dir` (+1 or -1), wrapping round.
+    pub fn step(&mut self, i: usize, dir: i32) {
+        let n = Self::COUNTS[i] as i32;
+        let mut a = self.to_array();
+        a[i] = (a[i] as i32 + dir).rem_euclid(n) as u32;
+        *self = Livery::from_array(a);
+    }
+
+    pub fn color(&self) -> Color {
+        PAINTS[self.paint].1
+    }
+
+    /// Give `car` this look.
+    pub fn apply(&self, car: &mut Car) {
+        car.color = self.color();
+        car.kind = self.kind;
+        car.stripe = self.stripe;
+        car.stripe_color = PAINTS[self.stripe_paint].1;
+    }
+}
 
 /// How an AI driver likes to race. It changes the driver's habits, never the car: skill still
 /// decides how well they drive overall.
@@ -223,6 +300,9 @@ pub struct Car {
     /// How caked in mud the car is (0 clean .. 1 filthy). Builds up in mud, dirt and behind
     /// cars throwing it up; puddles wash it off (see `Fx::update`).
     pub dirt: f32,
+    /// Stripe design (index into `STRIPES`) and its colour.
+    pub stripe: usize,
+    pub stripe_color: Color,
 }
 
 /// Downward pull on a car in the air (px/s^2).
@@ -265,6 +345,8 @@ impl Car {
             bob_roll: 0.0,
             bob_roll_v: 0.0,
             dirt: 0.0,
+            stripe: 0,
+            stripe_color: WHITE,
         }
     }
 
@@ -396,11 +478,12 @@ impl Car {
         };
         self.angle += steer * self.turn_rate() * grip * dt;
         self.steer = steer;
-        if !self.air && track.surface_at(self.pos) == Surface::Snow {
+        let slide = track.surface_at(self.pos).slide();
+        if !self.air && slide > 0.0 {
             // Slippery: the car skids wide of its turn, a little less with better traction.
             let side = vec2(-self.angle.sin(), self.angle.cos());
             let skid = (1.0 - 0.1 * trac).max(0.3);
-            self.knock += side * steer * self.speed * 1.6 * skid * dt;
+            self.knock += side * steer * self.speed * slide * skid * dt;
         }
         if self.air {
             self.spin = 0.0; // no turning in the air
@@ -467,12 +550,9 @@ impl Car {
         let (target_pitch, target_roll, rate) = if self.air {
             ((self.vz / self.speed.max(80.0)).clamp(-0.6, 0.6), 0.0, 3.0)
         } else {
-            let pitch = (track.height_at(self.pos + fwd * 9.0)
-                - track.height_at(self.pos - fwd * 9.0))
-                / 18.0;
-            let roll = (track.height_at(self.pos + side * 7.0)
-                - track.height_at(self.pos - side * 7.0))
-                / 14.0;
+            let h = |p: Vec2| track.height_near(p, Some(seg));
+            let pitch = (h(self.pos + fwd * 9.0) - h(self.pos - fwd * 9.0)) / 18.0;
+            let roll = (h(self.pos + side * 7.0) - h(self.pos - side * 7.0)) / 14.0;
             (
                 pitch.clamp(-0.8, 0.8),
                 roll.clamp(-0.4, 0.4),
@@ -574,7 +654,9 @@ impl Car {
                 Surface::Dirt => 0.35,
                 Surface::Sand => 0.5,
                 Surface::Mud => 0.6,
-                Surface::Snow => 0.2,
+                Surface::Snow | Surface::SnowDirt => 0.2,
+                Surface::Slush => 0.4,
+                Surface::Ice => 0.1,
             };
             if !track.on_track(self.pos) {
                 rough = rough.max(1.2); // bouncing across the verge
@@ -920,7 +1002,7 @@ impl Car {
     /// the slope under each wheel. Drawn with the depth buffer, so walls and hills in front of it
     /// hide it properly.
     pub fn draw(&self, track: &Track, opaque: &mut GMesh, alpha: &mut GMesh) {
-        self.draw_on(&|p| track.height_at(p), opaque, alpha);
+        self.draw_on(&|p| track.height_near(p, self.seg), opaque, alpha);
     }
 
     /// Draw the car over ground whose height at a point is `ground(p)` (the track, or a flat floor
@@ -1087,7 +1169,10 @@ impl Car {
             wheels.4 * (1.0 + 0.12 * t),
         );
         let (wl_front, wl_back, wc, wr, whw) = wheels;
-        let (body_parts, ground_parts) = upgrade_parts(&parts, u, raise, wheels);
+        let (upgrade_body, ground_parts) = upgrade_parts(&parts, u, raise, wheels);
+        // The paint stripes go on first so a boost stripe shows over them.
+        let mut body_parts = livery_parts(&parts, self.stripe, self.stripe_color);
+        body_parts.extend(upgrade_body);
         let lifted = |secs: &[Sec]| -> Vec<Sec> {
             secs.iter()
                 .map(|&(l, c, w, b, t)| (l, c, w, b + raise, t + raise))
@@ -1372,6 +1457,35 @@ fn top_at(secs: &[Sec], l: f32) -> f32 {
     } else {
         secs[secs.len() - 1].4
     }
+}
+
+/// The painted stripes of a livery: thin slabs lying on the bonnet and boot (all of the first
+/// solid) and on the flat of the roof (the cabin, when it is painted).
+fn livery_parts(parts: &[Part], stripe: usize, color: Color) -> Vec<Part> {
+    let paint = Paint::Rgb(color.r, color.g, color.b);
+    let mut out: Vec<Part> = vec![];
+    let mut lay = |secs: &[Sec], off: f32, hw: f32| {
+        let strip: Vec<Sec> = secs
+            .iter()
+            .map(|s| {
+                let w = hw.min(s.2);
+                let c = off.signum() * off.abs().min((s.2 - w).max(0.0));
+                (s.0, s.1 + c, w, s.4, s.4 + 0.12)
+            })
+            .collect();
+        out.push((strip, paint, paint));
+    };
+    for &(off, hw) in STRIPES[stripe.min(STRIPES.len() - 1)].1 {
+        lay(&parts[0].0, off, hw);
+        if let Some((cabin, _, Paint::Body)) = parts.get(1) {
+            for w in cabin.windows(2) {
+                if (w[0].4 - w[1].4).abs() < 0.3 {
+                    lay(w, off, hw);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Visible add-ons for a car's upgrades, so you can see what a car has bought. The first list
@@ -2071,6 +2185,9 @@ mod tests {
             let pts = &track.points;
             let n = pts.len();
             // The crossing: two waypoints almost on top of each other, far apart round the lap.
+            if track.bridge() {
+                continue; // roads on different levels: no turning from one onto the other
+            }
             let Some((a, b)) = (0..n)
                 .flat_map(|i| (i + 20..n).map(move |j| (i, j)))
                 .find(|&(i, j)| pts[i].distance(pts[j]) < 25.0 && n - j + i > 20)
@@ -2097,7 +2214,7 @@ mod tests {
             let mut t = car_at(cross, dir.y.atan2(dir.x));
             t.speed = 120.0;
             let mut ramp = false;
-            for _ in 0..180 {
+            for _ in 0..300 {
                 let heading = vec2(t.angle.cos(), t.angle.sin());
                 if heading.dot(dir) < 0.15 {
                     break;
