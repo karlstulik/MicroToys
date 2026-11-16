@@ -338,6 +338,8 @@ pub struct Car {
     pub steer: f32,
     pub trail: Option<[Vec2; 2]>,
     pub landed: bool,
+    /// How hard the car struck a barrier in the last update (px/s into the wall; 0 if it did not).
+    pub wall_hit: f32,
     /// How the body is tipped, as slopes (height per pixel): nose up along the car, and right
     /// side up across it. Eased towards the road under the wheels so the car tilts smoothly.
     pub pitch: f32,
@@ -370,6 +372,42 @@ pub struct Car {
 
 /// Downward pull on a car in the air (px/s^2).
 const AIR_G: f32 = 420.0;
+/// Sideways force the tyres can give on grip 1.0 ground (px/s^2): turning harder than this, or
+/// being knocked sideways, makes the car slide.
+const TYRE_GRIP: f32 = 700.0;
+/// Once the tyres are sliding they hold only this share of their grip, so a slide carries on
+/// until the car is pointing the way it is going (or slows down).
+const SLIDE_GRIP: f32 = 0.7;
+/// Bounciness of the barriers: the share of the speed into a wall that comes back out of it.
+const WALL_BOUNCE: f32 = 0.15;
+/// How much faster the wheel swings the nose round on slippery ground (times `Surface::slide`).
+const SLIDE_TURN: f32 = 0.5;
+/// Share of the speed into a barrier that is also lost along it (the scrape of the impact).
+const WALL_DRAG: f32 = 0.35;
+/// Longest physics step (s): slower frames are split up so the car behaves the same at any rate.
+const MAX_STEP: f32 = 1.0 / 60.0;
+
+/// Wrap an angle into -PI..=PI.
+fn wrap_angle(mut a: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    while a > PI {
+        a -= TAU;
+    }
+    while a < -PI {
+        a += TAU;
+    }
+    a
+}
+
+/// `x` shrunk towards zero by `by` (but not past it).
+fn shrink(x: Vec2, by: f32) -> Vec2 {
+    let len = x.length();
+    if len <= by {
+        Vec2::ZERO
+    } else {
+        x * (1.0 - by / len)
+    }
+}
 
 impl Car {
     pub fn new(pos: Vec2, angle: f32, color: Color, is_player: bool, upgrades: Upgrades) -> Self {
@@ -396,6 +434,7 @@ impl Car {
             steer: 0.0,
             trail: None,
             landed: false,
+            wall_hit: 0.0,
             pitch: 0.0,
             roll: 0.0,
             seg: None,
@@ -430,14 +469,20 @@ impl Car {
         vec2(self.angle.cos(), self.angle.sin()) * self.speed + self.knock
     }
 
+    /// Set the car moving at `v`: the part along its heading is its speed (never backwards),
+    /// the rest is sideways (or backwards) slide.
+    fn set_velocity(&mut self, v: Vec2) {
+        let f = vec2(self.angle.cos(), self.angle.sin());
+        self.speed = v.dot(f).max(0.0);
+        self.knock = v - f * self.speed;
+    }
+
     /// Change the car's velocity by `dv` from a hit at world point `at`. The part along the car's
     /// heading changes its speed; the rest becomes sideways drift. Off-centre hits add spin.
     pub fn shove(&mut self, dv: Vec2, at: Vec2) {
         let f = vec2(self.angle.cos(), self.angle.sin());
         let dv = dv / (1.0 + 0.15 * self.upgrades.armor as f32);
-        let v = self.velocity() + dv;
-        self.speed = v.dot(f).max(0.0);
-        self.knock = v - f * v.dot(f);
+        self.set_velocity(self.velocity() + dv);
         let r = at - self.pos;
         self.spin = (self.spin + (r.x * dv.y - r.y * dv.x) * 0.04).clamp(-3.0, 3.0);
         // A knock jolts the body on its springs: it dips and rocks away from the hit.
@@ -477,7 +522,22 @@ impl Car {
     }
 
     /// throttle in 0..=1, steer in -1..=1 (positive turns clockwise on screen).
+    /// Long frames are run as several shorter physics steps.
     pub fn update(&mut self, dt: f32, throttle: f32, steer: f32, track: &Track) {
+        let n = (dt / MAX_STEP).ceil().max(1.0);
+        let h = dt / n;
+        let (mut landed, mut wall_hit) = (false, 0.0f32);
+        for _ in 0..n as usize {
+            self.step(h, throttle, steer, track);
+            landed |= self.landed;
+            wall_hit = wall_hit.max(self.wall_hit);
+        }
+        self.landed = landed;
+        self.wall_hit = wall_hit;
+    }
+
+    /// One physics step of `update`.
+    fn step(&mut self, dt: f32, throttle: f32, steer: f32, track: &Track) {
         let speed_before = self.speed;
         let angle_before = self.angle;
         let boosting = self.nitro_timer > 0.0;
@@ -536,42 +596,52 @@ impl Car {
             // Hills: climbing slows the car, rolling downhill speeds it up.
             let heading = vec2(self.angle.cos(), self.angle.sin());
             let slope = track.slope_at(self.pos, heading).clamp(-0.5, 0.5);
+            // A car crawling up a climb (say after a knock) can always pull away in first gear,
+            // even on soft ground, rather than sitting stuck on the slope.
             let hill = if slope > 0.0 {
-                1.0 - 0.12 * self.upgrades.traction as f32
+                (1.0 - 0.12 * self.upgrades.traction as f32) * (self.speed / 40.0).min(1.0)
             } else {
                 1.0
             };
             self.speed = (self.speed - slope * hill * GRAVITY * dt).max(0.0);
         }
 
-        // No steering or grip while in the air.
+        // Steering turns the body; the car's momentum only follows as far as the tyres can push
+        // it round. No steering or grip while in the air.
+        let v = self.velocity();
         let grip = if self.air {
             0.0
         } else {
             (self.speed / 80.0).clamp(0.0, 1.0) * surf_grip
         };
-        self.angle += steer * self.turn_rate() * grip * dt;
+        // Slippery ground: the wheel still swings the nose round, but the tyres cannot hold the
+        // line, so the tail steps out (a little less with better traction).
+        let slide = track.surface_at(self.pos).slide() * (1.0 - 0.1 * trac).max(0.3);
+        self.angle += steer * self.turn_rate() * grip * (1.0 + SLIDE_TURN * slide) * dt;
         self.steer = steer;
-        let slide = track.surface_at(self.pos).slide();
-        if !self.air && slide > 0.0 {
-            // Slippery: the car skids wide of its turn, a little less with better traction.
-            let side = vec2(-self.angle.sin(), self.angle.cos());
-            let skid = (1.0 - 0.1 * trac).max(0.3);
-            self.knock += side * steer * self.speed * slide * skid * dt;
-        }
         if self.air {
             self.spin = 0.0; // no turning in the air
         }
         self.angle += self.spin * dt;
-        self.spin *= (1.0 - 4.0 * dt).max(0.0);
-        self.pos += (vec2(self.angle.cos(), self.angle.sin()) * self.speed + self.knock) * dt;
-        self.knock *= (1.0 - 3.0 * dt).max(0.0);
+        self.spin *= (-4.0 * dt).exp();
+        self.set_velocity(v);
+        if !self.air {
+            // Tyres scrub off sideways motion, up to their grip: past it the car slides, and a
+            // sliding tyre grips less, so a slide holds until the car straightens up.
+            let mut limit = TYRE_GRIP * surf_grip * (1.0 + 0.04 * self.upgrades.tires as f32);
+            if self.knock.length() > limit * dt {
+                limit *= SLIDE_GRIP;
+            }
+            self.knock = shrink(self.knock, limit * dt);
+        }
+        self.pos += self.velocity() * dt;
 
         // Barriers: can't leave the lane. Hitting one costs speed and turns the car to slide
         // along it rather than stopping it dead.
         let facing = vec2(self.angle.cos(), self.angle.sin());
         let seg = track.follow(self.pos, Some(seg), facing);
         let (p, wall) = track.constrain(self.pos, track.half_width - 2.0, seg);
+        let push = p - self.pos;
         self.pos = p;
         let seg = track.follow(self.pos, Some(seg), facing);
         self.seg = Some(seg);
@@ -582,22 +652,30 @@ impl Car {
         } else {
             self.wrong_way_t = (self.wrong_way_t - 2.0 * dt).max(0.0);
         }
+        self.wall_hit = 0.0;
         if let Some(along) = wall.filter(|_| !self.air) {
-            self.speed *= 1.0 - 1.5 * dt * (1.0 - 0.15 * self.upgrades.armor as f32);
+            let armor = 1.0 - 0.15 * self.upgrades.armor as f32;
+            // The speed into the barrier is stopped (with a little bounce back), and the impact
+            // drags on the speed along it: a head-on hit costs far more than a glancing one.
+            let n = push.normalize_or_zero();
+            let mut v = self.velocity();
+            let into = -v.dot(n);
+            if into > 0.0 {
+                v = shrink(v + n * into * (1.0 + WALL_BOUNCE), WALL_DRAG * into * armor);
+                self.wall_hit = into;
+            }
+            // Scraping along it slows the car and turns it to run alongside (turning the body
+            // does not turn the car's momentum).
+            v *= (-1.5 * dt * armor).exp();
             let heading = vec2(self.angle.cos(), self.angle.sin());
             let along = if along.dot(heading) < 0.0 {
                 -along
             } else {
                 along
             };
-            let mut diff = along.y.atan2(along.x) - self.angle;
-            while diff > std::f32::consts::PI {
-                diff -= std::f32::consts::TAU;
-            }
-            while diff < -std::f32::consts::PI {
-                diff += std::f32::consts::TAU;
-            }
+            let diff = wrap_angle(along.y.atan2(along.x) - self.angle);
             self.angle += diff * (6.0 * dt).min(1.0);
+            self.set_velocity(v);
         }
 
         // Fly or stick to the road: if the road falls away faster than gravity pulls the car down

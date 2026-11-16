@@ -859,6 +859,16 @@ impl Game {
                 let vol = self.loudness(self.cars[i].pos);
                 self.sfx.push(sfx::Sfx::Land { vol });
             }
+            // A real knock into a barrier (not just scraping along it) clunks and kicks up dust.
+            let hit = self.cars[i].wall_hit;
+            if hit > 40.0 {
+                let at = self.cars[i].pos;
+                let vol = self.loudness(at);
+                self.sfx.push(sfx::Sfx::Crash { strength: hit * 0.5, vol });
+                let z = self.track.height_at(at);
+                let col = Color::from_rgba(215, 205, 190, 255);
+                self.fx.burst(at, z + 3.0, hit * 1.5, col);
+            }
         }
         for (at, strength) in collide(&mut self.cars) {
             let vol = self.loudness(at);
