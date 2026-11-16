@@ -81,7 +81,7 @@ pub(super) struct Road {
     pub(super) local: Vec<f32>,
     pub(super) surface: Vec<Surface>,
     pub(super) buckets: Buckets,
-    /// Half-width of the road surface at each sample (it pinches and opens out along the lap).
+    /// Half-width of the road surface at each sample (constant, apart from a few wide sections).
     pub(super) hw: Vec<f32>,
     pub(super) puddles: Vec<Puddle>,
     /// Patches of thick mud on dirt stretches (slow the cars down).
@@ -395,16 +395,9 @@ pub(super) fn build_road(parts: &[Part], land: &mut Land) -> Road {
         h[i] += bump[i] / peak * rough;
     }
 
-    //    b) Width: the road pinches in and opens out again along the lap.
-    let lap_len = n as f32 * STEP;
-    let (c1, c2) = (
-        (lap_len / 520.0).round().max(2.0),
-        (lap_len / 260.0).round().max(3.0),
-    );
-    let (p1, p2) = (
-        rand::gen_range(0.0, std::f32::consts::TAU),
-        rand::gen_range(0.0, std::f32::consts::TAU),
-    );
+    //    b) Width: constant, with a few wide sections.
+    // Two throwaway draws keep the random sequence (and so every seeded map) as it was.
+    let _ = (rand::gen_range(0.0f32, 1.0), rand::gen_range(0.0f32, 1.0));
     //       A few stretches open out much wider than normal (up to 1.55x ROAD_HALF).
     let wide: Vec<(usize, f32, f32)> = (0..rand::gen_range(3, 6))
         .map(|_| {
@@ -417,17 +410,16 @@ pub(super) fn build_road(parts: &[Part], land: &mut Land) -> Road {
         .collect();
     let hw: Vec<f32> = (0..n)
         .map(|i| {
-            let a = std::f32::consts::TAU * i as f32 / n as f32;
-            let base =
-                (0.82 + 0.14 * (c1 * a + p1).sin() + 0.08 * (c2 * a + p2).sin()).clamp(0.6, 1.0);
+            // Constant width everywhere except the wide stretches, which open out with a flat
+            // middle (so they read as deliberate wide sections, not a wobbly road).
             let extra = wide
                 .iter()
                 .map(|&(c, r, amp)| {
                     let g = (i as i32 - c as i32).unsigned_abs() as usize;
-                    amp * ease(1.0 - g.min(n - g) as f32 / r)
+                    amp * ease((2.0 * (1.0 - g.min(n - g) as f32 / r)).clamp(0.0, 1.0))
                 })
                 .fold(0.0, f32::max);
-            ROAD_HALF * (base + extra).min(1.55)
+            ROAD_HALF * (1.0 + extra).min(1.55)
         })
         .collect();
 
