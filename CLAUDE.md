@@ -1,0 +1,52 @@
+# MicroToys – AI reference
+
+Top-down toy-car racing game. Rust 2021, Bevy 0.20 (`wav` feature only). Single binary crate `microtoys`, ~11k lines, no asset files (textures and audio are generated at runtime).
+
+## Commands
+
+```bash
+cargo run --release          # play
+cargo test                   # unit tests (car, career, gfx, input, track, ui)
+cargo clippy                 # main.rs allows too_many_arguments / needless_range_loop on purpose
+```
+
+Debug environment variables (read in `src/main.rs`):
+
+- `MICROTOYS_SEED=<u64>` – fixed random map
+- `MICROTOYS_SHOT=<file.png>` – save a screenshot after `MICROTOYS_FRAMES` frames (default 60), then quit
+- `MICROTOYS_RES=<W>x<H>` – window size (default 1024x896)
+- `MICROTOYS_LEVEL=<n>` – give the player's car every upgrade at level n
+
+Use SEED + SHOT to verify visual changes headlessly-ish. Dev profile is `opt-level = 1` (deps at 3), so debug runs are playable.
+
+## Architecture
+
+Game logic is plain Rust in a `Game` resource; Bevy is glue. `main.rs` chains systems each frame: `game_update → fit_view → sync_track → render_dynamic → showroom → hud → minimap → play_sfx → shot`.
+
+| File | Role |
+| --- | --- |
+| `main.rs` | Bevy setup, cameras, rendering glue, debug env vars |
+| `game.rs` | `Game` resource, `State` (Countdown/Race/Results/Shop/CupSelect/CupResults), `Page` (Main/Career/Options/Difficulty/Help), `Mode`, rules |
+| `car.rs` | Car physics, AI, collisions, `Upgrades` (8 kinds, levels 0..=`MAX_LEVEL`), `LAPS`=4 |
+| `career.rs` | Four cups, points, standings; saves to `career.sav` (key=value text, written via tmp file + rename; gitignored) |
+| `track.rs` + `track/` | Procedural circuit: `layout` (grid cells + road shapes), `road` (smooth ribbon, banking, puddles), `terrain`, `mesh`, `scenery` (largest file), `textures` (32x32 tiles, themes) |
+| `ui/` | `Hud` description (`mod.rs`), 2D drawing (`draw.rs`), menu screens (`screens.rs`), icons |
+| `input.rs` | Merges WASD + gamepad into the arrow/Enter/Esc keyboard input the logic reads – add new bindings here, not in game code |
+| `gfx.rs` | `Color`, `GMesh` (CPU triangle mesh uploaded to Bevy), tiny RNG (`gfx::rng`, seeded via `srand`) |
+| `fx.rs`, `sfx.rs`, `minimap.rs`, `showroom.rs` | Particles/effects, synthesised WAV sounds, corner minimap, shop turntable |
+
+## Key concepts
+
+- **Grid track**: map is `COLS`x`ROWS` = 8x7 cells of `PIECE` = 128 px (`SCREEN_W`x`SCREEN_H` = 1024x896). Road shapes (Straight 1 cell, Corner 1, Sweeper 2x2, Chicane 3x2, Hairpin 3x3) are rotated/mirrored into a closed loop. Land texture extends 640 px margin around the screen.
+- **Scenery is two-phase**: `plan` runs before terrain is finalised (levels ground under big objects); `Scenery::emit` builds meshes afterwards on the final terrain.
+- **Pseudo-3D**: scene is drawn in screen pixels with y flipped; heights via `depth_z`; `FAR_SCALE` = 1.0 (no perspective). `draw_poly` / `draw_poly_shaded` are the polygon primitives.
+- **Surfaces** (`Surface`) affect car speed/grip; suspension, traction and armor upgrades soften penalties.
+- **Randomness** goes through the global `gfx::rng`; don't use another RNG or seeded runs stop being reproducible.
+
+## Conventions
+
+- Module and public items have `///` / `//!` doc comments explaining intent; match that style.
+- Prefer small helper functions over wide parameter lists only when it helps readability (the lint allow is intentional).
+- No external assets: generate textures/sounds in code.
+- Keep game rules out of Bevy systems; put them in `game.rs` / `car.rs` so they stay unit-testable.
+- Don't commit `target/`, `career.sav`, or `career.sav.tmp`.
