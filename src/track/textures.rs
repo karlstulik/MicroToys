@@ -353,6 +353,7 @@ pub(super) fn paint_map(
                 {
                     surface = next;
                 }
+                let mut rut = 0.0f32;
                 let mut c = road_pats[surface.index()]
                     [if th.paved { 0 } else { v % 3 }][py * PAT + px];
 
@@ -376,18 +377,9 @@ pub(super) fn paint_map(
                         _ => {
                             // Worn wheel tracks along loose surfaces.
                             if is_rutted(surface) {
-                                let r = road.rut_profile(seg, t, signed);
-                                let mud = surface == Surface::Mud;
-                                if r > 0.0 {
-                                    // Groove: dark at the bottom, and wet in mud.
-                                    c = scale_px(c, 1.0 - (if mud { 0.5 } else { 0.32 }) * r);
-                                    if mud && r > 0.5 {
-                                        c = mix_px(c, [52, 56, 62, 255], 0.25 * (r - 0.5));
-                                    }
-                                } else if r < 0.0 {
-                                    // Raised lip catches the light.
-                                    c = scale_px(c, 1.0 - 0.18 * r);
-                                }
+                                // Applied after the mud and puddle blends below, so the tracks
+                                // still show on mud mounds and wet patches.
+                                rut = road.rut_profile(seg, t, signed);
                             } else if !surface.is_paved()
                                 && ((signed.abs() - 16.0).abs() < 4.0)
                                 && noise < 0.7
@@ -453,6 +445,18 @@ pub(super) fn paint_map(
                             [30, 42, 60, 255],
                             0.18 * wet,
                         );
+                    }
+                    // Worn wheel tracks, drawn last so mud and wet patches keep them.
+                    if rut > 0.0 {
+                        // Groove: dark at the bottom, and wet in mud.
+                        let mud = surface == Surface::Mud || mudy > 0.5;
+                        c = scale_px(c, 1.0 - (if mud { 0.5 } else { 0.32 }) * rut);
+                        if mud && rut > 0.5 {
+                            c = mix_px(c, [52, 56, 62, 255], 0.25 * (rut - 0.5));
+                        }
+                    } else if rut < 0.0 {
+                        // Raised lip catches the light.
+                        c = scale_px(c, 1.0 - 0.18 * rut);
                     }
                 }
                 c

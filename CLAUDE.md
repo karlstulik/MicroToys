@@ -6,6 +6,7 @@ Top-down toy-car racing game. Rust 2021, Bevy 0.20 (`wav` feature only). Single 
 
 ```bash
 cargo run --release          # play
+cargo dev                    # fast iteration: `run --features dev` (Bevy dynamically linked; not for release)
 cargo test                   # unit tests (car, career, gfx, input, track, ui)
 cargo clippy                 # main.rs allows too_many_arguments / needless_range_loop on purpose
 ```
@@ -25,11 +26,12 @@ Use SEED + SHOT to verify visual changes headlessly-ish. Dev profile is `opt-lev
 
 ## Architecture
 
-Game logic is plain Rust in a `Game` resource; Bevy is glue. `main.rs` chains systems each frame: `game_update → fit_view → sync_track → render_dynamic → showroom → hud → minimap → play_sfx → shot`.
+Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugins. The `Frame` sets chain systems each frame: `game_update → fit_view → sync_track → render_dynamic → showroom → hud → minimap → play_sfx → shot`.
 
 | File | Role |
 | --- | --- |
-| `main.rs` | Bevy setup, cameras, rendering glue, debug env vars |
+| `main.rs` | Seeds RNG, builds the `App` from `DefaultPlugins` + `MicroToysPlugins` |
+| `plugins/` | One small plugin per concern (`logic`, `scene`, `showroom`, `hud`, `minimap`, `audio`, `window`, `debug`); per-frame order via the `Frame` system sets in `plugins/mod.rs`. Debug env vars live in `plugins/debug.rs` |
 | `game.rs` | `Game` resource, `State` (Countdown/Race/Results/Shop/CupSelect/CupResults), `Page` (Main/Career/Options/Difficulty/Help), `Mode`, rules |
 | `car.rs` | Car physics, AI, collisions, `Upgrades` (8 kinds, levels 0..=`MAX_LEVEL`), `LAPS`=4 |
 | `career.rs` | Four cups, points, standings; saves to `career.sav` (key=value text, written via tmp file + rename; gitignored) |

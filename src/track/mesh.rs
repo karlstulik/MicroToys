@@ -266,7 +266,7 @@ pub(super) fn build_road_meshes(
     }
 
     // Dirt lumps: a grid of quads over each heap, with the road's dirt texture.
-    for (k, l) in road.lumps.iter().enumerate() {
+    for l in road.lumps.iter() {
         let side = vec2(-l.dir.y, l.dir.x);
         let mut along: Vec<f32> = (0..=10).map(|s| -l.len + l.len * s as f32 / 10.0).collect();
         along.extend((1..=3).map(|s| LUMP_LIP * s as f32 / 3.0));
@@ -292,13 +292,9 @@ pub(super) fn build_road_meshes(
                     vert(w[1], bi),
                 ];
                 let q = vs.map(|v| v.0);
-                let rut = vs.iter().map(|v| v.1).sum::<f32>() / 4.0;
-                // Textured with the road's own dirt (the ground texture under it), a little
-                // darker and wetter looking, and lit by the slope.
-                let lit = 0.98
-                    * (1.0 - 0.45 * rut)
-                    * lighting((q[3] - q[0]).cross(q[1] - q[0]))
-                    * (0.95 + 0.08 * hash01(k * 97 + bi, (w[0] * 3.0) as usize));
+                // Textured with the road's own dirt and lit by the slope only, so the heap is
+                // exactly the colour of the road it sits on (the ruts show as grooves).
+                let lit = lighting((q[3] - q[0]).cross(q[1] - q[0]));
                 textured.poly(&q, Color::new(lit, lit, lit, 1.0));
             }
         }
@@ -308,7 +304,7 @@ pub(super) fn build_road_meshes(
     // the middle, textured with the (dark mud) road and lit by the slope.
     const RINGS: usize = 12;
     const SEGS: usize = 36;
-    for (k, u) in road.mud.iter().enumerate() {
+    for u in road.mud.iter() {
         let side = vec2(-u.dir.y, u.dir.x);
         let vert = |ring: usize, s: usize| {
             let (r, a) = (
@@ -322,12 +318,8 @@ pub(super) fn build_road_meshes(
         for ring in 0..RINGS {
             for s in 0..SEGS {
                 let s2 = (s + 1) % SEGS;
-                // Slopes facing the light are bright, the far side dark: a strong contrast so the
-                // mound reads as a solid heap.
-                let shade = |n: Vec3| {
-                    let l = (lighting(vec3(-n.x, -n.y, n.z.abs())) - 0.55) / 0.53;
-                    (0.45 + 0.6 * l) * (0.95 + 0.08 * hash01(k * 53 + s, ring))
-                };
+                // Lit by the slope exactly like the road top, so the mound is the road's colour.
+                let shade = |n: Vec3| lighting(vec3(-n.x, -n.y, n.z.abs()));
                 if ring == 0 {
                     let q = [vert(0, 0), vert(1, s), vert(1, s2)];
                     let lit = shade((q[2] - q[0]).cross(q[1] - q[0]));
