@@ -371,7 +371,7 @@ pub struct Car {
 }
 
 /// Downward pull on a car in the air (px/s^2).
-const AIR_G: f32 = 420.0;
+const AIR_G: f32 = 340.0;
 /// Sideways force the tyres can give on grip 1.0 ground (px/s^2): turning harder than this, or
 /// being knocked sideways, makes the car slide.
 const TYRE_GRIP: f32 = 700.0;
@@ -383,9 +383,16 @@ const WALL_BOUNCE: f32 = 0.15;
 /// How much faster the wheel swings the nose round on slippery ground (times `Surface::slide`).
 const SLIDE_TURN: f32 = 0.5;
 /// Share of the speed into a barrier that is also lost along it (the scrape of the impact).
-const WALL_DRAG: f32 = 0.35;
+const WALL_DRAG: f32 = 0.25;
 /// Longest physics step (s): slower frames are split up so the car behaves the same at any rate.
 const MAX_STEP: f32 = 1.0 / 60.0;
+/// Upward road speed (px/s) below which a rise in the road is just a bump: the car stays on it
+/// instead of hopping.
+const TAKEOFF_MIN_VZ: f32 = 30.0;
+/// Extra launch given to a car leaving a real ramp or crest, for longer, higher jumps.
+const LAUNCH_BOOST: f32 = 1.5;
+/// Fastest upward take-off speed (px/s).
+const LAUNCH_MAX_VZ: f32 = 230.0;
 
 /// Wrap an angle into -PI..=PI.
 fn wrap_angle(mut a: f32) -> f32 {
@@ -666,7 +673,7 @@ impl Car {
             }
             // Scraping along it slows the car and turns it to run alongside (turning the body
             // does not turn the car's momentum).
-            v *= (-1.5 * dt * armor).exp();
+            v *= (-1.0 * dt * armor).exp();
             let heading = vec2(self.angle.cos(), self.angle.sin());
             let along = if along.dot(heading) < 0.0 {
                 -along
@@ -674,7 +681,7 @@ impl Car {
                 along
             };
             let diff = wrap_angle(along.y.atan2(along.x) - self.angle);
-            self.angle += diff * (6.0 * dt).min(1.0);
+            self.angle += diff * (10.0 * dt).min(1.0);
             self.set_velocity(v);
         }
 
@@ -690,7 +697,14 @@ impl Car {
             self.air = true;
         } else {
             self.z = ground;
-            self.vz = ((ground - ground_before) / dt.max(1e-3)).clamp(-120.0, 140.0);
+            // Small bumps in the road height must not throw the car up: only a real ramp or crest
+            // gives upward speed, and that is boosted so jumps carry higher and further.
+            let rise = (ground - ground_before) / dt.max(1e-3);
+            self.vz = if rise < TAKEOFF_MIN_VZ {
+                rise.clamp(-120.0, 0.0)
+            } else {
+                (rise * LAUNCH_BOOST).min(LAUNCH_MAX_VZ)
+            };
             self.air = false;
             self.landed = was_air;
         }
@@ -2137,11 +2151,13 @@ pub fn collide(cars: &mut [Car]) -> Vec<(Vec2, f32)> {
                 }
             }
             if let Some((n, overlap, at)) = deepest {
-                cars[i].pos -= n * overlap * 0.5;
-                cars[j].pos += n * overlap * 0.5;
+                // Push clear a little more than the overlap so cars do not stay locked together.
+                cars[i].pos -= n * overlap * 0.6;
+                cars[j].pos += n * overlap * 0.6;
                 let approach = (cars[j].velocity() - cars[i].velocity()).dot(n);
                 if approach < 0.0 {
-                    let dv = n * (-approach * 0.8); // equal masses, a lively bounce
+                    // equal masses, a lively bounce; slow touches still get a small kick apart
+                    let dv = n * (-approach * 0.8).max(10.0);
                     cars[i].shove(-dv, at);
                     cars[j].shove(dv, at);
                     hits.push((at, -approach));
