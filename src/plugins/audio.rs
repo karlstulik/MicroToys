@@ -1,0 +1,79 @@
+//! Synthesised sound effects and per-car engine loops.
+
+use super::Frame;
+use crate::game::{Game, State};
+use crate::sfx;
+use bevy::prelude::*;
+
+pub struct AudioPlugin;
+
+impl Plugin for AudioPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, setup)
+            .add_systems(Update, play_sfx.in_set(Frame::Audio));
+    }
+}
+
+fn setup(commands: Commands, game: Res<Game>, audio: ResMut<Assets<AudioSource>>) {
+    sfx::setup(commands, audio, game.cars.len());
+}
+
+/// Queued one-shots and the per-car engine loops.
+fn play_sfx(
+    mut commands: Commands,
+    mut game: ResMut<Game>,
+    sounds: Res<sfx::Sounds>,
+    mut engines: Query<(&sfx::Engine, &mut AudioSink), Without<sfx::Puddle>>,
+    mut puddles: Query<(&sfx::Puddle, &mut AudioSink), Without<sfx::Engine>>,
+) {
+    // Quiet behind the menu; silent in the shop and results screens.
+    let master = if game.menu.is_some() { 0.4 } else { 1.0 };
+    let racing = matches!(game.state, State::Countdown(_) | State::Race) && !game.paused;
+    let events = std::mem::take(&mut game.sfx);
+    if racing {
+        sfx::play(&mut commands, &sounds, events, master);
+    }
+    for (e, mut sink) in &mut engines {
+        let Some(car) = game.cars.get(e.0) else {
+            continue;
+        };
+        let revving = matches!(game.state, State::Countdown(_));
+        let (frac, loud) = if !racing || car.place.is_some() && car.speed < 1.0 {
+            (0.0, 0.0)
+        } else if revving {
+            (if e.0 == 0 { 0.15 } else { 0.1 }, 0.5)
+        } else {
+            (car.speed / car.top_speed(), 1.0)
+        };
+        let base = if car.is_player && game.menu.is_none() {
+            0.35
+        } else {
+            0.12
+        };
+        let near = if car.is_player {
+            1.0
+        } else {
+            game.loudness(car.pos)
+        };
+        sfx::set_engine(&mut sink, frac, base * loud * master * near);
+    }
+    for (e, mut sink) in &mut puddles {
+        let Some(car) = game.cars.get(e.0) else {
+            continue;
+        };
+        let wet = racing && !car.air && game.track.in_puddle(car.pos);
+        let frac = car.speed / car.top_speed();
+        let loud = if wet {
+            (frac * 0.5).min(0.45)
+                * if e.0 == 0 {
+                    1.0
+                } else {
+                    0.5 * game.loudness(car.pos)
+                }
+                * master
+        } else {
+            0.0
+        };
+        sfx::set_splash(&mut sink, frac, loud);
+    }
+}
