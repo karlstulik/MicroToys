@@ -11,11 +11,15 @@ cargo build --profile web --target wasm32-unknown-unknown
 WASM=target/wasm32-unknown-unknown/web/microtoys.wasm
 OUT=target/web-pkg
 rm -rf "$OUT" && mkdir -p "$OUT" dist
-wasm-bindgen --target no-modules --no-typescript --out-dir "$OUT" --out-name microtoys "$WASM"
+# Optimise the raw wasm first: running wasm-opt on wasm-bindgen's output breaks its reference
+# table (the page fails with "WebAssembly.Table.set(): ... function-typed object").
 if [ -z "${NO_WASM_OPT:-}" ] && command -v wasm-opt >/dev/null; then
-  wasm-opt -Oz --all-features \
-    -o "$OUT/microtoys_bg.wasm" "$OUT/microtoys_bg.wasm"
+  wasm-opt -Oz --enable-reference-types --enable-bulk-memory --enable-sign-ext \
+    --enable-mutable-globals --enable-nontrapping-float-to-int --enable-simd --enable-multivalue \
+    -o "$OUT/opt.wasm" "$WASM"
+  WASM="$OUT/opt.wasm"
 fi
+wasm-bindgen --target no-modules --no-typescript --out-dir "$OUT" --out-name microtoys "$WASM"
 
 python3 - "$OUT" dist/microtoys.html <<'PY'
 import base64, sys
