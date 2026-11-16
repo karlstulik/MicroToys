@@ -100,6 +100,43 @@ pub const POINTS: [u32; 4] = [10, 6, 3, 1];
 
 const SAVE_FILE: &str = "career.sav";
 
+/// Where the save text lives: a file next to the game, or the browser's `localStorage` on the web.
+#[cfg(not(target_arch = "wasm32"))]
+mod store {
+    use super::SAVE_FILE;
+
+    pub fn read() -> Option<String> {
+        std::fs::read_to_string(SAVE_FILE).ok()
+    }
+
+    /// The text goes to a temporary file first and is then renamed over the old save, so a crash
+    /// mid-write never leaves a half-written save.
+    pub fn write(text: &str) -> std::io::Result<()> {
+        let tmp = format!("{SAVE_FILE}.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, SAVE_FILE)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod store {
+    use super::SAVE_FILE;
+
+    fn storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok()?
+    }
+
+    pub fn read() -> Option<String> {
+        storage()?.get_item(SAVE_FILE).ok()?
+    }
+
+    pub fn write(text: &str) -> std::io::Result<()> {
+        storage()
+            .and_then(|s| s.set_item(SAVE_FILE, text).ok())
+            .ok_or_else(|| std::io::Error::other("localStorage is not available"))
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Career {
     /// Number of cups open to enter (at least 1).
@@ -126,15 +163,13 @@ impl Career {
     }
 
     pub fn exists() -> bool {
-        std::path::Path::new(SAVE_FILE).exists()
+        store::read().is_some()
     }
 
     /// Write the career to the save file. The text goes to a temporary file first and is then
     /// renamed over the old save, so a crash mid-write never leaves a half-written save.
     pub fn save(&self) -> std::io::Result<()> {
-        let tmp = format!("{SAVE_FILE}.tmp");
-        std::fs::write(&tmp, self.to_save_text())?;
-        std::fs::rename(&tmp, SAVE_FILE)
+        store::write(&self.to_save_text())
     }
 
     /// The save file's contents: one `key=value` line per field.
@@ -160,7 +195,7 @@ impl Career {
 
     /// Read the save file; `None` if there is none or it is damaged.
     pub fn load() -> Option<Career> {
-        Career::parse(&std::fs::read_to_string(SAVE_FILE).ok()?)
+        Career::parse(&store::read()?)
     }
 
     /// Parse save text, clamping values into range. Unknown keys are ignored; a malformed line

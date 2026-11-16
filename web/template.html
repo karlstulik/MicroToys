@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>MicroToys</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101410; overflow: hidden; }
+  #wrap { position: fixed; inset: 0; }
+  canvas { display: block; outline: none; touch-action: none; }
+  #start { position: fixed; inset: 0; display: flex; flex-direction: column; gap: 18px;
+           align-items: center; justify-content: center; color: #eee;
+           font: 600 20px system-ui, sans-serif; background: #101410; z-index: 2; }
+  #start button { font: inherit; padding: 14px 40px; border: 0; border-radius: 10px;
+                  background: #f2b21c; color: #222; cursor: pointer; }
+  #start small { font-weight: 400; opacity: .6; font-size: 14px; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game"></canvas></div>
+<div id="start">
+  <div>MicroToys</div>
+  <button id="go">Play</button>
+  <small>Arrows / WASD to drive, Enter to select, Esc to go back</small>
+</div>
+<script>
+/*__GLUE__*/
+</script>
+<script>
+(function () {
+  var b64 = "/*__WASM__*/";
+  document.getElementById("go").onclick = function () {
+    var start = document.getElementById("start");
+    start.firstElementChild.textContent = "Loading…";
+    this.remove();
+    // Let the "Loading…" text paint, then decode and start (the click also unlocks audio).
+    setTimeout(async function () {
+      var bin = atob(b64), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      b64 = bin = null;
+      try {
+        await wasm_bindgen({ module_or_path: bytes });
+        start.remove();
+      } catch (e) {
+        // Bevy ends its event loop setup by throwing this on purpose; it is not an error.
+        if (!String(e).includes("Using exceptions for control flow")) {
+          start.firstElementChild.textContent = "Could not start: " + e;
+          start.style.display = "flex";
+          throw e;
+        }
+        start.remove();
+      }
+    }, 50);
+  };
+})();
+</script>
+</body>
+</html>

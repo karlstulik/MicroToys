@@ -8,6 +8,13 @@ pub fn window_plugin() -> WindowPlugin {
     WindowPlugin {
         primary_window: Some(Window {
             title: "MicroToys".into(),
+            // On the web, draw into the page's canvas and fit the window it sits in.
+            #[cfg(target_arch = "wasm32")]
+            canvas: Some("#game".into()),
+            #[cfg(target_arch = "wasm32")]
+            fit_canvas_to_parent: true,
+            #[cfg(target_arch = "wasm32")]
+            prevent_default_event_handling: true,
             resolution: env("MICROTOYS_RES")
                 .and_then(|r| {
                     let (w, h) = r.split_once('x')?;
@@ -25,12 +32,15 @@ pub fn window_plugin() -> WindowPlugin {
 pub struct WindowIconPlugin;
 
 impl Plugin for WindowIconPlugin {
-    fn build(&self, app: &mut App) {
+    fn build(&self, #[allow(unused_variables)] app: &mut App) {
+        // The browser tab has its own icon (see `web/template.html`).
+        #[cfg(not(target_arch = "wasm32"))]
         app.add_systems(Update, set_window_icon);
     }
 }
 
 /// Sets the window icon once the OS window exists.
+#[cfg(not(target_arch = "wasm32"))]
 fn set_window_icon(mut done: Local<bool>) {
     if *done {
         return;

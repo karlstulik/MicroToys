@@ -38,11 +38,22 @@ fn cli_seed() -> Option<u64> {
     None
 }
 
+/// A seed from the clock (the JS clock in the browser, where `SystemTime` is unavailable).
+#[cfg(not(target_arch = "wasm32"))]
+fn clock_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn clock_seed() -> u64 {
+    (js_sys::Date::now() * 1000.0) as u64
+}
+
 fn main() {
     // Debug helpers: MICROTOYS_SEED fixes the random map (see `plugins::debug` for the rest).
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(1, |d| d.as_nanos() as u64);
+    let now = clock_seed();
     rand::srand(
         cli_seed()
             .or_else(|| env("MICROTOYS_SEED").and_then(|s| s.parse().ok()))
