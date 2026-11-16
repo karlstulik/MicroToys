@@ -233,8 +233,13 @@ impl Layout {
         // Try a number of random loops and keep the one that ended up with the most interesting
         // big shapes.
         let mut best: Option<Candidate> = None;
+        // Most maps cross over themselves: a jump ramp leaps one stretch over the other.
+        // Crossings are fairly rare and never on a paved (tar) circuit. Most are flat (the two
+        // roads just cross); only some have a jump ramp.
+        let figure8 = !th.paved && rand::gen_range(0, 10) < 2;
+        let ramp = figure8 && rand::gen_range(0, 10) < 3;
         for _ in 0..30 {
-            let path = random_loop(wiggles.clone());
+            let path = random_loop(wiggles.clone(), figure8);
             let (entries, score) = plan(&path);
             let has_start = entries.iter().any(
                 |e| matches!(e, Entry::Single(i) if is_straight(&path, *i) && path[*i].1 == BOTTOM),
@@ -246,7 +251,7 @@ impl Layout {
         let (path, entries, _) = best.unwrap_or_else(|| {
             // Fallback: a plain loop of single pieces with a straight along the bottom row.
             let path = loop {
-                let path = random_loop(wiggles.clone());
+                let path = random_loop(wiggles.clone(), figure8);
                 if (0..path.len()).any(|i| is_straight(&path, i) && path[i].1 == BOTTOM) {
                     break path;
                 }
@@ -255,6 +260,8 @@ impl Layout {
             (path, entries, 0)
         });
         let mut parts: Vec<Part> = entries.iter().map(|e| build_part(&path, e)).collect();
+        let cross = crossing_cell(&path)
+            .map(|c| vec2(c.0 as f32 + 0.5, c.1 as f32 + 0.5) * PIECE as f32);
 
         // The start line goes on a random plain straight along the bottom row of the map (nearest
         // the camera); rotate the loop so it comes first.
@@ -295,6 +302,16 @@ impl Layout {
         }
         parts[0].surface = Surface::Asphalt; // the start piece is always paved
         parts[m - 1].surface = Surface::Asphalt;
+        // Both roads through a crossing share the ground there, and it is always dirt (never tar).
+        if let Some(x) = cross {
+            let cell = ((x.x / PIECE as f32) as i32, (x.y / PIECE as f32) as i32);
+            for part in parts.iter_mut().filter(|p| {
+                p.cells.len() == 1
+                    && (p.cells[0].0 - cell.0).abs() + (p.cells[0].1 - cell.1).abs() <= 1
+            }) {
+                part.surface = Surface::Dirt;
+            }
+        }
 
         // Which shape owns each grid cell, and which cells hold a pit lane.
         let mut owner: Vec<Vec<Option<usize>>> = vec![vec![None; COLS]; ROWS];
@@ -308,7 +325,7 @@ impl Layout {
 
         // One smooth road laid on the land.
         let mut land = Land::new();
-        let road = build_road(&parts, &mut land);
+        let road = build_road(&parts, &mut land, cross, ramp);
         Layout {
             theme: ti,
             parts,
@@ -380,11 +397,34 @@ impl Track {
     /// None to search the whole map). Following the road from where a car was, instead of taking
     /// whichever bit of road is closest, stops cars jumping across to another part of the circuit
     /// that runs alongside (straight through the barriers between them).
-    pub fn follow(&self, p: Vec2, seg: Option<usize>) -> usize {
-        match seg {
-            Some(s) => self.road.nearest_from(p, s, 16).1,
-            None => self.road.nearest(p).1,
+    ///
+    /// At a crossing a car may turn onto the other road (even to drive it the wrong way): once it
+    /// is clearly closer to, or heading along, the other road, it follows that one instead.
+    pub fn follow(&self, p: Vec2, seg: Option<usize>, heading: Vec2) -> usize {
+        let Some(s) = seg else {
+            return self.road.nearest(p).1;
+        };
+        let (d, i, _) = self.road.nearest_from(p, s, 16);
+        if self.road.cross.is_some_and(|x| p.distance(x) < 90.0) {
+            // The nearest bit of the other road (a stretch far from this one round the lap).
+            let n = self.road.n();
+            let other = self
+                .road
+                .cross_near
+                .iter()
+                .copied()
+                .filter(|&k| ((k + n - i) % n).min((i + n - k) % n) > 40)
+                .map(|k| (self.road.seg_dist(p, k).0, k))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((dg, ig)) = other {
+                let aligned = heading.dot(self.direction(ig)).abs()
+                    > heading.dot(self.direction(i)).abs() + 0.3;
+                if dg + 8.0 < d || (dg < 70.0 && aligned) {
+                    return ig;
+                }
+            }
         }
+        i
     }
 
     /// Closest point on segment `seg` and its neighbours: (distance, point, segment, t).
@@ -405,7 +445,32 @@ impl Track {
     /// `seg` (from `follow`). Returns the corrected position and, if the car hit the wall, the
     /// road's direction there.
     pub fn constrain(&self, p: Vec2, wall: f32, seg: usize) -> (Vec2, Option<Vec2>) {
+        // Inside the crossing itself there are no barriers: cars can go any way.
+        if self.road.cross.is_some_and(|x| (p - x).abs().max_element() < 66.0) {
+            return (p, None);
+        }
         let (d, q, i, t) = self.nearest_on(p, seg);
+        // Beside a pit straight the barrier is open: cars may drive out into the pit lane. A low
+        // pit wall runs along the middle of it, so they get in and out near the ends.
+        let side = self.road.pit_side[i];
+        if side != 0.0 {
+            let nrm = self.road.lerp_nrm(i, t);
+            let s = (p - q).dot(nrm) * side;
+            if s > 0.0 {
+                let out = self.road.pit_out[i];
+                let (lo, hi) = match (self.road.pit_wall[i], s < PIT_WALL) {
+                    (true, true) => (0.0, PIT_WALL - 4.0),
+                    (true, false) => (PIT_WALL + 4.0, out),
+                    _ => (0.0, out),
+                };
+                let s2 = s.clamp(lo, hi.max(lo));
+                return if s2 != s {
+                    (p - nrm * side * (s - s2), Some(vec2(nrm.y, -nrm.x)))
+                } else {
+                    (p, None)
+                };
+            }
+        }
         let wall = wall * self.road.hw_at(i, t) / ROAD_HALF; // the lane narrows with the road
         if d > wall {
             let nrm = self.road.lerp_nrm(i, t);
@@ -413,6 +478,12 @@ impl Track {
         } else {
             (p, None)
         }
+    }
+
+    /// The direction of travel along the road at segment `seg` (unit vector).
+    pub fn direction(&self, seg: usize) -> Vec2 {
+        let n = self.road.n();
+        (self.road.pos[(seg + 1) % n] - self.road.pos[seg]).normalize_or_zero()
     }
 
     /// How far either side of the centre line a car can drive at `p` before it meets the barrier.
@@ -559,6 +630,96 @@ mod tests {
                 "seed {seed}: waypoints start at the line"
             );
         }
+    }
+
+    /// No paved circuit ever crosses itself, and the roads at a crossing are dirt.
+    #[test]
+    fn crossings_are_dirt_only() {
+        let _guard = rand::test_lock();
+        let mut crossings = 0;
+        for seed in 1..=150u64 {
+            rand::srand(seed);
+            let layout = Layout::random();
+            let has_cross = layout.road.no_wall.iter().any(|&w| w);
+            if has_cross {
+                crossings += 1;
+                assert!(!THEMES[layout.theme].paved, "seed {seed}: crossing on a tar circuit");
+            }
+        }
+        assert!(crossings >= 5, "only {crossings} of 150 maps cross themselves");
+        assert!(crossings < 60, "{crossings} of 150 maps cross themselves: too common");
+    }
+
+    /// A figure-8 map has exactly one crossing, with a trench in the horizontal road and ramps
+    /// either side; the other road runs along the trench floor at the same height. A plain loop
+    /// has no ramps at all.
+    #[test]
+    fn crossings_have_a_jump_ramp() {
+        let _guard = rand::test_lock();
+        let mut crossings = 0;
+        for seed in 1..=150u64 {
+            rand::srand(seed);
+            let layout = Layout::random();
+            let r = &layout.road;
+            let n = r.n();
+            if !r.gap.iter().any(|&g| g) {
+                assert!(r.lift.iter().all(|&l| l == 0.0), "seed {seed}: ramp without a trench");
+                continue;
+            }
+            crossings += 1;
+            assert!(!THEMES[layout.theme].paved, "seed {seed}: ramp on a paved circuit");
+            let hub = (0..n).filter(|&i| r.gap[i]).collect::<Vec<_>>();
+            let mid = hub[hub.len() / 2];
+            // The road below passes through the middle of the trench at the trench floor height.
+            let (d, k, _) = r.nearest(r.pos[mid] + vec2(0.0, 30.0));
+            assert!(d < 10.0, "seed {seed}: no road below the trench ({d} away)");
+            assert!(
+                (r.h[k] - r.h[mid]).abs() < 4.0,
+                "seed {seed}: trench floor {} but road below at {}",
+                r.h[mid],
+                r.h[k]
+            );
+            // Ramps lift the road to RAMP_H right next to the trench.
+            let top = r.lift.iter().copied().fold(0.0, f32::max);
+            assert!(top > RAMP_H * 0.9, "seed {seed}: ramps only {top} high");
+        }
+        assert!(crossings >= 3, "only {crossings} of 150 maps have a jump ramp");
+        assert!(crossings < 50, "{crossings} of 150 maps have a jump ramp: too common");
+    }
+
+    /// Beside a pit straight the barrier is open: a car can reach the pit lane through the gaps at
+    /// the ends but not through the pit wall along the middle.
+    #[test]
+    fn pit_lane_is_reachable_but_walled() {
+        let _guard = rand::test_lock();
+        let mut found = 0;
+        for seed in 1..=30u64 {
+            rand::srand(seed);
+            let t = Track::generate();
+            let r = &t.road;
+            let n = r.n();
+            let Some(mid) = (0..n).find(|&i| {
+                (0..7).all(|k| r.pit_wall[(i + k) % n] && r.pit_side[(i + k) % n] != 0.0)
+            }) else {
+                continue;
+            };
+            found += 1;
+            let mid = (mid + 3) % n;
+            let side = r.pit_side[mid];
+            let at = |s: f32| r.pos[mid] + r.nrm[mid] * side * s;
+            // Lane side of the wall: free. Road side: stopped at the wall. Far side: normal barrier.
+            assert!(t.constrain(at(120.0), 40.0, mid).1.is_none(), "seed {seed}: lane blocked");
+            assert!(t.constrain(at(88.0), 40.0, mid).1.is_some(), "seed {seed}: wall missing");
+            assert!(t.constrain(at(-60.0), 40.0, mid).1.is_some(), "seed {seed}: far barrier");
+            // At the ends the lane opens onto the road.
+            let end = (0..r.n())
+                .find(|&i| r.pit_side[i] != 0.0 && !r.pit_wall[i] && r.pit_out[i] > 135.0)
+                .unwrap();
+            let s = r.pit_side[end];
+            let p = r.pos[end] + r.nrm[end] * s * 95.0;
+            assert!(t.constrain(p, 40.0, end).1.is_none(), "seed {seed}: no way into the pits");
+        }
+        assert!(found > 0, "no pit straight in 30 maps");
     }
 
     #[test]

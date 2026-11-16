@@ -145,8 +145,25 @@ pub(super) fn build_road_meshes(
 
     for i in 0..n {
         let j = (i + 1) % n;
-        // Road top, reaching just under the barriers so no gap can show.
         let (hi, hj) = (road.hw[i], road.hw[j]);
+        // The trench of a jump: no road across it, just a cliff down to the road below.
+        if road.gap[i] != road.gap[j] {
+            let (bank, floor) = if road.gap[i] { (j, i) } else { (i, j) };
+            let drop = road.h[bank] - road.h[floor];
+            let hw = road.hw[bank];
+            let wall = [
+                at(bank, -hw, 0.0),
+                at(bank, hw, 0.0),
+                at(bank, hw, -drop),
+                at(bank, -hw, -drop),
+            ];
+            let soil = c(th.soil.0 as u8, th.soil.1 as u8, th.soil.2 as u8);
+            plain.poly(&wall, shade(soil, 0.8));
+        }
+        if road.gap[i] || road.gap[j] {
+            continue;
+        }
+        // Road top, reaching just under the barriers so no gap can show.
         let top = [
             at(i, -hi - 2.0, 0.0),
             at(i, hi + 2.0, 0.0),
@@ -170,8 +187,9 @@ pub(super) fn build_road_meshes(
         const SCUFF: f32 = 2.5; // height of the dark, scuffed band along the bottom
         for (s, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let (wi, wj) = (widths[s][i], widths[s][j]);
-            if wi.max(wj) < 1.5 {
-                continue; // squeezed out entirely between two stretches
+            let open = road.pit_side[i] == side || road.pit_side[j] == side;
+            if wi.max(wj) < 1.5 || road.no_wall[i] || road.no_wall[j] || open {
+                continue; // squeezed out between two stretches, or in the way of a jump
             }
             // The rounded top shrinks with a barrier squeezed narrower than usual.
             let ridge = RIDGE * (wi.min(wj) / BARRIER).clamp(0.3, 1.0);
@@ -213,8 +231,8 @@ pub(super) fn build_road_meshes(
             // The outer face reaches below the land so it always meets the ground.
             plain.poly(
                 &[
-                    at(i, bi, -8.0),
-                    at(j, bj, -8.0),
+                    at(i, bi, -8.0 - road.lift[i]),
+                    at(j, bj, -8.0 - road.lift[j]),
                     at(j, bj, WALL_H),
                     at(i, bi, WALL_H),
                 ],

@@ -5,6 +5,15 @@ use super::*;
 /// Tallest dirt lump on the road (also the headroom kept above the road so lumps stay on screen).
 pub(super) const MOUND_H_MAX: f32 = 48.0;
 
+/// Where the circuit crosses itself, the horizontal stretch climbs a ramp, leaps over the other
+/// road (which runs along the floor of a trench) and lands on a matching ramp beyond it. The
+/// trench is `GAP_HALF` either side of the crossing, each ramp is `RAMP_LEN` long and `RAMP_H` high.
+pub(super) const GAP_HALF: f32 = 54.0;
+pub(super) const RAMP_LEN: f32 = 100.0;
+pub(super) const RAMP_H: f32 = 34.0;
+/// Lumps, puddles and mud keep this far from a crossing.
+const CROSS_CLEAR: f32 = 240.0;
+
 /// A heap of earth lying on a dirt road, to be driven over (or round). It slopes up for `len`
 /// pixels behind its crest at `c` (in the direction of travel `dir`), then drops away abruptly,
 /// throwing cars into the air. Across the road it covers `hw` either side of `c` and falls away
@@ -122,7 +131,31 @@ pub(super) struct Road {
     pub(super) mud: Vec<Puddle>,
     /// Heaps of earth on dirt stretches (raise the road under them).
     pub(super) lumps: Vec<Lump>,
+    /// How far a jump ramp raises each sample above the ground (0 away from a crossing).
+    pub(super) lift: Vec<f32>,
+    /// Samples inside the trench of a jump: no road surface is drawn there (the other road runs
+    /// along the floor).
+    pub(super) gap: Vec<bool>,
+    /// Samples whose barriers are left out because a jump ramp or the other road is in the way.
+    pub(super) no_wall: Vec<bool>,
+    /// Beside a pit straight: which side (+1 = the +normal side, -1 = the other, 0 = neither) has
+    /// no barrier and opens onto the pit lane.
+    pub(super) pit_side: Vec<f32>,
+    /// Where the circuit crosses itself, if it does (cars may switch roads here).
+    pub(super) cross: Option<Vec2>,
+    /// The road samples near the crossing (both roads), for quick lookups there.
+    pub(super) cross_near: Vec<usize>,
+    /// How far out from the centre line a car may drive there (narrowing to the lane at both
+    /// ends, so cars funnel in and out), and whether the pit wall stands there.
+    pub(super) pit_out: Vec<f32>,
+    pub(super) pit_wall: Vec<bool>,
 }
+
+/// Distance from the centre line of the pit wall and the outer edge of the pit lane.
+pub(super) const PIT_WALL: f32 = 90.0;
+pub(super) const PIT_LANE_OUT: f32 = 154.0;
+/// The pit wall stops this far from each end of a pit straight; the lane opens up over this length.
+pub(super) const PIT_FUNNEL: f32 = 72.0;
 
 impl Road {
     pub(super) fn n(&self) -> usize {
@@ -245,8 +278,14 @@ impl Road {
 }
 
 /// Join all the shapes' centre lines, resample evenly, smooth out the joins between shapes and lay
-/// the result on the land.
-pub(super) fn build_road(parts: &[Part], land: &mut Land) -> Road {
+/// the result on the land. `cross` is the world position of a crossing, if the loop has one;
+/// `ramp` says whether one road jumps the other (otherwise they just cross at one level).
+pub(super) fn build_road(
+    parts: &[Part],
+    land: &mut Land,
+    cross: Option<Vec2>,
+    ramp: bool,
+) -> Road {
     // 1. One dense polyline, remembering which shape each point came from.
     let mut dense: Vec<(Vec2, usize, f32)> = vec![];
     for (pi, part) in parts.iter().enumerate() {
@@ -330,6 +369,40 @@ pub(super) fn build_road(parts: &[Part], land: &mut Land) -> Road {
         let old = h.clone();
         for i in 0..n {
             h[i] = 0.5 * old[i] + 0.25 * (old[(i + n - 1) % n] + old[(i + 1) % n]);
+        }
+    }
+    // The two roads through a crossing: `over` is the horizontal one (it jumps), `under` the
+    // vertical one (it runs along the trench floor). Both start from the same ground height.
+    let near = |i: usize, x: Vec2| pos[i].distance(x);
+    let over: Vec<usize> = cross.map_or(vec![], |x| {
+        (0..n)
+            .filter(|&i| {
+                nrm[i].y.abs() > 0.9
+                    && (pos[i].y - x.y).abs() < 10.0
+                    && (pos[i].x - x.x).abs() <= GAP_HALF + RAMP_LEN + 6.0
+            })
+            .collect()
+    });
+    let under: Vec<usize> = cross.map_or(vec![], |x| {
+        (0..n)
+            .filter(|&i| {
+                nrm[i].x.abs() > 0.9
+                    && (pos[i].x - x.x).abs() < 10.0
+                    && (pos[i].y - x.y).abs() <= ROAD_HALF + BARRIER + 6.0
+            })
+            .collect()
+    });
+    let hub = |set: &[usize], x: Vec2| set.iter().copied().min_by(|&a, &b| near(a, x).total_cmp(&near(b, x)));
+    let hubs = cross.and_then(|x| Some((hub(&over, x)?, hub(&under, x)?)));
+    if let (Some(x), Some((ia, ib))) = (cross, hubs) {
+        let floor = 0.5 * (h[ia] + h[ib]);
+        for &i in &over {
+            if (pos[i].x - x.x).abs() < GAP_HALF + 16.0 {
+                h[i] = floor;
+            }
+        }
+        for &i in &under {
+            h[i] = floor;
         }
     }
     let buckets = Buckets::new(&pos);
@@ -439,7 +512,11 @@ pub(super) fn build_road(parts: &[Part], land: &mut Land) -> Road {
     //       tarmac, corners or vertical roads), often several in a row.
     let loose = |k: usize| matches!(parts[part[k]].surface, Surface::Dirt | Surface::Mud);
     let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
+    let by_crossing = |i: usize| cross.is_some_and(|x| pos[i].distance(x) < CROSS_CLEAR);
     let straight_run = |i: usize| {
+        if by_crossing(i) {
+            return false;
+        }
         let d0 = dir(i);
         // Lumps are only ever driven horizontally across the screen (left or right), so the
         // profile is seen from the side; never on a stretch running up or down the screen.
@@ -546,7 +623,8 @@ pub(super) fn build_road(parts: &[Part], land: &mut Land) -> Road {
         if puddles.len() >= 10 {
             break;
         }
-        if part[i] == 0 || part[(i + 12) % n] == 0 || part[(i + n - 12) % n] == 0 {
+        if part[i] == 0 || part[(i + 12) % n] == 0 || part[(i + n - 12) % n] == 0 || by_crossing(i)
+        {
             continue;
         }
         if !(loose(i) && loose((i + 12) % n) && loose((i + n - 12) % n)) {
@@ -593,7 +671,8 @@ pub(super) fn build_road(parts: &[Part], land: &mut Land) -> Road {
         if mud.len() >= 10 {
             break;
         }
-        if part[i] == 0 || part[(i + 14) % n] == 0 || part[(i + n - 14) % n] == 0 {
+        if part[i] == 0 || part[(i + 14) % n] == 0 || part[(i + n - 14) % n] == 0 || by_crossing(i)
+        {
             continue;
         }
         if !(loose(i) && loose((i + 14) % n) && loose((i + n - 14) % n)) {
@@ -617,8 +696,63 @@ pub(super) fn build_road(parts: &[Part], land: &mut Land) -> Road {
         });
     }
 
+    //    f) The jump at a crossing: ramps up to the trench either side, and the trench floor
+    //       level with the road below. Added last so nothing above flattens it.
+    let mut lift = vec![0.0f32; n];
+    let mut gap = vec![false; n];
+    let mut no_wall = vec![false; n];
+    if let (Some(x), Some((_, ib))) = (cross, hubs) {
+        let floor = h[ib];
+        for &i in &over {
+            let ax = (pos[i].x - x.x).abs();
+            if !ramp {
+                // A flat crossing: no barriers where the two roads run into each other.
+                no_wall[i] = ax < ROAD_HALF + BARRIER + 4.0;
+            } else if ax < GAP_HALF {
+                gap[i] = true;
+                no_wall[i] = true;
+                h[i] = floor;
+            } else {
+                let u = 1.0 - (ax - GAP_HALF) / RAMP_LEN;
+                lift[i] = RAMP_H * u.clamp(0.0, 1.0).powf(1.4);
+                h[i] += lift[i];
+            }
+        }
+        // The road below has no barriers where the ramps cross it.
+        for &i in &under {
+            no_wall[i] = (pos[i].y - x.y).abs() < ROAD_HALF + BARRIER + 4.0;
+        }
+    }
+
+    //    g) Pit straights: open the barrier on the pit side.
+    let mut pit_side = vec![0.0f32; n];
+    let mut pit_out = vec![0.0f32; n];
+    let mut pit_wall = vec![false; n];
+    for i in 0..n {
+        let p = &parts[part[i]];
+        if p.style == Style::Pit {
+            let (a, len) = (local[i], p.length());
+            let ends = a.min(len - a).max(0.0);
+            pit_side[i] = p.pit_side;
+            pit_out[i] = 40.0
+                + (PIT_LANE_OUT - 40.0) * ease((ends / PIT_FUNNEL).clamp(0.0, 1.0));
+            pit_wall[i] = ends >= PIT_FUNNEL;
+        }
+    }
+
     let surface = part.iter().map(|&p| parts[p].surface).collect();
+    let cross_near = cross.map_or(vec![], |x| {
+        (0..n).filter(|&i| pos[i].distance(x) < 200.0).collect()
+    });
     Road {
+        cross,
+        cross_near,
+        pit_side,
+        pit_out,
+        pit_wall,
+        lift,
+        gap,
+        no_wall,
         pos,
         nrm,
         h,

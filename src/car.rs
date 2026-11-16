@@ -177,6 +177,8 @@ pub struct Car {
     pub upgrades: Upgrades,
     /// Next waypoint index to reach. Reaching waypoint 0 completes a lap.
     pub next_wp: usize,
+    /// How long the car has been driving against the flow of the circuit (builds up and fades).
+    pub wrong_way_t: f32,
     pub lap: u32,
     pub place: Option<usize>, // 1-based finishing position
     /// Nitro left, in seconds of burn. Only drains while the boost is being held.
@@ -233,6 +235,7 @@ impl Car {
             is_player,
             upgrades,
             next_wp: 1,
+            wrong_way_t: 0.0,
             lap: 0,
             place: None,
             nitro_fuel: (3 + upgrades.nitro) as f32 * (1.5 + 0.25 * upgrades.boost as f32),
@@ -358,7 +361,8 @@ impl Car {
             top *= 0.45 + 0.08 * susp; // verge drag
         }
 
-        let seg = track.follow(self.pos, self.seg);
+        let facing = vec2(self.angle.cos(), self.angle.sin());
+        let seg = track.follow(self.pos, self.seg, facing);
         let ground_before = track.height_on(self.pos, seg);
         if !self.air {
             if self.speed > top {
@@ -398,11 +402,19 @@ impl Car {
 
         // Barriers: can't leave the lane. Hitting one costs speed and turns the car to slide
         // along it rather than stopping it dead.
-        let seg = track.follow(self.pos, Some(seg));
+        let facing = vec2(self.angle.cos(), self.angle.sin());
+        let seg = track.follow(self.pos, Some(seg), facing);
         let (p, wall) = track.constrain(self.pos, track.half_width - 2.0, seg);
         self.pos = p;
-        let seg = track.follow(self.pos, Some(seg));
+        let seg = track.follow(self.pos, Some(seg), facing);
         self.seg = Some(seg);
+        // Wrong way: moving along the road against its direction.
+        let heading = vec2(self.angle.cos(), self.angle.sin());
+        if self.speed > 15.0 && heading.dot(track.direction(seg)) < -0.15 {
+            self.wrong_way_t += dt;
+        } else {
+            self.wrong_way_t = (self.wrong_way_t - 2.0 * dt).max(0.0);
+        }
         if let Some(along) = wall.filter(|_| !self.air) {
             self.speed *= 1.0 - 1.5 * dt * (1.0 - 0.15 * self.upgrades.armor as f32);
             let heading = vec2(self.angle.cos(), self.angle.sin());
@@ -474,8 +486,17 @@ impl Car {
         let finish_dir = (track.points[1] - track.points[0]).normalize_or_zero();
         for k in 0..look {
             let wp = (self.next_wp + k) % n;
-            let past_line = wp != 0 || (self.pos - track.points[0]).dot(finish_dir) >= 0.0;
+            // (and only when driving the right way over it: a wrong-way car never finishes a lap)
+            let heading = vec2(self.angle.cos(), self.angle.sin());
+            let past_line = wp != 0
+                || ((self.pos - track.points[0]).dot(finish_dir) >= 0.0
+                    && heading.dot(finish_dir) > 0.0);
             let d = self.pos.distance(track.points[wp]);
+            // Waypoints only count when driving the right way past them.
+            let flow = track.points[(wp + 1) % n] - track.points[(wp + n - 1) % n];
+            if heading.dot(flow.normalize_or_zero()) < -0.2 {
+                continue;
+            }
             // AI drivers also count a waypoint they swept past wide of it on a broad bit of road.
             let swept = !self.is_player && d < 2.0 * WAYPOINT_RADIUS && {
                 let dir = track.points[(wp + 1) % n] - track.points[(wp + n - 1) % n];
@@ -493,6 +514,11 @@ impl Car {
                 self.next_wp = (self.next_wp + 1) % n;
             }
         }
+    }
+
+    /// True once the car has been driving the wrong way for a moment (show a warning).
+    pub fn wrong_way(&self) -> bool {
+        self.wrong_way_t > 0.35
     }
 
     /// Bounce the body on its springs over the wheels. The road kicks it when its height changes
@@ -1898,13 +1924,13 @@ mod tests {
         );
     }
 
-    /// Every style of driver gets round, even in a pack (seeds 1 and 7 once left a car stalled
-    /// on a steep climb).
+    /// Every style of driver gets round, even in a pack (seed 7 once left a car stalled on a
+    /// steep climb; seeds 3 and 8 make figure-8 tracks, so cars leap the crossing).
     #[test]
     fn every_personality_finishes_in_traffic() {
         let _guard = rand::test_lock();
         use Personality::*;
-        for seed in [1u64, 7] {
+        for seed in [3u64, 7, 8] {
             let grid = [
                 (0.9, Jammin),
                 (0.9, Steady),
@@ -1916,6 +1942,94 @@ mod tests {
                 assert!(t.is_finite(), "seed {seed}: {p:?} never finished");
             }
         }
+    }
+
+    /// At a crossing the horizontal road jumps the other one: a car driving flat out over the
+    /// ramps leaves the ground above the crossing and lands on the far side.
+    #[test]
+    fn cars_leap_the_crossing() {
+        let _guard = rand::test_lock();
+        let mut jumps = 0;
+        for seed in 1..=80u64 {
+            rand::srand(seed);
+            let track = Track::generate();
+            let pts = &track.points;
+            let n = pts.len();
+            // The crossing: two waypoints almost on top of each other, far apart round the lap.
+            let Some((a, b)) = (0..n)
+                .flat_map(|i| (i + 20..n).map(move |j| (i, j)))
+                .find(|&(i, j)| pts[i].distance(pts[j]) < 25.0 && n - j + i > 20)
+            else {
+                continue;
+            };
+            let horizontal = |k: usize| (pts[(k + 1) % n] - pts[(k + n - 1) % n]).normalize().x.abs() > 0.9;
+            let k = if horizontal(a) { a } else { b };
+            assert!(horizontal(k), "seed {seed}: neither road at the crossing is horizontal");
+            let cross = pts[k];
+            let dir = (pts[(k + 1) % n] - pts[(k + n - 1) % n]).normalize();
+            // (start on the straight cell just before the ramp, already at speed)
+            let mut c = car_at(cross - dir * 175.0, dir.y.atan2(dir.x));
+            c.speed = 280.0;
+            let (mut flew, mut past) = (false, false);
+            for _ in 0..60 * 8 {
+                c.update(1.0 / 60.0, 1.0, 0.0, &track);
+                let along = (c.pos - cross).dot(dir);
+                flew |= c.air && along.abs() < 80.0;
+                past |= along > 100.0;
+            }
+            assert!(past, "seed {seed}: car never got across the crossing");
+            // At the crossing a car can turn onto the other road instead of being kept on its own.
+            let mut t = car_at(cross, dir.y.atan2(dir.x));
+            t.speed = 120.0;
+            let mut ramp = false;
+            for _ in 0..180 {
+                let heading = vec2(t.angle.cos(), t.angle.sin());
+                if heading.dot(dir) < 0.15 {
+                    break;
+                }
+                t.update(1.0 / 60.0, 1.0, 1.0, &track);
+                ramp |= t.air;
+            }
+            for _ in 0..90 {
+                t.update(1.0 / 60.0, 1.0, 0.0, &track);
+                ramp |= t.air;
+            }
+            let off = (t.pos - cross).dot(vec2(-dir.y, dir.x)).abs();
+            // (a ramp crossing is exempt: the trench walls throw a car into the air if it turns)
+            assert!(
+                ramp || off > 100.0,
+                "seed {seed}: car could not turn onto the other road ({off})"
+            );
+            jumps += usize::from(flew);
+        }
+        assert!(jumps > 0, "no car ever left the ground over a crossing");
+    }
+
+    /// Driving against the flow gets a warning, and never counts a lap, even over the line.
+    #[test]
+    fn wrong_way_warns_and_never_finishes_a_lap() {
+        let _guard = rand::test_lock();
+        rand::srand(2);
+        let track = Track::generate();
+        let p0 = track.points[0];
+        let dir = (track.points[1] - p0).normalize();
+        let mut c = car_at(p0 + dir * 60.0, (-dir).y.atan2((-dir).x));
+        c.speed = 150.0;
+        c.next_wp = 0; // as if about to finish the lap
+        let mut warned = false;
+        for _ in 0..90 {
+            c.update(1.0 / 60.0, 1.0, 0.0, &track);
+            warned |= c.wrong_way();
+        }
+        assert!(warned, "no wrong-way warning");
+        assert_eq!(c.lap, 0, "a wrong-way car finished a lap");
+        // Facing the right way, the same car does not warn.
+        let mut ok = car_at(p0 - dir * 60.0, dir.y.atan2(dir.x));
+        ok.speed = 150.0;
+        for _ in 0..30 {
+            ok.update(1.0 / 60.0, 1.0, 0.0, &track);
+        }
+        assert!(!ok.wrong_way());
     }
 
     #[test]

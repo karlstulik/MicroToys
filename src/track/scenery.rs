@@ -285,7 +285,7 @@ fn windows(out: &mut Builder, r: &Rect, z0: f32, z1: f32, seed: usize) {
         let mut z = z0 + 5.0;
         while z + 5.0 < z1 {
             for k in 0..cols {
-                let lit = h2(seed + wi * 7 + row * 31, k * 13 + 5) < 0.28;
+                let lit = h2(seed.wrapping_add(wi * 7 + row * 31), k * 13 + 5) < 0.28;
                 let col = if lit {
                     c8(255, 226, 140)
                 } else {
@@ -648,7 +648,14 @@ impl<'a> Planner<'a> {
                 k += 1;
             }
             // The pit wall between the road and the lane, with timing stands on it.
-            let wallr = Rect::new(pt(len / 2.0, 90.0), d, s, (len - 44.0) / 2.0, 1.5);
+            // (it stops short of both ends, where cars drive in and out of the lane)
+            let wallr = Rect::new(
+                pt(len / 2.0, 90.0),
+                d,
+                s,
+                (len - 2.0 * super::road::PIT_FUNNEL) / 2.0,
+                1.5,
+            );
             self.place(
                 wallr,
                 Prop::Strip {
@@ -796,7 +803,8 @@ impl<'a> Planner<'a> {
                     let c = (road.pos[i] + road.pos[i + 4]) / 2.0
                         + out * (road.hw[i + 2] + BARRIER + 3.5);
                     let r = Rect::new(c, vec2(-out.y, out.x), out, 15.0, 1.2);
-                    if self.fits(hgt, &r, 7.0, 0.0, 0.5) {
+                    // (never across another stretch of road, as at a crossing)
+                    if self.fits(hgt, &r, 7.0, road.hw[i + 2] + BARRIER + 1.0, 0.5) {
                         self.place(
                             r,
                             Prop::Strip {

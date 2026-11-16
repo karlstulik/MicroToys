@@ -239,7 +239,29 @@ impl Game {
                     });
                 }
             }
-            State::Race => {}
+            State::Race => {
+                // Driving against the flow of the circuit: laps will not count until they turn.
+                // (it flashes, so it is hard to miss)
+                if player.wrong_way() && (player.wrong_way_t * 3.0) as i32 % 3 != 2 {
+                    for (dy, col) in [
+                        (3.0, Color::new(0.0, 0.0, 0.0, 0.9)),
+                        (0.0, Color::new(1.0, 0.2, 0.15, 1.0)),
+                    ] {
+                        out.push(Hud::CenterAt {
+                            s: "WRONG WAY!".to_string(),
+                            y: 180.0 + dy,
+                            size: 84.0,
+                            col,
+                        });
+                        out.push(Hud::CenterAt {
+                            s: "Turn around - laps will not count".to_string(),
+                            y: 232.0 + dy,
+                            size: 30.0,
+                            col,
+                        });
+                    }
+                }
+            }
             State::Results => {
                 let by = self.next_btn_y();
                 out.push(Hud::Center {

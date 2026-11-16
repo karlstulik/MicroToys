@@ -60,6 +60,49 @@ pub(super) fn hairpin_line() -> Vec<Vec2> {
     line
 }
 
+/// Round off the corners of a polyline with small curves, each starting at most `reach` before
+/// the corner (and never more than halfway along a side), so angled roads still flow.
+pub(super) fn rounded(pts: &[Vec2], reach: f32) -> Vec<Vec2> {
+    let mut out = vec![pts[0]];
+    for w in pts.windows(3) {
+        let (a, b, c) = (w[0], w[1], w[2]);
+        let t = reach.min(a.distance(b) * 0.5).min(b.distance(c) * 0.5);
+        let (p, q) = (b + (a - b).normalize() * t, b + (c - b).normalize() * t);
+        for k in 0..=8 {
+            let s = k as f32 / 8.0;
+            out.push(p * ((1.0 - s) * (1.0 - s)) + b * (2.0 * s * (1.0 - s)) + q * (s * s));
+        }
+    }
+    out.push(pts[pts.len() - 1]);
+    out
+}
+
+/// Dogleg: like the chicane, but the road cuts across at 45 degrees between two straight bits.
+pub(super) fn dogleg_line() -> Vec<Vec2> {
+    rounded(
+        &[
+            vec2(0.0, 0.5),
+            vec2(1.0, 0.5),
+            vec2(2.0, 1.5),
+            vec2(3.0, 1.5),
+        ],
+        0.5,
+    )
+}
+
+/// Chamfer: a 90 degree turn taken as two 45 degree bends with a diagonal between them.
+pub(super) fn chamfer_line() -> Vec<Vec2> {
+    rounded(
+        &[
+            vec2(0.0, 0.5),
+            vec2(0.55, 0.5),
+            vec2(1.5, 1.45),
+            vec2(1.5, 2.0),
+        ],
+        0.5,
+    )
+}
+
 /// Long straights: the road runs dead straight through several cells in a row.
 pub(super) fn straight3_line() -> Vec<Vec2> {
     vec![vec2(0.0, 0.5), vec2(1.5, 0.5), vec2(3.0, 0.5)]
@@ -69,7 +112,25 @@ pub(super) fn straight4_line() -> Vec<Vec2> {
     vec![vec2(0.0, 0.5), vec2(2.0, 0.5), vec2(4.0, 0.5)]
 }
 
-pub(super) const PATTERNS: [Pattern; 6] = [
+pub(super) const PATTERNS: [Pattern; 8] = [
+    Pattern {
+        name: "dogleg",
+        cells: &[(0, 0), (1, 0), (1, 1), (2, 1)],
+        exit: 0,
+        extra: &[(0, 1), (2, 0)],
+        line: dogleg_line,
+        weight: 2,
+        style: Style::Plain,
+    },
+    Pattern {
+        name: "chamfer",
+        cells: &[(0, 0), (1, 0), (1, 1)],
+        exit: 1,
+        extra: &[(0, 1)],
+        line: chamfer_line,
+        weight: 1,
+        style: Style::Plain,
+    },
     Pattern {
         name: "sweeper",
         cells: &[(0, 0), (1, 0), (1, 1)],
@@ -188,6 +249,13 @@ pub(super) fn plan(path: &[(i32, i32)]) -> (Vec<Entry>, usize) {
     let mut taken: Vec<(i32, i32)> = vec![];
     let mut score = 0;
     let first = rand::gen_range(0, n);
+    // Where the loop crosses itself, the cell and its four neighbours stay plain straights (the
+    // jump ramp goes there).
+    let cross = crossing_cell(path);
+    let locked: Vec<bool> = path
+        .iter()
+        .map(|&c| cross.is_some_and(|x| (c.0 - x.0).abs() + (c.1 - x.1).abs() <= 1))
+        .collect();
 
     for off in 0..n {
         let i = (first + off) % n;
@@ -198,7 +266,10 @@ pub(super) fn plan(path: &[(i32, i32)]) -> (Vec<Entry>, usize) {
         'patterns: for &pi in &order {
             let pat = &PATTERNS[pi];
             let len = pat.cells.len();
-            if n < len + 2 || (0..len).any(|k| member[(i + k) % n]) || rand::gen_range(0, 10) >= 8 {
+            if n < len + 2
+                || (0..len).any(|k| member[(i + k) % n] || locked[(i + k) % n])
+                || rand::gen_range(0, 10) >= 8
+            {
                 continue;
             }
             for mirror in [false, true] {
@@ -337,27 +408,70 @@ pub(super) fn dvec(d: usize) -> Vec2 {
 /// Grid row nearest the camera, where the start line always goes.
 pub(super) const BOTTOM: i32 = ROWS as i32 - 1;
 
-/// Random closed loop of grid cells: start from a rectangle, then push random edges outwards
-/// or inwards into free cells to make it wander.
-pub(super) fn random_loop(wiggles: std::ops::Range<i32>) -> Vec<(i32, i32)> {
+/// The cell a loop passes through twice (where it crosses itself), if any.
+pub(super) fn crossing_cell(path: &[(i32, i32)]) -> Option<(i32, i32)> {
+    (0..path.len())
+        .find(|&i| path[i + 1..].contains(&path[i]))
+        .map(|i| path[i])
+}
+
+/// A figure-8: two rectangular lobes (north-west and south-east of the crossing, or mirrored)
+/// that meet in one cell. The road runs east through the crossing on one pass and north on the
+/// other, so the crossing has two straights at right angles. The south-east lobe reaches the
+/// bottom row, where the start line goes.
+fn figure_eight() -> Vec<(i32, i32)> {
+    let (cols, rows) = (COLS as i32, ROWS as i32);
+    let (cx, cy) = (rand::gen_range(2, cols - 2), rand::gen_range(2, rows - 2));
+    let (x0, y0) = (rand::gen_range(0, cx - 1), rand::gen_range(0, cy - 1));
+    let (x1, y2) = (rand::gen_range(cx + 2, cols), BOTTOM);
+    let mut path = vec![(cx, cy)];
+    path.extend((cx + 1..=x1).map(|x| (x, cy)));
+    path.extend((cy + 1..=y2).map(|y| (x1, y)));
+    path.extend((cx..x1).rev().map(|x| (x, y2)));
+    path.extend((cy + 1..y2).rev().map(|y| (cx, y)));
+    path.push((cx, cy)); // second visit: now heading north
+    path.extend((y0..cy).rev().map(|y| (cx, y)));
+    path.extend((x0..cx).rev().map(|x| (x, y0)));
+    path.extend((y0 + 1..=cy).map(|y| (x0, y)));
+    path.extend((x0 + 1..cx).map(|x| (x, cy)));
+    if rand::gen_range(0, 2) == 0 {
+        path.iter_mut().for_each(|c| c.0 = cols - 1 - c.0);
+    }
+    path
+}
+
+/// Random closed loop of grid cells: start from a rectangle (or a figure-8 that crosses itself),
+/// then push random edges outwards or inwards into free cells to make it wander.
+pub(super) fn random_loop(wiggles: std::ops::Range<i32>, figure8: bool) -> Vec<(i32, i32)> {
     let mut path: Vec<(i32, i32)> = vec![];
-    let (x0, x1, y0, y1) = (0, COLS as i32 - 1, 0, ROWS as i32 - 1);
-    for x in x0..x1 {
-        path.push((x, y0));
+    if figure8 {
+        path = figure_eight();
+    } else {
+        let (x0, x1, y0, y1) = (0, COLS as i32 - 1, 0, ROWS as i32 - 1);
+        for x in x0..x1 {
+            path.push((x, y0));
+        }
+        for y in y0..y1 {
+            path.push((x1, y));
+        }
+        for x in (x0 + 1..=x1).rev() {
+            path.push((x, y1));
+        }
+        for y in (y0 + 1..=y1).rev() {
+            path.push((x0, y));
+        }
     }
-    for y in y0..y1 {
-        path.push((x1, y));
-    }
-    for x in (x0 + 1..=x1).rev() {
-        path.push((x, y1));
-    }
-    for y in (y0 + 1..=y1).rev() {
-        path.push((x0, y));
-    }
+    // Nothing may bend the road at a crossing: leave the crossing cell and its neighbours alone.
+    let keep: Vec<(i32, i32)> = crossing_cell(&path)
+        .map(|x| DIRS.iter().map(|d| (x.0 + d.0, x.1 + d.1)).chain([x]).collect())
+        .unwrap_or_default();
 
     for _ in 0..rand::gen_range(wiggles.start, wiggles.end) {
         let i = rand::gen_range(0, path.len());
         let (a, b) = (path[i], path[(i + 1) % path.len()]);
+        if keep.contains(&a) || keep.contains(&b) {
+            continue;
+        }
         let d = dir_of(a, b);
         let side = if rand::gen_range(0, 2) == 0 { 1 } else { 3 };
         let (ox, oy) = DIRS[(d + side) % 4];

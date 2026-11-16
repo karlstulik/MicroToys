@@ -38,6 +38,8 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue. `main.rs` chains sy
 ## Key concepts
 
 - **Grid track**: map is `COLS`x`ROWS` = 8x7 cells of `PIECE` = 128 px (`SCREEN_W`x`SCREEN_H` = 1024x896). Road shapes (Straight 1 cell, Corner 1, Sweeper 2x2, Chicane 3x2, Hairpin 3x3) are rotated/mirrored into a closed loop. Land texture extends 640 px margin around the screen.
+- **Diagonal pieces**: `dogleg` (3x2, 45° cut-across) and `chamfer` (2x2, 90° turn as two 45° bends) in `track/layout.rs`; their lines are polylines rounded by `rounded()`.
+- **Crossings / jump ramps**: ~60% of maps start from a figure-8 (`layout::figure_eight`) that passes through one cell twice (`crossing_cell`); that cell and its 4 neighbours stay plain straights. In `build_road` the horizontal pass gets ramps (`RAMP_H`/`RAMP_LEN`) and a trench (`GAP_HALF`; `Road::lift`/`gap`/`no_wall`) that cars leap, while the vertical pass runs along the trench floor at the same height. Lumps, puddles and mud keep clear of it.
 - **Scenery is two-phase**: `plan` runs before terrain is finalised (levels ground under big objects); `Scenery::emit` builds meshes afterwards on the final terrain.
 - **Pseudo-3D**: scene is drawn in screen pixels with y flipped; heights via `depth_z`; `FAR_SCALE` = 1.0 (no perspective). `draw_poly` / `draw_poly_shaded` are the polygon primitives.
 - **Surfaces** (`Surface`) affect car speed/grip; suspension, traction and armor upgrades soften penalties.
