@@ -64,6 +64,14 @@ pub(super) fn road_pattern(s: Surface, variant: usize) -> Pixels {
                 }
             })
         }
+        Surface::Snow => {
+            let sp = spots(5);
+            paint(|x, y| match variant {
+                1 if near_spot(&sp, x, y, 2) => rgb((196, 212, 232), 4), // icy patches
+                2 if (x * 3 + y * 5) % 17 == 0 => rgb((170, 184, 205), 4), // tyre scuffs
+                _ => rgb((232, 238, 246), 5),
+            })
+        }
         Surface::Asphalt => paint(|x, y| {
             let crack = variant == 1
                 && ((x as i32 - y as i32 * 2 + 20).rem_euclid(37) == 0 || x == y && y > 10);
@@ -92,6 +100,12 @@ pub(super) struct Theme {
     pub(super) water: (f32, f32, f32),
     /// A proper racetrack: all asphalt, clean edges, no mud, sand or puddles.
     pub(super) paved: bool,
+    /// The only bend shapes (by pattern name) this map's circuits use, so each theme has its own
+    /// character. Straights are always allowed.
+    pub(super) shapes: &'static [&'static str],
+    /// The road surfaces this map's circuits use (the first is the starting one), so each theme
+    /// has its own feel. The start line is always asphalt.
+    pub(super) surfaces: &'static [Surface],
 }
 
 pub(super) const THEMES: [Theme; 5] = [
@@ -107,6 +121,8 @@ pub(super) const THEMES: [Theme; 5] = [
         stripe_b: (240, 240, 240),
         water: (0.2, 0.45, 0.7),
         paved: false,
+        shapes: &["sweeper", "chicane"],
+        surfaces: &[Surface::Dirt, Surface::Mud],
     },
     // Racetrack
     Theme {
@@ -120,6 +136,8 @@ pub(super) const THEMES: [Theme; 5] = [
         stripe_b: (245, 245, 245),
         water: (0.2, 0.45, 0.7),
         paved: true,
+        shapes: &["sweeper", "hairpin"],
+        surfaces: &[Surface::Asphalt],
     },
     // Desert
     Theme {
@@ -133,6 +151,8 @@ pub(super) const THEMES: [Theme; 5] = [
         stripe_b: (245, 235, 210),
         water: (0.15, 0.55, 0.6),
         paved: false,
+        shapes: &["dogleg", "sweeper"],
+        surfaces: &[Surface::Sand, Surface::Dirt],
     },
     // Snow
     Theme {
@@ -146,6 +166,8 @@ pub(super) const THEMES: [Theme; 5] = [
         stripe_b: (245, 245, 250),
         water: (0.35, 0.6, 0.85),
         paved: false,
+        shapes: &["chamfer", "hairpin"],
+        surfaces: &[Surface::Snow, Surface::Dirt],
     },
     // Autumn
     Theme {
@@ -159,6 +181,8 @@ pub(super) const THEMES: [Theme; 5] = [
         stripe_b: (235, 225, 200),
         water: (0.25, 0.4, 0.5),
         paved: false,
+        shapes: &["chicane", "dogleg"],
+        surfaces: &[Surface::Dirt, Surface::Asphalt],
     },
 ];
 
@@ -311,13 +335,6 @@ pub(super) fn paint_map(
                                 && (along + signed.abs() * 0.9).rem_euclid(56.0) < 7.0 =>
                         {
                             c = [235, 235, 205, 255]
-                        }
-                        Style::Rumble
-                            if along > len * 0.3
-                                && along < len * 0.7
-                                && (along / 6.0) as i32 % 2 == 0 =>
-                        {
-                            c = scale_px(c, 0.55)
                         }
                         _ => {
                             // Worn wheel tracks along loose surfaces.

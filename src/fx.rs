@@ -91,6 +91,7 @@ fn dust_colour(s: Surface) -> Color {
         Surface::Sand => Color::from_rgba(228, 208, 152, 255),
         Surface::Mud => Color::from_rgba(112, 86, 60, 255),
         Surface::Asphalt => Color::from_rgba(178, 178, 184, 255),
+        Surface::Snow => Color::from_rgba(240, 244, 250, 255),
     }
 }
 
@@ -100,6 +101,7 @@ fn track_colour(s: Surface, alpha: f32) -> Color {
         Surface::Sand => (150, 120, 72),
         Surface::Mud => (40, 27, 18),
         Surface::Asphalt => (20, 20, 24),
+        Surface::Snow => (150, 165, 190),
     };
     Color::from_rgba(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0) as u8)
 }
@@ -284,6 +286,46 @@ impl Fx {
         if self.wet.len() < cars.len() {
             self.wet.resize(cars.len(), 0.0);
         }
+        // Dirt: mud and dirt cake onto a car gradually, puddles wash some off, and a car close
+        // behind another one on loose mud or dirt catches what it flings back.
+        let mut dirt_gain = vec![0.0f32; cars.len()];
+        for (i, car) in cars.iter().enumerate() {
+            if car.air {
+                continue;
+            }
+            let surf = track.surface_at(car.pos);
+            let speed = (car.speed.abs() / 230.0).min(1.3);
+            dirt_gain[i] += match surf {
+                Surface::Mud => 0.22,
+                Surface::Dirt => 0.06,
+                _ => 0.0,
+            } * speed;
+            if track.in_puddle(car.pos) {
+                dirt_gain[i] -= 0.45 * speed.max(0.4);
+            }
+            // Spray from a car ahead.
+            for (j, lead) in cars.iter().enumerate() {
+                if i == j || lead.air || lead.speed < 60.0 || track.in_puddle(lead.pos) {
+                    continue;
+                }
+                let flung = match track.surface_at(lead.pos) {
+                    Surface::Mud => 0.28,
+                    Surface::Dirt => 0.08,
+                    _ => continue,
+                };
+                let lf = vec2(lead.angle.cos(), lead.angle.sin());
+                let rel = car.pos - lead.pos;
+                let behind = -rel.dot(lf);
+                let across = rel.dot(vec2(-lf.y, lf.x)).abs();
+                if (8.0..70.0).contains(&behind) && across < 16.0 {
+                    dirt_gain[i] += flung * (1.0 - behind / 70.0) * (lead.speed / 230.0).min(1.3);
+                }
+            }
+        }
+        for (car, g) in cars.iter_mut().zip(dirt_gain) {
+            car.dirt = (car.dirt + g * dt).clamp(0.0, 1.0);
+        }
+
         for (ci, car) in cars.iter_mut().enumerate() {
             let fwd = vec2(car.angle.cos(), car.angle.sin());
             let side = vec2(-fwd.y, fwd.x);
@@ -453,6 +495,7 @@ impl Fx {
                         Surface::Mud => (55.0, 1.0, (1.8, 3.4), Some(dust_colour(surf))),
                         Surface::Sand => (70.0, 0.8, (0.9, 1.7), Some(dust_colour(surf))),
                         Surface::Dirt => (28.0, 0.8, (1.2, 2.4), Some(dust_colour(surf))),
+                        Surface::Snow => (45.0, 0.7, (1.0, 2.0), Some(dust_colour(surf))),
                         Surface::Asphalt if wet > 0.25 => (45.0 * wet, 0.8, (1.0, 1.8), None),
                         Surface::Asphalt => (0.0, 0.0, (0.0, 0.0), None),
                     }

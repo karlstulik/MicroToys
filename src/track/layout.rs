@@ -9,7 +9,6 @@ use super::*;
 // first cell, y pointing down. `extra` cells are empty cells the shape also needs (inside a bend).
 
 pub(super) struct Pattern {
-    #[allow(dead_code)]
     pub(super) name: &'static str,
     pub(super) cells: &'static [(i32, i32)],
     /// Heading when leaving the last cell (0 = E, 1 = S, 2 = W, 3 = N).
@@ -168,13 +167,13 @@ pub(super) const PATTERNS: [Pattern; 8] = [
         style: Style::Chevrons,
     },
     Pattern {
-        name: "rumble straight",
+        name: "long straight",
         cells: &[(0, 0), (1, 0), (2, 0), (3, 0)],
         exit: 0,
         extra: &[],
         line: straight4_line,
         weight: 1,
-        style: Style::Rumble,
+        style: Style::Plain,
     },
     Pattern {
         name: "pit straight",
@@ -242,7 +241,8 @@ pub(super) enum Entry {
 
 /// Replace runs of simple pieces with bigger shapes wherever one fits and there is room.
 /// Returns the sequence of shapes around the loop and a score (how fancy the result is).
-pub(super) fn plan(path: &[(i32, i32)]) -> (Vec<Entry>, usize) {
+/// Only the bend shapes named in `shapes` (the map theme's) are used, plus any straights.
+pub(super) fn plan(path: &[(i32, i32)], shapes: &[&str]) -> (Vec<Entry>, usize) {
     let n = path.len();
     let mut member = vec![false; n];
     let mut leader: Vec<Option<(usize, bool, usize)>> = vec![None; n];
@@ -259,7 +259,12 @@ pub(super) fn plan(path: &[(i32, i32)]) -> (Vec<Entry>, usize) {
 
     for off in 0..n {
         let i = (first + off) % n;
-        let mut order: Vec<usize> = (0..PATTERNS.len()).collect();
+        let mut order: Vec<usize> = (0..PATTERNS.len())
+            .filter(|&k| {
+                let name = PATTERNS[k].name;
+                name.contains("straight") || shapes.contains(&name)
+            })
+            .collect();
         for k in (1..order.len()).rev() {
             order.swap(k, rand::gen_range(0, k + 1));
         }

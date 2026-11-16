@@ -549,11 +549,20 @@ pub(super) fn build_road(
         if starts.len() >= 24 {
             break;
         }
+        // Mud roads get far fewer mounds, scattered in patches rather than long chains.
+        let muddy = parts[part[i]].surface == Surface::Mud;
+        if muddy && rand::gen_range(0.0f32, 1.0) < 0.65 {
+            continue;
+        }
         starts.push(i);
         let mut off_hint = rand::gen_range(-1.0f32, 1.0);
         let mut chain = vec![(i, off_hint)];
         let slalom = rand::gen_range(0, 2) == 0;
-        let links = rand::gen_range(1, 5); // 1..=4 more lumps after the first
+        let links = if muddy {
+            rand::gen_range(0, 2) // 0..=1 more
+        } else {
+            rand::gen_range(1, 5) // 1..=4 more lumps after the first
+        };
         for j in 1..=links {
             let k = (i + j * CHAIN_GAP) % n;
             if !straight_run(k) || starts.iter().any(|&s| sample_gap(k, s) < CHAIN_GAP) {

@@ -220,6 +220,9 @@ pub struct Car {
     pub bob_pitch_v: f32,
     pub bob_roll: f32,
     pub bob_roll_v: f32,
+    /// How caked in mud the car is (0 clean .. 1 filthy). Builds up in mud, dirt and behind
+    /// cars throwing it up; puddles wash it off (see `Fx::update`).
+    pub dirt: f32,
 }
 
 /// Downward pull on a car in the air (px/s^2).
@@ -261,6 +264,7 @@ impl Car {
             bob_pitch_v: 0.0,
             bob_roll: 0.0,
             bob_roll_v: 0.0,
+            dirt: 0.0,
         }
     }
 
@@ -392,6 +396,12 @@ impl Car {
         };
         self.angle += steer * self.turn_rate() * grip * dt;
         self.steer = steer;
+        if !self.air && track.surface_at(self.pos) == Surface::Snow {
+            // Slippery: the car skids wide of its turn, a little less with better traction.
+            let side = vec2(-self.angle.sin(), self.angle.cos());
+            let skid = (1.0 - 0.1 * trac).max(0.3);
+            self.knock += side * steer * self.speed * 1.6 * skid * dt;
+        }
         if self.air {
             self.spin = 0.0; // no turning in the air
         }
@@ -564,6 +574,7 @@ impl Car {
                 Surface::Dirt => 0.35,
                 Surface::Sand => 0.5,
                 Surface::Mud => 0.6,
+                Surface::Snow => 0.2,
             };
             if !track.on_track(self.pos) {
                 rough = rough.max(1.2); // bouncing across the verge
@@ -1130,6 +1141,80 @@ impl Car {
             }
         }
 
+        sprung.set(true);
+        // Mud splatters thrown up onto the nose, hood, windscreen and front wings. They stay put
+        // on the bodywork (so they ride on the springs) and grow in number with `dirt`.
+        if self.dirt > 0.02 {
+            const MAX_SPLATS: usize = 46;
+            let count = (self.dirt * MAX_SPLATS as f32).ceil() as usize;
+            let seed = (self.kind as u32 + 1).wrapping_mul(7919);
+            let (front, back) = (
+                parts[0].0[parts[0].0.len() - 1].0,
+                parts[0].0[0].0,
+            );
+            let sun = vec3(-0.37, -0.46, 0.80).normalize();
+            for i in 0..count {
+                let r = |n: u32| hash01(seed.wrapping_add((i as u32).wrapping_mul(131)).wrapping_add(n * 17));
+                // Dense at the front, thinning out towards the tail.
+                let u = r(1).powf(2.2);
+                let l = front + (back - front) * u * 0.8;
+                let Some((top, centre, half, bottom)) = body_at(&parts, l) else {
+                    continue;
+                };
+                let top = top + raise;
+                let bottom = bottom + raise;
+                let size = (0.5 + 1.3 * r(2)) * (0.7 + 0.5 * self.dirt);
+                // Wet mud is dark; older splashes dry lighter.
+                let t = r(3);
+                let shade = 0.75 + 0.5 * t;
+                let mud = |k: f32| {
+                    Color::new(
+                        (0.27 + 0.16 * t) * shade * k,
+                        (0.17 + 0.12 * t) * shade * k,
+                        (0.09 + 0.08 * t) * shade * k,
+                        1.0,
+                    )
+                };
+                let side = if r(4) < 0.28 { Some(if r(5) < 0.5 { -1.0f32 } else { 1.0 }) } else { None };
+                // A ragged blob plus a couple of flecks flung off it.
+                let blob = |cl: f32, cc: f32, ch: f32, rad: f32, on_side: bool, salt: u32| {
+                    let sides = 7;
+                    (0..sides)
+                        .map(|j| {
+                            let a = j as f32 / sides as f32 * std::f32::consts::TAU;
+                            let rr = rad * (0.6 + 0.8 * hash01(seed ^ salt.wrapping_add(j as u32 * 29 + i as u32 * 3)));
+                            if on_side {
+                                pt(cl + rr * a.cos(), cc, ch + rr * a.sin() * 0.8)
+                            } else {
+                                pt(cl + rr * a.cos(), (cc + rr * a.sin()).clamp(centre - half.max(0.4) + 0.4, centre + half.max(0.4) - 0.4), ch)
+                            }
+                        })
+                        .collect::<Vec<Vec3>>()
+                };
+                let lit = if side.is_some() { 0.8 } else { 0.7 + 0.5 * up.dot(sun).max(0.0) };
+                let c0 = (centre + (r(6) * 2.0 - 1.0) * (half - 0.6).max(0.0)).clamp(centre - half.max(0.8) + 0.8, centre + half.max(0.8) - 0.8);
+                for fleck in 0..3u32 {
+                    let (dl, dc, dh) = if fleck == 0 {
+                        (0.0, 0.0, 0.0)
+                    } else {
+                        (
+                            (r(10 + fleck) * 2.0 - 1.0) * size * 2.2,
+                            (r(20 + fleck) * 2.0 - 1.0) * size * 2.2,
+                            (r(30 + fleck) * 2.0 - 1.0) * size * 1.4,
+                        )
+                    };
+                    let rad = if fleck == 0 { size } else { size * 0.35 };
+                    let poly = match side {
+                        Some(s) => {
+                            let h = (bottom + 0.8 + (top - bottom - 1.6).max(0.1) * r(7) + dh).clamp(bottom + 0.3, (top - 0.3).max(bottom + 0.3));
+                            blob(l + dl, centre + s * (half + 0.12), h, rad, true, 5 + fleck)
+                        }
+                        None => blob(l + dl, c0 + dc, top + 0.2, rad, false, 5 + fleck),
+                    };
+                    draw_poly(opaque, &poly, mud(lit));
+                }
+            }
+        }
         sprung.set(true); // the flame comes out of the body's exhaust
         if self.boosting || self.nitro_timer > 0.0 {
             // Boost upgrades make the flame longer and hotter (orange towards blue).
@@ -1238,6 +1323,36 @@ enum Paint {
 }
 
 type Part = (Vec<Sec>, Paint, Paint);
+
+/// A repeatable pseudo-random number in 0..1 from an integer (so splatters don't flicker).
+fn hash01(mut x: u32) -> f32 {
+    x = x.wrapping_mul(0x9E37_79B1) ^ (x >> 15);
+    x = x.wrapping_mul(0x85EB_CA6B) ^ (x >> 13);
+    x = x.wrapping_mul(0xC2B2_AE35) ^ (x >> 16);
+    (x & 0xFFFF) as f32 / 65536.0
+}
+
+/// The highest bodywork at length position `l` across all parts: (top, centre across, half
+/// width, bottom). None where no part reaches.
+fn body_at(parts: &[Part], l: f32) -> Option<(f32, f32, f32, f32)> {
+    let mut best: Option<(f32, f32, f32, f32)> = None;
+    for (secs, _, _) in parts {
+        for w in secs.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let (lo, hi) = (a.0.min(b.0), a.0.max(b.0));
+            if l < lo || l > hi {
+                continue;
+            }
+            let k = if hi > lo { (l - a.0) / (b.0 - a.0) } else { 0.0 };
+            let mix = |x: f32, y: f32| x + (y - x) * k;
+            let s = (mix(a.4, b.4), mix(a.1, b.1), mix(a.2, b.2), mix(a.3, b.3));
+            if best.is_none_or(|p| s.0 > p.0) {
+                best = Some(s);
+            }
+        }
+    }
+    best
+}
 
 /// Height of the top of a solid at length position `l` (clamped to its ends).
 fn top_at(secs: &[Sec], l: f32) -> f32 {

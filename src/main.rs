@@ -504,6 +504,12 @@ fn apply_debug_start(game: &mut Game) {
         }
         _ => {}
     }
+    // Debug: MICROTOYS_DIRT=0..1 covers the player's car in mud.
+    if let Some(d) = env("MICROTOYS_DIRT").and_then(|s| s.parse::<f32>().ok()) {
+        for car in game.cars.iter_mut() {
+            car.dirt = d.clamp(0.0, 1.0);
+        }
+    }
     // Debug: MICROTOYS_LEVEL=n gives the player's car every upgrade at level n (to see the visuals).
     if let Some(n) = env("MICROTOYS_LEVEL").and_then(|s| s.parse::<u32>().ok()) {
         game.upgrades = Upgrades::from_array([n.min(MAX_LEVEL); UPGRADE_COUNT]);

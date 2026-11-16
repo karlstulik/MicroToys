@@ -100,10 +100,18 @@ pub enum Surface {
     Sand,
     Mud,
     Asphalt,
+    /// Packed snow: fast enough, but very slippery.
+    Snow,
 }
 
 impl Surface {
-    const ALL: [Surface; 4] = [Surface::Dirt, Surface::Sand, Surface::Mud, Surface::Asphalt];
+    const ALL: [Surface; 5] = [
+        Surface::Dirt,
+        Surface::Sand,
+        Surface::Mud,
+        Surface::Asphalt,
+        Surface::Snow,
+    ];
 
     fn index(self) -> usize {
         self as usize
@@ -116,6 +124,7 @@ impl Surface {
             Surface::Sand => (0.65, 0.65, 0.8), // soft sand: slows the car without bogging it down
             Surface::Mud => (0.7, 0.75, 0.9),
             Surface::Asphalt => (1.3, 1.35, 1.2),
+            Surface::Snow => (0.9, 0.7, 0.4), // slippery: the car barely answers the wheel
         }
     }
 }
@@ -126,8 +135,6 @@ enum Style {
     Plain,
     /// Painted arrows pointing the way round.
     Chevrons,
-    /// Bump strips across the middle of the road.
-    Rumble,
     /// A pit lane with garages running alongside the road.
     Pit,
 }
@@ -240,7 +247,7 @@ impl Layout {
         let ramp = figure8 && rand::gen_range(0, 10) < 3;
         for _ in 0..30 {
             let path = random_loop(wiggles.clone(), figure8);
-            let (entries, score) = plan(&path);
+            let (entries, score) = plan(&path, th.shapes);
             let has_start = entries.iter().any(
                 |e| matches!(e, Entry::Single(i) if is_straight(&path, *i) && path[*i].1 == BOTTOM),
             );
@@ -274,15 +281,17 @@ impl Layout {
         // Surface sections: a few runs of the same surface around the loop.
         let m = parts.len();
         let sections = rand::gen_range(3usize, 6);
-        let mut cur = Surface::Dirt;
+        let mut cur = th.surfaces[0];
         let cuts: Vec<usize> = (0..sections)
             .map(|s| s * m / sections + rand::gen_range(0, m / sections / 2 + 1))
             .collect();
         for (i, part) in parts.iter_mut().enumerate() {
             if cuts.contains(&i) {
                 let choices: Vec<Surface> =
-                    Surface::ALL.iter().copied().filter(|&s| s != cur).collect();
-                cur = choices[rand::gen_range(0, choices.len())];
+                    th.surfaces.iter().copied().filter(|&s| s != cur).collect();
+                if !choices.is_empty() {
+                    cur = choices[rand::gen_range(0, choices.len())];
+                }
             }
             part.surface = cur;
         }
