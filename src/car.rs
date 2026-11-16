@@ -920,11 +920,13 @@ impl Car {
         let lift = vec3(0.0, 0.0, sink + 0.3);
         // The body rides on its springs (`sprung` on); the wheels and what hangs off them do not.
         let sprung = std::cell::Cell::new(false);
+        // Vertical offset of the wheel being drawn (see `wheel_dz`); the wheels move on their own.
+        let wheel_z = std::cell::Cell::new(0.0f32);
         let pt = |l: f32, w: f32, h: f32| {
             let travel = if sprung.get() {
                 self.bounce + l * self.bob_pitch + w * self.bob_roll
             } else {
-                0.0
+                wheel_z.get()
             };
             origin + f3 * l + s3 * w + up * (h * 1.3 + travel) + lift
         };
@@ -1059,23 +1061,45 @@ impl Car {
             loft(&lifted(secs), *sp, *tp);
         }
         sprung.set(false);
+        // Each wheel rides the ground on its own: it drops into a dip the body's plane misses,
+        // and hops up when the body is kicked upwards over a bump or crest, so the four wheels
+        // move differently from each other and from the body.
+        let wheel_dz = |l: f32, c: f32| -> f32 {
+            let q = origin + f3 * l + s3 * c + lift;
+            let droop = (ground(vec2(q.x, q.y)) - q.z + 0.3).clamp(-2.0, 0.0);
+            let body = self.bounce + l * self.bob_pitch + c * self.bob_roll;
+            let hop = (0.45 * body).clamp(-0.3, 1.4);
+            if self.air {
+                -1.2 // wheels hang on their springs in the air
+            } else {
+                droop + hop
+            }
+        };
+        let nearest = |l: f32, c: f32| -> f32 {
+            let axle = if (l - wl_front).abs() < (l - wl_back).abs() {
+                wl_front
+            } else {
+                wl_back
+            };
+            wheel_dz(axle, c.signum() * wc)
+        };
         for (secs, sp, tp) in &ground_parts {
+            wheel_z.set(nearest(secs[0].0, secs[0].1));
             loft(secs, *sp, *tp);
         }
-        // Wheels: dark, with chamfered corners so they look round from the side.
+        // Wheels: round discs (a many-sided profile from the side). A narrower, full-size tread
+        // with a slightly smaller, wider sidewall gives a rounded shoulder; a grey hub shows on
+        // the outside.
         for l in [wl_front, wl_back] {
             for s in [-1.0f32, 1.0] {
                 let c = s * wc;
-                let (r, d) = (wr, 2.0 * wr);
+                wheel_z.set(wheel_dz(l, c));
+                loft(&wheel_disc(l, c, whw * 0.78, wr, wr), Paint::Dark, Paint::Dark);
+                loft(&wheel_disc(l, c, whw, wr * 0.9, wr), Paint::Dark, Paint::Dark);
                 loft(
-                    &[
-                        (l - r, c, whw, r * 0.6, r * 1.4),
-                        (l - r * 0.6, c, whw, 0.1, d - 0.1),
-                        (l + r * 0.6, c, whw, 0.1, d - 0.1),
-                        (l + r, c, whw, r * 0.6, r * 1.4),
-                    ],
-                    Paint::Dark,
-                    Paint::Dark,
+                    &wheel_disc(l, s * (wc + whw), 0.2, wr * 0.55, wr),
+                    Paint::Rgb(0.45, 0.46, 0.5),
+                    Paint::Rgb(0.45, 0.46, 0.5),
                 );
             }
         }
@@ -1129,6 +1153,51 @@ impl Car {
 
 /// One cross-section of a car part: (length position, centre across, half width, bottom, top).
 type Sec = (f32, f32, f32, f32, f32);
+
+/// A round wheel as cross-sections: a circle of `radius` about the axle at length `l` and across
+/// position `c`, `hw` wide. `hub_r` is the full tyre radius, so the axle height stays put when the
+/// disc is smaller (hubs, sidewalls).
+fn wheel_disc(l: f32, c: f32, hw: f32, radius: f32, hub_r: f32) -> Vec<Sec> {
+    const STEPS: usize = 8;
+    (0..=STEPS)
+        .map(|k| {
+            let a = std::f32::consts::PI * k as f32 / STEPS as f32;
+            let x = a.cos();
+            let h = radius * (1.0 - x * x).sqrt().max(0.12);
+            (l + radius * x, c, hw, hub_r - h, hub_r + h)
+        })
+        .rev()
+        .collect()
+}
+
+/// Round off a solid's nose and tail: the end sections are pulled in and lowered, with the full
+/// shape starting a little way in, so the body tapers instead of ending in a flat box face.
+fn soften(secs: &[Sec]) -> Vec<Sec> {
+    let n = secs.len();
+    if n < 2 {
+        return secs.to_vec();
+    }
+    let shrink = |s: Sec| -> Sec {
+        (s.0, s.1, s.2 * 0.82, s.3 + 0.3, (s.4 - 0.9).max(s.3 + 1.0))
+    };
+    let mut out = Vec::with_capacity(n + 2);
+    let (a, b) = (secs[0], secs[1]);
+    out.push(shrink(a));
+    if b.0 - a.0 > 3.0 {
+        out.push((a.0 + 1.3, a.1, a.2, a.3, a.4));
+    }
+    out.extend_from_slice(&secs[1..n - 1]);
+    let (y, z) = (secs[n - 2], secs[n - 1]);
+    if n > 2 && z.0 - y.0 > 3.0 {
+        out.push((z.0 - 1.3, z.1, z.2, z.3, z.4));
+    } else if n == 2 && z.0 - a.0 > 6.0 {
+        let last = out.pop().unwrap();
+        out.push(last);
+        out.push((z.0 - 1.3, z.1, z.2, z.3, z.4));
+    }
+    out.push(shrink(z));
+    out
+}
 
 #[derive(Clone, Copy)]
 enum Paint {
@@ -1193,20 +1262,27 @@ fn upgrade_parts(
     };
     if u.armor > 0 {
         let hi = 3.0 + 0.35 * lv(u.armor);
-        body.push((block(f.0, f.0 + bumper, 0.0, 7.6, 1.6, hi), Metal, Metal));
-        body.push((block(b.0 - bumper, b.0, 0.0, 7.6, 1.6, hi), Metal, Metal));
+        // Bumpers curve in towards their outer edge instead of ending square.
+        let rounded = |l0: f32, l1: f32| -> Vec<Sec> {
+            vec![(l0, 0.0, 7.6, 1.6, hi), (l1, 0.0, 6.4, 2.0, hi - 0.7)]
+        };
+        body.push((rounded(f.0, f.0 + bumper), Metal, Metal));
+        body.push((rounded(b.0, b.0 - bumper).into_iter().rev().collect(), Metal, Metal));
         if u.armor >= 3 {
             let hw = 0.3 + 0.1 * lv(u.armor);
             for s in [-1.0, 1.0] {
                 body.push((
-                    block(
-                        wl_back + wr + 0.5,
-                        wl_front - wr - 0.5,
-                        s * (8.0 + hw),
-                        hw,
-                        1.8,
-                        4.4,
-                    ),
+                    {
+                        // Skirts taper away at both ends.
+                        let (l0, l1) = (wl_back + wr + 0.5, wl_front - wr - 0.5);
+                        let c = s * (8.0 + hw);
+                        vec![
+                            (l0, c, hw * 0.6, 2.4, 3.8),
+                            (l0 + 1.5, c, hw, 1.8, 4.4),
+                            (l1 - 1.5, c, hw, 1.8, 4.4),
+                            (l1, c, hw * 0.6, 2.4, 3.8),
+                        ]
+                    },
                     Metal,
                     Metal,
                 ));
@@ -1221,13 +1297,29 @@ fn upgrade_parts(
         let offsets: &[f32] = if u.accel >= 3 { &[2.4, 4.0] } else { &[3.0] };
         for &o in offsets {
             for s in [-1.0, 1.0] {
-                body.push((block(back, b.0 + 1.0, s * o, 0.55, 2.4, 3.5), Metal, Dark));
+                // A tube that flares at the tip.
+                let c = s * o;
+                body.push((
+                    vec![
+                        (back, c, 0.8, 2.2, 3.7),
+                        (back + 0.7, c, 0.5, 2.5, 3.4),
+                        (b.0 + 0.2, c, 0.45, 2.55, 3.35),
+                        (b.0 + 1.0, c, 0.6, 2.4, 3.5),
+                    ],
+                    Metal,
+                    Dark,
+                ));
             }
         }
         if u.accel >= 4 {
             let top = top_at(main, 9.0);
             body.push((
-                block(7.0, 10.5, 0.0, 1.7, top - 0.3, top + 1.6 + 0.3 * a),
+                vec![
+                    (7.0, 0.0, 1.0, top - 0.3, top + 0.7),
+                    (7.8, 0.0, 1.7, top - 0.3, top + 1.6 + 0.3 * a),
+                    (9.7, 0.0, 1.7, top - 0.3, top + 1.6 + 0.3 * a),
+                    (10.5, 0.0, 1.0, top - 0.3, top + 0.7),
+                ],
                 Metal,
                 Dark,
             ));
@@ -1294,18 +1386,10 @@ fn upgrade_parts(
         let k = 0.3 + 0.06 * lv(u.tires);
         for l in [wl_front, wl_back] {
             for s in [-1.0, 1.0] {
-                ground.push((
-                    block(
-                        l - wr * k * 1.4,
-                        l + wr * k * 1.4,
-                        s * (wc + whw),
-                        0.15,
-                        wr - wr * k * 1.4,
-                        wr + wr * k * 1.4,
-                    ),
-                    Metal,
-                    Metal,
-                ));
+                // Round chrome hubcap, domed by a smaller disc on top.
+                let c = s * (wc + whw);
+                ground.push((wheel_disc(l, c, 0.15, wr * k * 1.4 + 0.3, wr), Metal, Metal));
+                ground.push((wheel_disc(l, c + s * 0.15, 0.1, wr * k * 0.8, wr), Metal, Metal));
             }
         }
     }
@@ -1315,14 +1399,16 @@ fn upgrade_parts(
         for l in [wl_front, wl_back] {
             for s in [-1.0, 1.0] {
                 ground.push((
-                    block(
-                        l - 0.7,
-                        l + 0.7,
-                        s * (wc - whw - 0.5),
-                        0.5,
-                        wr * 0.8,
-                        2.5 + raise,
-                    ),
+                    {
+                        // A coil: a rounded post, widest in the middle.
+                        let (lo, hi, c) = (wr * 0.8, 2.5 + raise, s * (wc - whw - 0.5));
+                        vec![
+                            (l - 0.7, c, 0.3, lo, hi),
+                            (l - 0.3, c, 0.6, lo, hi),
+                            (l + 0.3, c, 0.6, lo, hi),
+                            (l + 0.7, c, 0.3, lo, hi),
+                        ]
+                    },
                     Rgb(0.75, 0.5, 1.0),
                     Rgb(0.75, 0.5, 1.0),
                 ));
@@ -1553,6 +1639,12 @@ fn model(kind: usize) -> (Vec<Solid>, Wheels) {
             (9.5, -9.5, 8.4, 3.2, 1.9)
         }
     };
+    // Taper the nose and tail of the painted shell (not wings, glass or trim) so it is not a box.
+    for solid in p.iter_mut() {
+        if matches!(solid.1, Body) && solid.0.len() >= 2 {
+            solid.0 = soften(&solid.0);
+        }
+    }
     if kind % KINDS != 3 {
         // Headlights and tail lights on the first solid's ends.
         let body = &p[0].0;
