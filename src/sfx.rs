@@ -258,7 +258,7 @@ pub fn play(commands: &mut Commands, sounds: &Sounds, events: Vec<Sfx>, master: 
                 0.9 + 0.1 * strength.min(2.0),
             ),
             // Squared so a boost across the track is nearly inaudible.
-            Sfx::Nitro { vol } => (&sounds.nitro, 0.25 * vol * vol, 1.0),
+            Sfx::Nitro { vol } => (&sounds.nitro, 0.12 * vol * vol, 1.0),
             Sfx::Land { vol } => (&sounds.land, 0.7 * vol, 1.0),
         };
         let vol = vol * master;

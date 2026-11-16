@@ -71,7 +71,13 @@ const MAX_DROPS: usize = 300;
 const MAX_RIPPLES: usize = 90;
 const MAX_SPLATS: usize = 500;
 const MAX_PUFFS: usize = 500;
-const MAX_MARKS: usize = 1600;
+/// Tyre tracks stay on the road this long (seconds) before fading away.
+const MARK_LIFE: f32 = 60.0;
+/// Tracks fade out over the last few seconds of their life.
+const MARK_FADE: f32 = 6.0;
+/// A new track segment is laid once a wheel has moved this far (keeps a minute of tracks cheap).
+const MARK_STEP: f32 = 10.0;
+const MAX_MARKS: usize = 24000;
 
 /// Dust and tyre tracks.
 pub struct Fx {
@@ -429,7 +435,9 @@ impl Fx {
             let work = (slide + boost + off_road).min(1.0);
 
             // Tyre tracks.
-            if let Some(prev) = car.trail {
+            // (The anchor only moves once the wheels have gone MARK_STEP, so segments stay long.)
+            let mut moved = true;
+            if let Some(prev) = car.trail.filter(|p| p[0].distance(wheels[0]) >= MARK_STEP) {
                 let alpha = if loose { 0.22 + 0.4 * work } else { 0.6 * work };
                 for k in 0..2 {
                     let (a, b) = (prev[k], wheels[k]);
@@ -445,10 +453,10 @@ impl Fx {
                                 36,
                                 (255.0 * (0.25 + 0.4 * wet).max(alpha.min(0.6))) as u8,
                             ),
-                            1.0 + 7.0 * wet,
+                            MARK_LIFE,
                         )
                     } else if alpha > 0.12 {
-                        (track_colour(surf, alpha), f32::MAX)
+                        (track_colour(surf, alpha), MARK_LIFE)
                     } else {
                         continue;
                     };
@@ -464,8 +472,12 @@ impl Fx {
                         life,
                     });
                 }
+            } else if car.trail.is_some() {
+                moved = false;
             }
-            car.trail = Some(wheels);
+            if moved {
+                car.trail = Some(wheels);
+            }
 
             // Driving through a puddle: a little water pushed out sideways from the wheels, and a
             // wake of ripples.
@@ -548,7 +560,7 @@ impl Fx {
         for m in &self.marks {
             let d = m.b - m.a;
             let n = vec2(-d.y, d.x).normalize_or_zero() * 1.3;
-            let col = Color::new(m.col.r, m.col.g, m.col.b, m.col.a * (m.life / 1.5).min(1.0));
+            let col = Color::new(m.col.r, m.col.g, m.col.b, m.col.a * (m.life / MARK_FADE).min(1.0));
             draw_poly(
                 out,
                 &[

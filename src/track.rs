@@ -136,8 +136,8 @@ impl Surface {
             Surface::Sand => (0.65, 0.65, 0.8), // soft sand: slows the car without bogging it down
             Surface::Mud => (0.7, 0.75, 0.9),
             Surface::Asphalt => (1.3, 1.35, 1.2),
-            Surface::Snow => (0.9, 0.75, 0.55), // slippery, but the car still answers the wheel
-            Surface::SnowDirt => (0.95, 0.88, 0.68),
+            Surface::Snow => (0.95, 0.82, 0.72), // slippery, but the car still answers the wheel
+            Surface::SnowDirt => (0.97, 0.92, 0.8),
             Surface::Slush => (0.65, 0.7, 0.7),
             Surface::Ice => (1.15, 0.9, 0.5),
         }
@@ -162,8 +162,8 @@ impl Surface {
     /// How far a turning car skids sideways on this surface (0 = not at all).
     pub fn slide(self) -> f32 {
         match self {
-            Surface::Snow => 1.6,
-            Surface::SnowDirt => 1.0,
+            Surface::Snow => 0.9,
+            Surface::SnowDirt => 0.55,
             Surface::Slush => 0.6,
             Surface::Ice => 2.0,
             _ => 0.0,

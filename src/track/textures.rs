@@ -290,7 +290,21 @@ pub(super) fn paint_map(
             for gx in x0..x1 {
                 let (d, t) = road.seg_dist(vec2(gx as f32 + 0.5, gy as f32 + 0.5) - off, i);
                 let slot = &mut best[gy * w + gx];
-                if d < slot.0 && d < REACH {
+                let cur = *slot;
+                let cj = cur.1 as usize;
+                // Where a bridge deck crosses the road below, the one image serves both, so the
+                // deck wins and the road underneath does not print its markings onto it.
+                let take = if road.bridge
+                    && cur.0 < f32::MAX
+                    && d < road.hw_at(i, t) + 2.0
+                    && cur.0 < road.hw_at(cj, cur.2) + 2.0
+                    && (road.h[i] - road.h[cj]).abs() > 14.0
+                {
+                    road.h[i] > road.h[cj]
+                } else {
+                    d < cur.0
+                };
+                if take && d < REACH {
                     *slot = (d, i as u32, t);
                 }
             }

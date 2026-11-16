@@ -226,7 +226,8 @@ impl Road {
 
     /// True if `p` is in a patch of mud.
     pub(super) fn in_mud(&self, p: Vec2) -> bool {
-        self.mud.iter().any(|u| Self::puddle_d2(u, p) < 1.0)
+        // Wavy mounds are only bumps to drive over: they neither slow cars nor get avoided.
+        self.mud.iter().any(|u| u.waves <= 0.0 && Self::puddle_d2(u, p) < 1.0)
     }
 
     /// Sideways position of the racing line at sample `i`: the road's centre on straights,
@@ -291,6 +292,7 @@ impl Road {
     pub(super) fn mud_at(&self, p: Vec2) -> f32 {
         self.mud
             .iter()
+            .filter(|u| u.waves <= 0.0) // wavy mounds keep the plain road colour
             .map(|u| ((1.5 - Self::puddle_d2(u, p)) / 0.5).clamp(0.0, 1.0))
             .fold(0.0, f32::max)
     }
@@ -840,14 +842,19 @@ pub(super) fn build_road(
         let reach = (hw[i] - 3.0 - ry).max(0.0);
         let off = (rand::gen_range(-0.3f32, 0.3) * hw[i]).clamp(-reach, reach);
         let tangent = vec2(nrm[i].y, -nrm[i].x);
+        let rx = rand::gen_range(52.0, 110.0); // long, flowing mounds along the road
+        let hump = rand::gen_range(20.0, 36.0);
+        let waves = if rand::gen_range(0, 2) == 0 { 0.0 } else { rand::gen_range(2, 5) as f32 };
+        // Wavy mounds are lower and stretched out along the road.
+        let (rx, hump) = if waves > 0.0 { (rx * 1.35, hump * 0.75) } else { (rx, hump) };
         mud.push(Puddle {
             c: pos[i] + nrm[i] * off,
             dir: tangent,
-            rx: rand::gen_range(52.0, 110.0), // long, flowing mounds along the road
+            rx,
             ry,
             z: h[i],
-            hump: rand::gen_range(20.0, 36.0),
-            waves: if rand::gen_range(0, 2) == 0 { 0.0 } else { rand::gen_range(2, 5) as f32 },
+            hump,
+            waves,
         });
     }
 

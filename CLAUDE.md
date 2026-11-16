@@ -13,6 +13,7 @@ cargo clippy                 # main.rs allows too_many_arguments / needless_rang
 
 Debug environment variables (read in `src/main.rs`):
 
+- `cargo run -- <seed>` (or `-- --seed <seed>`) – fixed random map from the command line; overrides `MICROTOYS_SEED`
 - `MICROTOYS_SEED=<u64>` – fixed random map
 - `MICROTOYS_SHOT=<file.png>` – save a screenshot after `MICROTOYS_FRAMES` frames (default 60), then quit
 - `MICROTOYS_RES=<W>x<H>` – window size (default 1024x896)

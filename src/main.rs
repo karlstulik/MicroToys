@@ -20,14 +20,32 @@ use game::Game;
 use gfx::rng as rand;
 use plugins::{apply_debug_start, env, window_plugin, MicroToysPlugins};
 
+/// Map seed from the command line: `cargo run -- 42`, `-- --seed 42` or `-- --seed=42`.
+/// Takes priority over `MICROTOYS_SEED`.
+fn cli_seed() -> Option<u64> {
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if let Some(v) = a.strip_prefix("--seed=") {
+            return v.parse().ok();
+        }
+        if a == "--seed" {
+            return args.next().and_then(|v| v.parse().ok());
+        }
+        if let Ok(n) = a.parse() {
+            return Some(n);
+        }
+    }
+    None
+}
+
 fn main() {
     // Debug helpers: MICROTOYS_SEED fixes the random map (see `plugins::debug` for the rest).
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1, |d| d.as_nanos() as u64);
     rand::srand(
-        env("MICROTOYS_SEED")
-            .and_then(|s| s.parse().ok())
+        cli_seed()
+            .or_else(|| env("MICROTOYS_SEED").and_then(|s| s.parse().ok()))
             .unwrap_or(now),
     );
 
