@@ -2,18 +2,52 @@
 
 use crate::car::*;
 use crate::career::{Career, CUPS};
-use crate::gfx::{Color, GMesh, BLUE, RED, YELLOW};
+use crate::gfx::{Color, GMesh};
 use crate::track::{Track, SCREEN_H, SCREEN_W};
 use crate::ui::*;
 use crate::{car, career, fx, sfx};
 use bevy::prelude::*;
 
-/// The rivals: name, colour and driving style.
-pub const RIVALS: [(&str, Color, Personality); 3] = [
-    ("Madman", RED, Personality::Madman),
-    ("Hurricane", BLUE, Personality::Hurricane),
-    ("Jammin'", YELLOW, Personality::Jammin),
+/// The rivals: name, preferred paint (an index into `PAINTS`) and driving style.
+pub const RIVALS: [(&str, usize, Personality); 3] = [
+    ("Madman", 1, Personality::Madman),
+    ("Hurricane", 2, Personality::Hurricane),
+    ("Jammin'", 3, Personality::Jammin),
 ];
+
+/// Stripe design (index into `STRIPES`) and side logo (index into `LOGOS`) each rival wears.
+const RIVAL_STRIPES: [usize; 3] = [3, 2, 4];
+const RIVAL_LOGOS: [usize; 3] = [3, 2, 6];
+
+/// Paints of the three rivals when the player has paint `player`: each keeps its own colour
+/// unless that is taken, in which case it gets the first free one, so no two cars share a colour.
+pub fn rival_paints(player: usize) -> [usize; 3] {
+    let mut used = vec![player];
+    let mut out = [0; 3];
+    for (i, &(_, want, _)) in RIVALS.iter().enumerate() {
+        let later = |p: usize| RIVALS[i + 1..].iter().any(|r| r.1 == p);
+        let pick = if used.contains(&want) {
+            (0..PAINTS.len())
+                .find(|p| !used.contains(p) && !later(*p))
+                .unwrap_or(want)
+        } else {
+            want
+        };
+        used.push(pick);
+        out[i] = pick;
+    }
+    out
+}
+
+/// A stripe colour that shows up on a body of paint `body`.
+fn contrast_paint(body: usize) -> usize {
+    // White, Black and the light paints (Yellow, Pink, Silver, Orange) take black stripes.
+    if matches!(body, 3 | 4 | 6 | 7 | 9) {
+        8
+    } else {
+        7
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum State {
@@ -442,7 +476,8 @@ impl Game {
         self.cars.push(player);
         // Rivals drive the other designs, so nobody shares the player's.
         let other_kinds: Vec<usize> = (0..car::KINDS).filter(|&k| k != self.livery.kind).collect();
-        for (i, &(_, color, personality)) in RIVALS.iter().enumerate() {
+        let rival_paints = rival_paints(self.livery.paint);
+        for (i, &(_, _, personality)) in RIVALS.iter().enumerate() {
             // Every rival drives a stock car, exactly as the player's starts out: only how well
             // they drive changes. In a career that follows the cup; quick play follows the chosen
             // difficulty and still toughens up a little each race.
@@ -455,7 +490,12 @@ impl Game {
                     (base + 0.03 * self.race_no as f32 + 0.03 * i as f32).min(1.0)
                 }
             };
-            let mut rival = Car::new(slot(i), angle, color, false, Upgrades::default());
+            let paint = rival_paints[i];
+            let mut rival = Car::new(slot(i), angle, PAINTS[paint].1, false, Upgrades::default());
+            rival.stripe = RIVAL_STRIPES[i];
+            rival.stripe_color = PAINTS[contrast_paint(paint)].1;
+            rival.logo = RIVAL_LOGOS[i];
+            rival.logo_color = rival.stripe_color;
             rival.personality = personality;
             rival.skill = skill;
             rival.kind = other_kinds[i % other_kinds.len()];
@@ -680,9 +720,10 @@ impl Game {
         false
     }
 
-    /// The player's colour in tables and the HUD.
-    pub fn player_color(&self) -> Color {
-        self.livery.color()
+    /// The colour of each car in tables and the HUD: the player, then the three rivals.
+    pub fn car_colors(&self) -> [Color; 4] {
+        let r = rival_paints(self.livery.paint);
+        [self.livery.color(), PAINTS[r[0]].1, PAINTS[r[1]].1, PAINTS[r[2]].1]
     }
 
     /// Garage input: Up/Down pick a row, Left/Right (or clicking either half of a row) change it,
@@ -888,5 +929,26 @@ impl Game {
             car.draw(&self.track, opaque, alpha);
         }
         self.fx.draw_dust(alpha);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_two_cars_share_a_paint() {
+        for player in 0..PAINTS.len() {
+            let r = rival_paints(player);
+            let mut all = vec![player, r[0], r[1], r[2]];
+            all.sort();
+            all.dedup();
+            assert_eq!(all.len(), 4, "player paint {player} clashes: {r:?}");
+        }
+    }
+
+    #[test]
+    fn rivals_keep_their_colours_when_free() {
+        assert_eq!(rival_paints(0), [1, 2, 3]);
     }
 }

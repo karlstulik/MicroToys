@@ -80,11 +80,11 @@ pub const HELP_LINES: [&str; 6] = [
     "stick or d-pad steer, bumpers zoom, Start pause",
 ];
 /// Garage rows: baseline of the first and the pitch, text size, and the Continue button's top.
-pub const GARAGE_Y: (f32, f32) = (380.0, 64.0);
+pub const GARAGE_Y: (f32, f32) = (372.0, 50.0);
 pub const GARAGE_SIZE: f32 = 36.0;
-pub const GARAGE_BTN_Y: f32 = 690.0;
+pub const GARAGE_BTN_Y: f32 = 680.0;
 /// Number of editable rows in the garage (the `Livery` fields).
-pub const LIVERY_ROWS: usize = 4;
+pub const LIVERY_ROWS: usize = crate::car::LIVERY_FIELDS;
 
 /// What the point is over in the garage: (row, direction), where row `LIVERY_ROWS` is the
 /// Continue button and the direction is -1 on the left half of a row and +1 on the right.

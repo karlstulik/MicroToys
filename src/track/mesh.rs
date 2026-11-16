@@ -270,27 +270,73 @@ pub(super) fn build_road_meshes(
         let side = vec2(-l.dir.y, l.dir.x);
         let mut along: Vec<f32> = (0..=10).map(|s| -l.len + l.len * s as f32 / 10.0).collect();
         along.extend((1..=3).map(|s| LUMP_LIP * s as f32 / 3.0));
-        const ACROSS: usize = 8;
+        // Fine across the road, so the wheel ruts worn into the heap show as real grooves.
+        const ACROSS: usize = 32;
         let vert = |a: f32, bi: usize| {
             let b = -l.hw + 2.0 * l.hw * bi as f32 / ACROSS as f32;
             let p = l.c + l.dir * a + side * b;
             let (_, seg, t) = road.nearest(p);
-            vec3(p.x, p.y, road.lerp_h(seg, t) + l.height_at(p) + 0.4)
+            let q = road.pos[seg] + (road.pos[(seg + 1) % n] - road.pos[seg]) * t;
+            let signed = (p - q).dot(road.lerp_nrm(seg, t));
+            let hgt = l.height_at(p);
+            // Ruts are cut into the heap, fading out towards its sides and its foot.
+            let rut = road.rut_profile(seg, t, signed).max(0.0) * (hgt / l.h).min(1.0);
+            (vec3(p.x, p.y, road.lerp_h(seg, t) + hgt - 1.8 * rut + 0.4), rut)
         };
         for w in along.windows(2) {
             for bi in 0..ACROSS {
-                let q = [
+                let vs = [
                     vert(w[0], bi),
                     vert(w[0], bi + 1),
                     vert(w[1], bi + 1),
                     vert(w[1], bi),
                 ];
+                let q = vs.map(|v| v.0);
+                let rut = vs.iter().map(|v| v.1).sum::<f32>() / 4.0;
                 // Textured with the road's own dirt (the ground texture under it), a little
                 // darker and wetter looking, and lit by the slope.
-                let lit = 0.92
+                let lit = 0.98
+                    * (1.0 - 0.45 * rut)
                     * lighting((q[3] - q[0]).cross(q[1] - q[0]))
                     * (0.95 + 0.08 * hash01(k * 97 + bi, (w[0] * 3.0) as usize));
                 textured.poly(&q, Color::new(lit, lit, lit, 1.0));
+            }
+        }
+    }
+
+    // Mud mounds: each patch of thick mud is a real dome of polygons, rings of quads out from
+    // the middle, textured with the (dark mud) road and lit by the slope.
+    const RINGS: usize = 12;
+    const SEGS: usize = 36;
+    for (k, u) in road.mud.iter().enumerate() {
+        let side = vec2(-u.dir.y, u.dir.x);
+        let vert = |ring: usize, s: usize| {
+            let (r, a) = (
+                ring as f32 / RINGS as f32,
+                s as f32 * std::f32::consts::TAU / SEGS as f32,
+            );
+            let p = u.c + u.dir * (a.cos() * u.rx * r) + side * (a.sin() * u.ry * r);
+            let (_, seg, t) = road.nearest(p);
+            vec3(p.x, p.y, road.lerp_h(seg, t) + road.lump_h(p) + 0.4)
+        };
+        for ring in 0..RINGS {
+            for s in 0..SEGS {
+                let s2 = (s + 1) % SEGS;
+                // Slopes facing the light are bright, the far side dark: a strong contrast so the
+                // mound reads as a solid heap.
+                let shade = |n: Vec3| {
+                    let l = (lighting(vec3(-n.x, -n.y, n.z.abs())) - 0.55) / 0.53;
+                    (0.45 + 0.6 * l) * (0.95 + 0.08 * hash01(k * 53 + s, ring))
+                };
+                if ring == 0 {
+                    let q = [vert(0, 0), vert(1, s), vert(1, s2)];
+                    let lit = shade((q[2] - q[0]).cross(q[1] - q[0]));
+                    textured.poly(&q, Color::new(lit, lit, lit, 1.0));
+                } else {
+                    let q = [vert(ring, s), vert(ring, s2), vert(ring + 1, s2), vert(ring + 1, s)];
+                    let lit = shade((q[3] - q[0]).cross(q[1] - q[0]));
+                    textured.poly(&q, Color::new(lit, lit, lit, 1.0));
+                }
             }
         }
     }

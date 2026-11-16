@@ -11,7 +11,7 @@ impl Game {
     /// Cup standings table: one row per driver, best first, starting at baseline `y0`.
     pub fn career_table(&self, out: &mut Vec<Hud>, y0: f32) {
         let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
-        let cols = [self.player_color(), RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
+        let cols = self.car_colors();
         for (row, &car) in self.career.order().iter().enumerate() {
             let s = format!(
                 "{}.  {:<10} {:>3} pts",
@@ -31,7 +31,7 @@ impl Game {
     /// Results of the race just finished: one row per car in finishing order, left edge at `x`.
     pub fn race_table(&self, out: &mut Vec<Hud>, x: f32, y0: f32) {
         let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
-        let cols = [self.player_color(), RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
+        let cols = self.car_colors();
         for (row, &car) in self.race_order.iter().enumerate() {
             let s = format!("{}.  {}", row + 1, names[car]);
             out.push(Hud::Text {
@@ -224,7 +224,8 @@ impl Game {
                 });
                 // Who you are up against and how they drive, over a dimmed track so it reads.
                 out.push(Hud::Dim(0.6));
-                for (row, (name, col, personality)) in RIVALS.iter().enumerate() {
+                for (row, (name, _, personality)) in RIVALS.iter().enumerate() {
+                    let col = &self.car_colors()[row + 1];
                     out.push(Hud::CenterAt {
                         s: format!("{name}: {}", personality.blurb()),
                         y: 472.0 + 36.0 * row as f32,
@@ -292,7 +293,7 @@ impl Game {
                     });
                     for (row, &car) in self.career.order().iter().enumerate() {
                         let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
-                        let cols = [self.player_color(), RIVALS[0].1, RIVALS[1].1, RIVALS[2].1];
+                        let cols = self.car_colors();
                         let s = format!(
                             "{}.  {:<10} {:>3} pts",
                             row + 1,
@@ -382,6 +383,8 @@ impl Game {
                         PAINTS[l.stripe_paint].0,
                         Some(PAINTS[l.stripe_paint].1),
                     ),
+                    ("Logo", LOGOS[l.logo], None),
+                    ("Logo colour", PAINTS[l.logo_paint].0, Some(PAINTS[l.logo_paint].1)),
                 ];
                 for (i, (label, value, paint)) in rows.iter().enumerate() {
                     let sel = self.garage_sel == i;

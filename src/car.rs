@@ -94,32 +94,90 @@ pub const STRIPES: [(&str, &[(f32, f32)]); 5] = [
     ("Rally", &[(-5.4, 0.8), (5.4, 0.8)]),
 ];
 
-/// How the player's car looks, as indices into `KIND_NAMES`, `PAINTS`, `STRIPES` and `PAINTS`
-/// again (for the stripes). Chosen at the start of a career and saved with it.
+/// Side logos: names, in the order of `logo_polys`.
+pub const LOGOS: [&str; 7] = ["None", "Roundel", "Star", "Bolt", "Diamond", "Chevron", "Checker"];
+
+/// The outline of logo `i` as flat polygons in a -1..1 square (u along the car, v up).
+fn logo_polys(i: usize) -> Vec<Vec<(f32, f32)>> {
+    let fan = |n: usize, r: &dyn Fn(usize) -> f32| -> Vec<Vec<(f32, f32)>> {
+        let at = |k: usize| {
+            let a = k as f32 / n as f32 * std::f32::consts::TAU + std::f32::consts::FRAC_PI_2;
+            (r(k) * a.cos(), r(k) * a.sin())
+        };
+        (0..n).map(|k| vec![(0.0, 0.0), at(k), at(k + 1)]).collect()
+    };
+    match i {
+        1 => fan(16, &|_| 1.0),
+        2 => fan(10, &|k| if k % 2 == 0 { 1.0 } else { 0.45 }),
+        3 => {
+            let p = [(0.35, 1.0), (-0.5, -0.05), (-0.02, -0.05), (-0.35, -1.0), (0.5, 0.1), (0.02, 0.1)];
+            [[0, 1, 2], [0, 2, 5], [5, 2, 3], [5, 3, 4]]
+                .iter()
+                .map(|t| t.iter().map(|&k| p[k]).collect())
+                .collect()
+        }
+        4 => vec![vec![(0.0, 1.0), (0.7, 0.0), (0.0, -1.0), (-0.7, 0.0)]],
+        5 => vec![
+            vec![(-0.6, 1.0), (0.0, 1.0), (0.6, 0.0), (0.0, 0.0)],
+            vec![(0.0, 0.0), (0.6, 0.0), (0.0, -1.0), (-0.6, -1.0)],
+        ],
+        6 => vec![
+            vec![(-0.95, 0.0), (0.0, 0.0), (0.0, 0.95), (-0.95, 0.95)],
+            vec![(0.0, -0.95), (0.95, -0.95), (0.95, 0.0), (0.0, 0.0)],
+        ],
+        _ => vec![],
+    }
+}
+
+/// How the player's car looks, as indices into `KIND_NAMES`, `PAINTS`, `STRIPES`, `PAINTS` again
+/// (for the stripes), `LOGOS` and `PAINTS` once more (for the logo). Chosen at the start of a
+/// career and saved with it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Livery {
     pub kind: usize,
     pub paint: usize,
     pub stripe: usize,
     pub stripe_paint: usize,
+    pub logo: usize,
+    pub logo_paint: usize,
 }
 
-impl Livery {
-    /// Number of choices in each of the four fields, in field order.
-    pub const COUNTS: [usize; 4] = [KINDS, PAINTS.len(), STRIPES.len(), PAINTS.len()];
+/// Number of fields in a `Livery`.
+pub const LIVERY_FIELDS: usize = 6;
 
-    pub fn to_array(self) -> [u32; 4] {
-        [self.kind, self.paint, self.stripe, self.stripe_paint].map(|n| n as u32)
+impl Livery {
+    /// Number of choices in each field, in field order.
+    pub const COUNTS: [usize; LIVERY_FIELDS] = [
+        KINDS,
+        PAINTS.len(),
+        STRIPES.len(),
+        PAINTS.len(),
+        LOGOS.len(),
+        PAINTS.len(),
+    ];
+
+    pub fn to_array(self) -> [u32; LIVERY_FIELDS] {
+        [
+            self.kind,
+            self.paint,
+            self.stripe,
+            self.stripe_paint,
+            self.logo,
+            self.logo_paint,
+        ]
+        .map(|n| n as u32)
     }
 
     /// Build from saved numbers, clamping each into range.
-    pub fn from_array(a: [u32; 4]) -> Self {
+    pub fn from_array(a: [u32; LIVERY_FIELDS]) -> Self {
         let f = |i: usize| (a[i] as usize).min(Self::COUNTS[i] - 1);
         Livery {
             kind: f(0),
             paint: f(1),
             stripe: f(2),
             stripe_paint: f(3),
+            logo: f(4),
+            logo_paint: f(5),
         }
     }
 
@@ -141,6 +199,8 @@ impl Livery {
         car.kind = self.kind;
         car.stripe = self.stripe;
         car.stripe_color = PAINTS[self.stripe_paint].1;
+        car.logo = self.logo;
+        car.logo_color = PAINTS[self.logo_paint].1;
     }
 }
 
@@ -303,6 +363,9 @@ pub struct Car {
     /// Stripe design (index into `STRIPES`) and its colour.
     pub stripe: usize,
     pub stripe_color: Color,
+    /// Side logo (index into `LOGOS`) and its colour.
+    pub logo: usize,
+    pub logo_color: Color,
 }
 
 /// Downward pull on a car in the air (px/s^2).
@@ -347,6 +410,8 @@ impl Car {
             dirt: 0.0,
             stripe: 0,
             stripe_color: WHITE,
+            logo: 0,
+            logo_color: WHITE,
         }
     }
 
@@ -440,6 +505,15 @@ impl Car {
             top *= (0.6 + 0.07 * susp).min(1.0); // wading through thick mud
             acc *= 0.7;
             surf_grip *= 0.75;
+        }
+        // Worn wheel ruts along the racing line are firmer and quicker (most of all in mud).
+        if !self.air {
+            let rut = track.rut_at(self.pos);
+            top *= 1.0 + 0.06 * rut;
+            if track.in_mud(self.pos) {
+                top *= 1.0 + 0.12 * rut;
+                surf_grip += 0.1 * rut;
+            }
         }
         top *= surf_top;
         acc *= surf_acc;
@@ -1227,6 +1301,36 @@ impl Car {
         }
 
         sprung.set(true);
+        // A logo on each side of the body, between the wheels, reading forwards on both.
+        if self.logo > 0 {
+            let main = &parts[0].0;
+            let at = |l: f32| -> (f32, f32, f32, f32) {
+                let w = main.windows(2).find(|w| l >= w[0].0 && l <= w[1].0);
+                let (a, b) = w.map_or((main[0], main[main.len() - 1]), |w| (w[0], w[1]));
+                let k = if b.0 > a.0 { ((l - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 0.0 };
+                let mix = |x: f32, y: f32| x + (y - x) * k;
+                (mix(a.1, b.1), mix(a.2, b.2), mix(a.3, b.3), mix(a.4, b.4))
+            };
+            let l0 = (wl_front + wl_back) / 2.0;
+            let (centre, half, bottom, top) = at(l0);
+            let rad = (0.4 * (top - bottom)).clamp(0.6, 1.8);
+            let hc = (bottom + top) / 2.0 + raise;
+            let col = Color::new(
+                self.logo_color.r * 0.85,
+                self.logo_color.g * 0.85,
+                self.logo_color.b * 0.85,
+                1.0,
+            );
+            for s in [-1.0f32, 1.0] {
+                for poly in logo_polys(self.logo) {
+                    let pts: Vec<Vec3> = poly
+                        .iter()
+                        .map(|&(u, v)| pt(l0 + u * rad, centre + s * (half + 0.15), hc + v * rad / 1.3))
+                        .collect();
+                    draw_poly(opaque, &pts, col);
+                }
+            }
+        }
         // Mud splatters thrown up onto the nose, hood, windscreen and front wings. They stay put
         // on the bodywork (so they ride on the springs) and grow in number with `dirt`.
         if self.dirt > 0.02 {

@@ -3,7 +3,7 @@
 use super::*;
 
 /// Tallest dirt lump on the road (also the headroom kept above the road so lumps stay on screen).
-pub(super) const MOUND_H_MAX: f32 = 48.0;
+pub(super) const MOUND_H_MAX: f32 = 42.0;
 
 /// Where the circuit crosses itself, the horizontal stretch climbs a ramp, leaps over the other
 /// road (which runs along the floor of a trench) and lands on a matching ramp beyond it. The
@@ -15,7 +15,7 @@ pub(super) const RAMP_H: f32 = 34.0;
 /// spans `BRIDGE_SPAN` either side of the crossing; the other road runs underneath at ground
 /// level. The deck climbs on and off over `BRIDGE_RAMP`. It crosses exactly one road.
 pub(super) const BRIDGE_SPAN: f32 = 76.0;
-pub(super) const BRIDGE_RAMP: f32 = 104.0;
+pub(super) const BRIDGE_RAMP: f32 = 116.0;
 pub(super) const BRIDGE_H: f32 = 34.0;
 /// How the two roads of a crossing meet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,6 +27,23 @@ pub(super) enum Cross {
     /// One road passes over the other on a bridge.
     Bridge,
 }
+/// Wheel ruts: distance of each groove from the racing line, and its half-width (pixels).
+pub(super) const RUT_SEP: f32 = 8.0;
+pub(super) const RUT_W: f32 = 3.2;
+/// How many different drivers' lines are worn into the road.
+const RUT_TRACKS: u32 = 9;
+
+/// Stable pseudo-random number 0..1 for rut line `k` and purpose `q`.
+fn rut_hash(k: u32, q: u32) -> f32 {
+    let mut x = k.wrapping_mul(0x9E37_79B1) ^ q.wrapping_mul(0x85EB_CA6B) ^ 0x1234_5678;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    x = x.wrapping_mul(0x297A_2D39);
+    x ^= x >> 15;
+    (x & 0xFFFF) as f32 / 65535.0
+}
+use std::f32::consts::TAU;
 /// Lumps, puddles and mud keep this far from a crossing.
 const CROSS_CLEAR: f32 = 240.0;
 
@@ -43,7 +60,7 @@ pub(super) struct Lump {
 }
 
 /// Length of a lump's abrupt drop-off lip (pixels).
-pub(super) const LUMP_LIP: f32 = 14.0;
+pub(super) const LUMP_LIP: f32 = 28.0;
 
 impl Lump {
     /// Height of the lump above the road at `p` (0 outside it).
@@ -53,13 +70,15 @@ impl Lump {
         if a < -self.len || a > LUMP_LIP || b >= self.hw {
             return 0.0;
         }
+        // Rounded like a real heap of earth: a smooth, long rise with a domed crest and a
+        // shorter, softly curving back.
         let along = if a <= 0.0 {
             let up = (a + self.len) / self.len;
-            up * up * (3.0 - 2.0 * up) * 0.35 + up * 0.65 // mostly linear, eased at the foot
+            0.5 * (1.0 - (up * std::f32::consts::PI).cos())
         } else {
-            1.0 - a / LUMP_LIP
+            0.5 * (1.0 + (a / LUMP_LIP * std::f32::consts::PI).cos())
         };
-        let across = ease(((1.0 - b / self.hw) * 2.2).clamp(0.0, 1.0));
+        let across = ease(((1.0 - b / self.hw) * 1.5).clamp(0.0, 1.0));
         self.h * along * across
     }
 }
@@ -71,6 +90,10 @@ pub(super) struct Puddle {
     pub(super) rx: f32,
     pub(super) ry: f32,
     pub(super) z: f32,
+    /// Peak height of the dome of earth a mud patch heaps up (0 for water).
+    pub(super) hump: f32,
+    /// Number of crests of a wavy mound along the road (0 = a single smooth dome).
+    pub(super) waves: f32,
 }
 /// Spacing of the road's sample points (pixels).
 pub(super) const STEP: f32 = 8.0;
@@ -206,6 +229,64 @@ impl Road {
         self.mud.iter().any(|u| Self::puddle_d2(u, p) < 1.0)
     }
 
+    /// Sideways position of the racing line at sample `i`: the road's centre on straights,
+    /// swinging to the inside of a bend (the sign matches the side a point is on, `signed`).
+    pub(super) fn rut_centre(&self, i: usize) -> f32 {
+        let n = self.n();
+        let b = (0..7)
+            .map(|k| {
+                let j = (i + n + k - 3) % n;
+                self.nrm[j].perp_dot(self.nrm[(j + 1) % n])
+            })
+            .sum::<f32>()
+            / 7.0;
+        (b / 0.05).clamp(-1.0, 1.0) * 0.35 * self.hw[i]
+    }
+
+    /// Wheel ruts worn by hundreds of cars: the racing line is the deepest, and many other
+    /// pairs of grooves wander across the road at different offsets, appearing and fading out
+    /// along the way. `signed` is the sideways offset from the centre line at segment `i`,
+    /// fraction `t`. Returns 1 at the bottom of a groove, fading to 0 at its edge, and -1..0 on
+    /// the raised lip beside it.
+    pub(super) fn rut_profile(&self, i: usize, t: f32, signed: f32) -> f32 {
+        let n = self.n();
+        let s = i as f32 + t;
+        let hw = self.hw[i];
+        let c = self.rut_centre(i) * (1.0 - t) + self.rut_centre((i + 1) % n) * t;
+        let (mut deep, mut lip) = (0.0f32, 0.0f32);
+        for k in 0..RUT_TRACKS {
+            let h = |q: u32| rut_hash(k, q);
+            let (base, weight) = if k == 0 {
+                (c, 1.0)
+            } else {
+                // Another driver's line: its own place on the road, weaving gently, and only
+                // present for part of the lap.
+                let fade = 0.5 + 0.5 * (s * (0.02 + 0.05 * h(1)) + TAU * h(2)).sin();
+                let on = ((fade - 0.35) / 0.3).clamp(0.0, 1.0);
+                let wander = (s * (0.06 + 0.12 * h(3)) + TAU * h(4)).sin() * (6.0 + 14.0 * h(5));
+                (
+                    (h(0) * 2.0 - 1.0) * 0.7 * hw + wander + 0.3 * c,
+                    on * (0.45 + 0.5 * h(6)),
+                )
+            };
+            if weight <= 0.0 {
+                continue;
+            }
+            let sep = RUT_SEP * (0.9 + 0.25 * h(7));
+            let u = ((signed - base).abs() - sep).abs();
+            if u < RUT_W {
+                deep = deep.max(weight * ease(1.0 - u / RUT_W));
+            } else if u < RUT_W + 2.0 {
+                lip = lip.max(weight * (1.0 - (u - RUT_W) / 2.0));
+            }
+        }
+        if deep > 0.02 {
+            deep
+        } else {
+            -0.5 * lip
+        }
+    }
+
     /// How muddy the road is at `p`: 1 in a patch, fading out over its ragged rim.
     pub(super) fn mud_at(&self, p: Vec2) -> f32 {
         self.mud
@@ -270,7 +351,28 @@ impl Road {
 
     /// Height of every lump together at `p`.
     pub(super) fn lump_h(&self, p: Vec2) -> f32 {
-        self.lumps.iter().map(|l| l.height_at(p)).sum()
+        self.lumps.iter().map(|l| l.height_at(p)).sum::<f32>() + self.mud_h(p)
+    }
+
+    /// Height of the domes of mud heaped on the road at `p`.
+    pub(super) fn mud_h(&self, p: Vec2) -> f32 {
+        self.mud
+            .iter()
+            .map(|u| {
+                let d2 = Self::puddle_d2(u, p);
+                if d2 >= 1.0 {
+                    return 0.0;
+                }
+                let dome = 0.5 * (1.0 + (d2.sqrt() * std::f32::consts::PI).cos());
+                if u.waves <= 0.0 {
+                    return u.hump * dome;
+                }
+                // Wavy mound: a row of crests following one another along the road.
+                let a = (p - u.c).dot(u.dir) / u.rx;
+                let ripple = 0.5 + 0.5 * (a * u.waves * std::f32::consts::PI).cos();
+                u.hump * dome * (0.2 + 0.8 * ripple)
+            })
+            .sum()
     }
 
     pub(super) fn lerp_h(&self, i: usize, t: f32) -> f32 {
@@ -536,7 +638,7 @@ pub(super) fn build_road(
         let rough = if parts[part[i]].surface.is_paved() {
             0.0
         } else {
-            1.6
+            2.8
         };
         h[i] += bump[i] / peak * rough;
     }
@@ -557,8 +659,8 @@ pub(super) fn build_road(
         if d0.x.abs() < 0.98 {
             return false;
         }
-        // The road must be straight, dirt, and clear of corners for 15 samples either side.
-        (-5isize..=5).all(|s| {
+        // The road must be straight, dirt, and clear of corners for 12 samples either side.
+        (-4isize..=4).all(|s| {
             let k = (i + n).wrapping_add_signed(s * 3) % n;
             part[k] != 0 && loose(k) && dir(k).dot(d0) > 0.995
         })
@@ -577,15 +679,15 @@ pub(super) fn build_road(
     let mut chains: Vec<Vec<(usize, f32)>> = vec![];
 
     for i in order {
-        if starts.iter().any(|&s| sample_gap(i, s) <= 4 * CHAIN_GAP) || !straight_run(i) {
+        if starts.iter().any(|&s| sample_gap(i, s) <= 3 * CHAIN_GAP) || !straight_run(i) {
             continue;
         }
-        if starts.len() >= 24 {
+        if starts.len() >= 40 {
             break;
         }
-        // Mud roads get far fewer mounds, scattered in patches rather than long chains.
+        // Mud roads get slightly fewer mounds than dirt, in shorter chains.
         let muddy = parts[part[i]].surface == Surface::Mud;
-        if muddy && rand::gen_range(0.0f32, 1.0) < 0.65 {
+        if muddy && rand::gen_range(0.0f32, 1.0) < 0.35 {
             continue;
         }
         starts.push(i);
@@ -593,9 +695,9 @@ pub(super) fn build_road(
         let mut chain = vec![(i, off_hint)];
         let slalom = rand::gen_range(0, 2) == 0;
         let links = if muddy {
-            rand::gen_range(0, 2) // 0..=1 more
+            rand::gen_range(0, 3) // 0..=2 more
         } else {
-            rand::gen_range(1, 5) // 1..=4 more lumps after the first
+            rand::gen_range(1, 4) // 1..=3 more lumps after the first
         };
         for j in 1..=links {
             let k = (i + j * CHAIN_GAP) % n;
@@ -637,14 +739,19 @@ pub(super) fn build_road(
     // The lumps themselves, now the road width is known.
     let mut lumps: Vec<Lump> = vec![];
     for &(i, off_hint) in chains.iter().flatten() {
-        let height = rand::gen_range(MOUND_H_MAX * 0.4, MOUND_H_MAX * 0.65);
+        // A good spread from small to big mounds, with the odd really large one.
+        let mut r = rand::gen_range(0.0f32, 1.0);
+        if rand::gen_range(0.0f32, 1.0) < 0.15 {
+            r = 0.85 + 0.15 * rand::gen_range(0.0f32, 1.0);
+        }
+        let height = MOUND_H_MAX * (0.2 + 0.8 * r);
         // Half-width across the road: small ones leave room to drive round, big ones fill it.
-        let w = rand::gen_range(26.0f32, 42.0).min(hw[i] - 4.0);
+        let w = ((24.0 + 34.0 * r) * rand::gen_range(0.9f32, 1.1)).min(hw[i] - 4.0);
         let reach = (hw[i] - 4.0 - w).max(0.0);
         lumps.push(Lump {
             c: pos[i] + nrm[i] * (off_hint * reach).clamp(-reach, reach),
             dir: dir(i),
-            len: height / rand::gen_range(0.36f32, 0.46),
+            len: height / rand::gen_range(0.28f32, 0.34),
             hw: w,
             h: height,
         });
@@ -699,6 +806,8 @@ pub(super) fn build_road(
             rx: rand::gen_range(24.0, 34.0),
             ry,
             z: zc + 0.9,
+            hump: 0.0,
+            waves: 0.0,
         });
         centres.push(i);
     }
@@ -727,15 +836,18 @@ pub(super) fn build_road(
         {
             continue;
         }
-        let ry = (hw[i] * rand::gen_range(0.6f32, 0.95)).max(16.0);
-        let off = rand::gen_range(-0.3f32, 0.3) * hw[i];
+        let ry = (hw[i] * rand::gen_range(0.6f32, 0.95)).max(16.0).min(hw[i] - 4.0);
+        let reach = (hw[i] - 3.0 - ry).max(0.0);
+        let off = (rand::gen_range(-0.3f32, 0.3) * hw[i]).clamp(-reach, reach);
         let tangent = vec2(nrm[i].y, -nrm[i].x);
         mud.push(Puddle {
             c: pos[i] + nrm[i] * off,
             dir: tangent,
-            rx: rand::gen_range(32.0, 56.0),
+            rx: rand::gen_range(52.0, 110.0), // long, flowing mounds along the road
             ry,
             z: h[i],
+            hump: rand::gen_range(20.0, 36.0),
+            waves: if rand::gen_range(0, 2) == 0 { 0.0 } else { rand::gen_range(2, 5) as f32 },
         });
     }
 
@@ -770,7 +882,7 @@ pub(super) fn build_road(
                 }
                 Cross::Bridge => {
                     let u = (1.0 - (ax - BRIDGE_SPAN) / BRIDGE_RAMP).clamp(0.0, 1.0);
-                    lift[i] = BRIDGE_H * (0.7 * u + 0.3 * ease(u));
+                    lift[i] = BRIDGE_H * (0.5 * u + 0.5 * ease(u));
                     h[i] += lift[i];
                 }
             }

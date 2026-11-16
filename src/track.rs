@@ -108,6 +108,11 @@ pub enum Surface {
     Ice,
 }
 
+/// Surfaces soft enough to wear wheel ruts.
+pub(super) fn is_rutted(s: Surface) -> bool {
+    matches!(s, Surface::Dirt | Surface::Mud | Surface::SnowDirt | Surface::Slush)
+}
+
 impl Surface {
     const ALL: [Surface; 8] = [
         Surface::Dirt,
@@ -131,10 +136,10 @@ impl Surface {
             Surface::Sand => (0.65, 0.65, 0.8), // soft sand: slows the car without bogging it down
             Surface::Mud => (0.7, 0.75, 0.9),
             Surface::Asphalt => (1.3, 1.35, 1.2),
-            Surface::Snow => (0.9, 0.7, 0.4), // slippery: the car barely answers the wheel
-            Surface::SnowDirt => (0.95, 0.85, 0.55),
-            Surface::Slush => (0.65, 0.7, 0.6),
-            Surface::Ice => (1.15, 0.9, 0.3),
+            Surface::Snow => (0.9, 0.75, 0.55), // slippery, but the car still answers the wheel
+            Surface::SnowDirt => (0.95, 0.88, 0.68),
+            Surface::Slush => (0.65, 0.7, 0.7),
+            Surface::Ice => (1.15, 0.9, 0.5),
         }
     }
 
@@ -287,17 +292,22 @@ impl Layout {
         // Most maps cross over themselves: a jump ramp leaps one stretch over the other.
         // Crossings are fairly rare and never on a paved (tar) circuit. Most are flat (the two
         // roads just cross); only some have a jump ramp.
-        let mut figure8 = !th.paved && rand::gen_range(0, 10) < 2;
+        // Tar circuits are figure-8s half the time; other maps only rarely.
+        let mut figure8 = rand::gen_range(0, 10) < if th.paved { 5 } else { 2 };
         let roll = if figure8 { rand::gen_range(0, 10) } else { 10 };
         let mut kind = match roll {
             0..=2 => Cross::Jump,
             3..=5 => Cross::Bridge,
             _ => Cross::Flat,
         };
-        // Debug: MICROTOYS_CROSS=none|flat|jump|bridge forces the crossing (never on paved themes).
+        // Tar circuits only cross on a bridge (no trench jumps, no flat junctions).
+        if th.paved {
+            kind = Cross::Bridge;
+        }
+        // Debug: MICROTOYS_CROSS=none|flat|jump|bridge forces the crossing (paved themes only allow bridge).
         match std::env::var("MICROTOYS_CROSS").as_deref() {
             Ok("none") => figure8 = false,
-            Ok(s @ ("flat" | "jump" | "bridge")) if !th.paved => {
+            Ok(s @ ("flat" | "jump" | "bridge")) if !th.paved || s == "bridge" => {
                 figure8 = true;
                 kind = match s {
                     "jump" => Cross::Jump,
@@ -373,8 +383,9 @@ impl Layout {
         }
         parts[0].surface = Surface::Asphalt; // the start piece is always paved
         parts[m - 1].surface = Surface::Asphalt;
-        // Both roads through a crossing share the ground there, and it is always dirt (never tar).
-        if let Some(x) = cross {
+        // Both roads through a crossing share the ground there, and it is dirt (never tar) unless
+        // the circuit is paved, where a bridge keeps both roads tarmac.
+        if let (Some(x), false) = (cross, th.paved) {
             let cell = ((x.x / PIECE as f32) as i32, (x.y / PIECE as f32) as i32);
             for part in parts.iter_mut().filter(|p| {
                 p.cells.len() == 1
@@ -384,8 +395,28 @@ impl Layout {
             }
         }
         // Snow maps: every surface gets its snowy version, and only snow maps have them.
+        // Snow lies in patches: stretches that are fully snowy or icy, stretches with only a
+        // dusting, and stretches with none.
         if th.snowy {
-            parts.iter_mut().for_each(|p| p.surface = p.surface.snowy());
+            let mut level = 0;
+            for (k, p) in parts.iter_mut().enumerate() {
+                if k == 0 || rand::gen_range(0, 10) < 4 {
+                    level = match rand::gen_range(0, 20) {
+                        0..=4 => 0,
+                        5..=10 => 1,
+                        _ => 2,
+                    };
+                }
+                p.surface = match level {
+                    0 => p.surface,
+                    1 => match p.surface {
+                        Surface::Asphalt => Surface::Asphalt,
+                        Surface::Sand => Surface::SnowDirt,
+                        s => s.snowy(),
+                    },
+                    _ => p.surface.snowy(),
+                };
+            }
         }
 
         // Which shape owns each grid cell, and which cells hold a pit lane.
@@ -581,6 +612,19 @@ impl Track {
         d <= self.half_width * self.road.hw_at(i, t) / ROAD_HALF
     }
 
+    /// How deep in a wheel rut `p` is (0..1): loose dirt and mud roads wear grooves along the
+    /// racing line, where the ground is firmest and cars go fastest.
+    pub fn rut_at(&self, p: Vec2) -> f32 {
+        let (_, q, i, t) = self.nearest(p);
+        let n = self.road.n();
+        let surf = self.road.surface[if t < 0.5 { i } else { (i + 1) % n }];
+        if !is_rutted(surf) {
+            return 0.0;
+        }
+        let signed = (p - q).dot(self.road.lerp_nrm(i, t));
+        self.road.rut_profile(i, t, signed).max(0.0)
+    }
+
     /// True if `p` is in a patch of mud on the road.
     pub fn in_mud(&self, p: Vec2) -> bool {
         self.road.in_mud(p)
@@ -726,7 +770,7 @@ mod tests {
         }
     }
 
-    /// No paved circuit ever crosses itself, and the roads at a crossing are dirt.
+    /// Paved circuits only ever cross on a bridge; the roads at other crossings are dirt.
     #[test]
     fn crossings_are_dirt_only() {
         let _guard = rand::test_lock();
@@ -737,7 +781,10 @@ mod tests {
             let has_cross = layout.road.bridge || layout.road.no_wall.iter().any(|&w| w);
             if has_cross {
                 crossings += 1;
-                assert!(!THEMES[layout.theme].paved, "seed {seed}: crossing on a tar circuit");
+                assert!(
+                    !THEMES[layout.theme].paved || layout.road.bridge,
+                    "seed {seed}: non-bridge crossing on a tar circuit"
+                );
             }
         }
         assert!(crossings >= 5, "only {crossings} of 150 maps cross themselves");
@@ -799,7 +846,6 @@ mod tests {
             }
             bridges += 1;
             let n = r.n();
-            assert!(!THEMES[layout.theme].paved, "seed {seed}: bridge on a paved circuit");
             assert!(r.gap.iter().all(|&g| !g), "seed {seed}: bridge with a trench");
             let deck: Vec<usize> = (0..n).filter(|&i| r.span[i] > 0.0).collect();
             assert!(!deck.is_empty(), "seed {seed}: bridge without a deck");

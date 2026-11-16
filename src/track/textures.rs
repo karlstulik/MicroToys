@@ -375,7 +375,20 @@ pub(super) fn paint_map(
                         }
                         _ => {
                             // Worn wheel tracks along loose surfaces.
-                            if !surface.is_paved()
+                            if is_rutted(surface) {
+                                let r = road.rut_profile(seg, t, signed);
+                                let mud = surface == Surface::Mud;
+                                if r > 0.0 {
+                                    // Groove: dark at the bottom, and wet in mud.
+                                    c = scale_px(c, 1.0 - (if mud { 0.5 } else { 0.32 }) * r);
+                                    if mud && r > 0.5 {
+                                        c = mix_px(c, [52, 56, 62, 255], 0.25 * (r - 0.5));
+                                    }
+                                } else if r < 0.0 {
+                                    // Raised lip catches the light.
+                                    c = scale_px(c, 1.0 - 0.18 * r);
+                                }
+                            } else if !surface.is_paved()
                                 && ((signed.abs() - 16.0).abs() < 4.0)
                                 && noise < 0.7
                             {
@@ -425,9 +438,9 @@ pub(super) fn paint_map(
                     if mudy > 0.0 {
                         let lump = hash01(gx / 3, gy / 3);
                         let dark = if lump < 0.15 {
-                            [44, 30, 20, 255]
+                            [70, 48, 32, 255]
                         } else {
-                            rgb((78, 54, 34), 6)
+                            rgb((118, 84, 54), 6)
                         };
                         c = mix_px(c, dark, 0.92 * mudy);
                     }
