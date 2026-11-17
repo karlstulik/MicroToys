@@ -245,9 +245,6 @@ fn sync_track(
     }
 }
 
-/// Zoom of the demo race behind the title screen, which follows its green car.
-const DEMO_ZOOM: f32 = 2.0;
-
 /// What `fit_view` changes on a camera.
 type SplitCamData = (&'static mut Projection, &'static mut Transform, &'static mut Camera);
 
@@ -347,16 +344,12 @@ fn fit_view(
     let k = (vw / land_w).max(vh / land_h).max(1.0);
     vw /= k;
     vh /= k;
-    // Zoom in on the player's car in a race, and on the green car of the demo race behind the title
-    // screen; the view pans after it, staying inside the base view. With the menu open, or on any
-    // other screen, the whole map shows.
+    // Zoom in on the player's car in a race; the view pans after it, staying inside the base view.
+    // On the title screen (splash, demo race, menu) and any other screen, the whole map shows.
     let on_track = matches!(game.state, State::Race | State::Countdown(_));
     let racing = game.menu.is_none() && on_track;
-    let demo = game.menu.is_some() && !game.menu_open && on_track;
     let want = if racing {
         game.zoom
-    } else if demo {
-        DEMO_ZOOM
     } else {
         1.0
     };
@@ -366,7 +359,7 @@ fn fit_view(
     // Follow while zooming in or out too, so the car never slides out of frame mid-glide.
     // On a tall (portrait) window the view always follows the car, even fully zoomed out.
     let portrait = a < 1.0;
-    let target = if (racing || demo) && (zoom > 1.01 || (portrait && racing)) {
+    let target = if racing && (zoom > 1.01 || portrait) {
         track::project3(game.cars[0].pos, game.cars[0].z)
     } else {
         home

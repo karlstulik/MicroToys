@@ -185,6 +185,8 @@ pub struct Game {
     pub menu: Option<usize>,
     /// The menu items only appear once a key has been pressed on the title screen.
     pub menu_open: bool,
+    /// The icon splash over the demo race at start-up; the first key press removes it.
+    pub splash: bool,
     /// The game is paused (Esc); nothing advances and progress is kept.
     pub paused: bool,
     /// Highlighted pause-menu entry: 0 = Resume, 1 = Options, 2 = Quit to main menu.
@@ -363,6 +365,7 @@ impl Game {
             track_dirty: true,
             menu: Some(0),
             menu_open: false,
+            splash: true,
             paused: false,
             pause_sel: 0,
             pause_opts: None,
@@ -599,8 +602,11 @@ impl Game {
             self.menu = Some(sel);
             return false;
         }
-        if !self.menu_open {
-            // Title screen: any key or a click reveals the menu.
+        if self.splash {
+            // Start-up splash: the first key or click only removes it; the demo keeps driving.
+            self.splash = !(self.click || keys.get_just_pressed().any(|k| *k != KeyCode::F5));
+        } else if !self.menu_open {
+            // Title screen: the next key or click reveals the menu.
             self.menu_open = self.click || keys.get_just_pressed().any(|k| *k != KeyCode::F5);
         } else {
             // The mouse highlights the item under it; a click chooses it.

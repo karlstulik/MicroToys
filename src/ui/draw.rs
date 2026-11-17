@@ -10,11 +10,16 @@ use crate::track::SCREEN_W;
 #[derive(Component)]
 pub struct HudItem;
 
+/// The game icon as a texture, for the start-up splash.
+#[derive(Resource)]
+pub struct SplashImage(pub Handle<Image>);
+
 /// Rebuild the on-screen text each frame; it is only a handful of items.
 pub fn hud(
     mut commands: Commands,
     game: Res<Game>,
     show: Res<Showroom>,
+    splash: Res<SplashImage>,
     old: Query<Entity, With<HudItem>>,
 ) {
     for e in &old {
@@ -36,6 +41,28 @@ pub fn hud(
                     },
                     BackgroundColor(Color::new(0.0, 0.0, 0.0, a).bevy()),
                 ));
+            }
+            Hud::Splash => {
+                commands
+                    .spawn((
+                        HudItem,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                    ))
+                    .with_child((
+                        ImageNode::new(splash.0.clone()),
+                        Node {
+                            width: Val::Px(384.0),
+                            height: Val::Px(384.0),
+                            ..default()
+                        },
+                    ));
             }
             Hud::CenterAt { s, y, size, col } => {
                 commands

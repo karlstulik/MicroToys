@@ -176,6 +176,10 @@ impl Game {
     pub fn hud(&self) -> Vec<Hud> {
         let mut out = vec![];
         if let Some(sel) = self.menu.or(self.pause_opts) {
+            if self.splash {
+                out.push(Hud::Splash);
+                return out;
+            }
             if !self.menu_open {
                 return out; // just the race until a key is pressed
             }

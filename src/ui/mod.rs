@@ -3,7 +3,7 @@
 mod draw;
 mod screens;
 
-pub use draw::hud;
+pub use draw::{hud, SplashImage};
 
 use crate::career::CUPS;
 use crate::gfx::Color;
@@ -208,6 +208,8 @@ pub const DISPLAY_MODES: [&str; 3] = ["Windowed", "Borderless Fullscreen", "Excl
 /// What to show on top of the scene.
 pub enum Hud {
     Dim(f32),
+    /// The game icon, big in the middle of the window (start-up splash).
+    Splash,
     /// Text centred across the window with its baseline at `y`.
     CenterAt {
         s: String,

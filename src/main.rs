@@ -1,6 +1,8 @@
 // Mesh/geometry helpers take many scalar parameters and the terrain grid is indexed by (x, y),
 // so these two style lints would only make the code harder to read.
 #![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+// Release builds on Windows are GUI-subsystem apps, so no console window opens.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod car;
 mod career;
