@@ -142,6 +142,9 @@ pub struct Game {
     pub mouse_moved: bool,
     /// Race camera: zoom factor (1 = whole map) and the view centre in screen pixels.
     pub zoom: f32,
+    /// The zoom actually shown: eases towards `zoom` (or the title-screen demo zoom) so the view
+    /// glides in and out instead of jumping.
+    pub view_zoom: f32,
     pub cam: Vec2,
     /// Sounds queued by the game logic, played by `play_sfx`.
     pub sfx: Vec<sfx::Sfx>,
@@ -232,6 +235,7 @@ impl Game {
             click: false,
             mouse_moved: false,
             zoom: 1.0,
+            view_zoom: 1.0,
             cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
             sfx: vec![],
             autopilot: std::env::var("MICROTOYS_AUTO").is_ok(),
