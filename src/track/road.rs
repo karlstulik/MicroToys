@@ -591,19 +591,34 @@ pub(super) fn build_road(
             h[j] -= e;
         }
     };
+    // A circuit that is all tar only ever rolls gently: a lower slope limit and a longer smooth.
+    let all_tar = parts.iter().all(|p| p.surface.is_paved());
+    let slope = if all_tar { 0.12 } else { 0.27 };
     for _ in 0..80 {
         for i in 0..n {
-            relax(&mut h, i, (i + 1) % n, 0.27 * STEP);
+            relax(&mut h, i, (i + 1) % n, slope * STEP);
         }
         for &(i, j, d) in &pairs {
             relax(&mut h, i, j, 0.12 * d);
         }
     }
     // A final light smooth takes the corners off any kinks the limits left behind.
-    for _ in 0..6 {
+    for _ in 0..if all_tar { 60 } else { 6 } {
         let old = h.clone();
         for i in 0..n {
             h[i] = 0.5 * old[i] + 0.25 * (old[(i + n - 1) % n] + old[(i + 1) % n]);
+        }
+    }
+    // Keep the crossing roads level with each other after the smoothing.
+    if let (true, Some(x), Some((ia, ib))) = (all_tar, cross, hubs) {
+        let floor = 0.5 * (h[ia] + h[ib]);
+        for &i in &over {
+            if (pos[i].x - x.x).abs() < flat_to + 16.0 {
+                h[i] = floor;
+            }
+        }
+        for &i in &under {
+            h[i] = floor;
         }
     }
 
