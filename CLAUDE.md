@@ -59,3 +59,4 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 - No external assets: generate textures/sounds in code.
 - Keep game rules out of Bevy systems; put them in `game.rs` / `car.rs` so they stay unit-testable.
 - Don't commit `target/`, `career.sav`, or `career.sav.tmp`.
+- Keep `screenshots/README.md` up to date: a list of images grouped by artifact type (surfaces, crossings, ...). Update it whenever a screenshot is added, renamed or removed.
