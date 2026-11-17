@@ -115,6 +115,12 @@ pub fn cup_hit(p: Vec2) -> Option<usize> {
     in_centered_rect(p, CUP_BACK_Y, 400.0, 56.0).then_some(CUPS.len())
 }
 pub const DIFFICULTIES: [&str; 3] = ["Easy", "Normal", "Hard"];
+/// Touch joystick styles (Options > Controls) and a line explaining each.
+pub const STICK_STYLES: [&str; 2] = ["Floating", "Fixed"];
+pub const STICK_HINTS: [&str; 2] = [
+    "Appears under your left thumb wherever you touch",
+    "Always in the bottom left corner",
+];
 pub const DISPLAY_MODES: [&str; 3] = ["Windowed", "Borderless Fullscreen", "Exclusive Fullscreen"];
 
 /// What to show on top of the scene.

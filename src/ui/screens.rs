@@ -61,11 +61,31 @@ impl Game {
             let items = self.menu_items();
             match self.page {
                 Page::Options => out.push(Hud::CenterAt {
+                    s: "Options".into(),
+                    y: 380.0,
+                    size: 36.0,
+                    col: YELLOW,
+                }),
+                Page::Display => out.push(Hud::CenterAt {
                     s: "Display".into(),
                     y: 380.0,
                     size: 36.0,
                     col: YELLOW,
                 }),
+                Page::Controls => {
+                    out.push(Hud::CenterAt {
+                        s: "Controls".into(),
+                        y: 380.0,
+                        size: 36.0,
+                        col: YELLOW,
+                    });
+                    out.push(Hud::CenterAt {
+                        s: STICK_HINTS[self.touch_stick].into(),
+                        y: 590.0,
+                        size: 24.0,
+                        col: WHITE,
+                    });
+                }
                 Page::Difficulty => out.push(Hud::CenterAt {
                     s: "Difficulty".into(),
                     y: 380.0,

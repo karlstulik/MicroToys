@@ -54,9 +54,20 @@ impl Layout {
         (Vec2::new(self.w - 1.4 * r, 1.4 * r), r)
     }
 
-    /// A thumb landing here (left of the screen, below the top) starts the joystick.
-    fn stick_zone(&self, p: Vec2) -> bool {
-        p.x < self.w * 0.45 && p.y > self.h * 0.2
+    /// Centre of the joystick when it is fixed in the bottom-left corner.
+    pub fn fixed_stick(&self) -> Vec2 {
+        let r = self.r();
+        Vec2::new(2.6 * r, self.h - 2.2 * r)
+    }
+
+    /// A thumb landing here starts the joystick: anywhere on the left of the screen (below the
+    /// top), or on the fixed joystick.
+    fn stick_zone(&self, p: Vec2, fixed: bool) -> bool {
+        if fixed {
+            p.distance(self.fixed_stick()) <= self.stick_radius() * 1.3
+        } else {
+            p.x < self.w * 0.45 && p.y > self.h * 0.2
+        }
     }
 }
 
@@ -97,8 +108,16 @@ pub struct TouchControls {
 
 impl TouchControls {
     /// Process this frame's fingers. `racing`: the car is under the player's control (controls
-    /// show and drive); `gas`: the race is on (not the countdown), so the car accelerates by itself.
-    pub fn update(&mut self, layout: Layout, fingers: &[Finger], racing: bool, gas: bool) -> Output {
+    /// show and drive); `gas`: the race is on (not the countdown), so the car accelerates by itself; `fixed`: the
+    /// joystick sits in its corner instead of appearing under the thumb.
+    pub fn update(
+        &mut self,
+        layout: Layout,
+        fingers: &[Finger],
+        racing: bool,
+        gas: bool,
+        fixed: bool,
+    ) -> Output {
         let mut out = Output {
             zoom: 1.0,
             ..default()
@@ -125,8 +144,9 @@ impl TouchControls {
                 self.brake = Some(f.id);
             } else if racing && hit(layout.boost(), f.pos) && self.boost.is_none() {
                 self.boost = Some(f.id);
-            } else if racing && layout.stick_zone(f.pos) && self.stick.is_none() {
-                self.stick = Some((f.id, f.pos));
+            } else if racing && layout.stick_zone(f.pos, fixed) && self.stick.is_none() {
+                let origin = if fixed { layout.fixed_stick() } else { f.pos };
+                self.stick = Some((f.id, origin));
             } else {
                 out.tap = Some(f.pos);
             }
@@ -204,16 +224,29 @@ mod tests {
     #[test]
     fn joystick_steers_and_gas_is_automatic() {
         let mut t = TouchControls::default();
-        let o = t.update(L, &[f(1, 100.0, 250.0, true)], true, true);
+        let o = t.update(L, &[f(1, 100.0, 250.0, true)], true, true, false);
         assert!(o.held.contains(&KeyCode::ArrowUp), "gas is automatic once touching");
         assert!(!o.held.contains(&KeyCode::ArrowLeft) && !o.held.contains(&KeyCode::ArrowRight));
-        let o = t.update(L, &[f(1, 180.0, 250.0, false)], true, true);
+        let o = t.update(L, &[f(1, 180.0, 250.0, false)], true, true, false);
         assert!(o.held.contains(&KeyCode::ArrowRight));
-        let o = t.update(L, &[f(1, 20.0, 250.0, false)], true, true);
+        let o = t.update(L, &[f(1, 20.0, 250.0, false)], true, true, false);
         assert!(o.held.contains(&KeyCode::ArrowLeft));
-        let o = t.update(L, &[], true, true);
+        let o = t.update(L, &[], true, true, false);
         assert!(!o.held.contains(&KeyCode::ArrowLeft), "letting go straightens the wheel");
         assert!(t.stick.is_none());
+    }
+
+    #[test]
+    fn fixed_joystick_only_grabs_its_corner() {
+        let mut t = TouchControls::default();
+        // Left side, but away from the corner stick: not a joystick.
+        let o = t.update(L, &[f(1, 150.0, 120.0, true)], true, true, true);
+        assert!(t.stick.is_none() && o.tap.is_some());
+        let c = L.fixed_stick();
+        t.update(L, &[f(2, c.x + 5.0, c.y, true)], true, true, true);
+        assert_eq!(t.stick, Some((2, c)), "leans are measured from the fixed centre");
+        let o = t.update(L, &[f(2, c.x + 60.0, c.y, false)], true, true, true);
+        assert!(o.held.contains(&KeyCode::ArrowRight));
     }
 
     #[test]
@@ -221,11 +254,11 @@ mod tests {
         let mut t = TouchControls::default();
         let (b, _) = L.brake();
         let (n, _) = L.boost();
-        let o = t.update(L, &[f(1, b.x, b.y, true), f(2, n.x, n.y, true)], true, true);
+        let o = t.update(L, &[f(1, b.x, b.y, true), f(2, n.x, n.y, true)], true, true, false);
         assert!(o.held.contains(&KeyCode::ArrowDown));
         assert!(!o.held.contains(&KeyCode::ArrowUp), "braking lifts the gas");
         assert!(o.held.contains(&KeyCode::ShiftLeft));
-        let o = t.update(L, &[f(2, n.x, n.y, false)], true, true);
+        let o = t.update(L, &[f(2, n.x, n.y, false)], true, true, false);
         assert!(!o.held.contains(&KeyCode::ArrowDown));
         assert!(o.held.contains(&KeyCode::ShiftLeft));
     }
@@ -234,10 +267,10 @@ mod tests {
     fn pause_button_taps_escape_once() {
         let mut t = TouchControls::default();
         let (p, _) = L.pause();
-        let o = t.update(L, &[f(1, p.x, p.y, true)], false, false);
+        let o = t.update(L, &[f(1, p.x, p.y, true)], false, false, false);
         assert_eq!(o.taps, vec![KeyCode::Escape]);
         assert!(o.tap.is_none(), "not also a menu click");
-        let o = t.update(L, &[f(1, p.x, p.y, false)], false, false);
+        let o = t.update(L, &[f(1, p.x, p.y, false)], false, false, false);
         assert!(o.taps.is_empty());
     }
 
@@ -245,18 +278,18 @@ mod tests {
     fn two_free_fingers_pinch_to_zoom() {
         let mut t = TouchControls::default();
         let mid = |d: f32| [f(1, 600.0 - d, 100.0, false), f(2, 600.0 + d, 100.0, false)];
-        let o = t.update(L, &[f(1, 550.0, 100.0, true), f(2, 650.0, 100.0, true)], true, true);
+        let o = t.update(L, &[f(1, 550.0, 100.0, true), f(2, 650.0, 100.0, true)], true, true, false);
         assert_eq!(o.zoom, 1.0, "no change on the first frame");
-        let o = t.update(L, &mid(100.0), true, true);
+        let o = t.update(L, &mid(100.0), true, true, false);
         assert!((o.zoom - 2.0).abs() < 1e-3, "fingers twice as far apart zoom in 2x");
-        let o = t.update(L, &mid(50.0), true, true);
+        let o = t.update(L, &mid(50.0), true, true, false);
         assert!((o.zoom - 0.5).abs() < 1e-3);
     }
 
     #[test]
     fn taps_outside_a_race_click_and_do_not_drive() {
         let mut t = TouchControls::default();
-        let o = t.update(L, &[f(1, 100.0, 250.0, true)], false, false);
+        let o = t.update(L, &[f(1, 100.0, 250.0, true)], false, false, false);
         assert_eq!(o.tap, Some(Vec2::new(100.0, 250.0)));
         assert!(o.held.is_empty() && t.stick.is_none());
     }

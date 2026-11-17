@@ -31,6 +31,8 @@ pub struct TouchInput {
     pub tap: Option<Vec2>,
     /// Whether the player's car is being driven (controls show).
     pub racing: bool,
+    /// The joystick is fixed in its corner (Options > Controls).
+    pub fixed: bool,
 }
 
 /// Is the player driving a race right now (not in a menu or paused)?
@@ -62,12 +64,14 @@ fn read_touches(
         })
         .collect();
     let (racing, gas) = driving(&game);
-    let out = input.controls.update(layout, &fingers, racing, gas);
+    let fixed = game.touch_stick == 1;
+    let out = input.controls.update(layout, &fingers, racing, gas, fixed);
     input.held = out.held;
     input.taps = out.taps;
     input.zoom = out.zoom;
     input.tap = out.tap;
     input.racing = racing;
+    input.fixed = fixed;
 }
 
 #[derive(Component, Clone, Copy, PartialEq)]
@@ -145,12 +149,14 @@ fn show_controls(
             Part::Pause => (layout.pause().0, layout.pause().1, c.seen),
             Part::StickBase => {
                 let r = layout.stick_radius();
-                (c.stick.map_or(Vec2::ZERO, |s| s.1), r, c.stick.is_some())
+                let show = c.stick.is_some() || (input.fixed && input.racing && c.seen);
+                (stick_centre(c, &layout, input.fixed), r, show)
             }
             Part::StickKnob => {
                 let r = layout.r() * 0.55;
-                let base = c.stick.map_or(Vec2::ZERO, |s| s.1);
-                (base + c.lean * layout.stick_radius(), r, c.stick.is_some())
+                let show = c.stick.is_some() || (input.fixed && input.racing && c.seen);
+                let at = stick_centre(c, &layout, input.fixed) + c.lean * layout.stick_radius();
+                (at, r, show)
             }
         };
         let pressed = match part {
@@ -168,5 +174,14 @@ fn show_controls(
         } else {
             Visibility::Hidden
         };
+    }
+}
+
+/// Where the joystick base is: under the thumb, or in its corner when fixed and not held.
+fn stick_centre(c: &crate::touch::TouchControls, layout: &Layout, fixed: bool) -> Vec2 {
+    match c.stick {
+        Some((_, origin)) => origin,
+        None if fixed => layout.fixed_stick(),
+        None => Vec2::ZERO,
     }
 }

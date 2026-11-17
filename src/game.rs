@@ -73,7 +73,12 @@ pub enum Mode {
 pub enum Page {
     Main,
     Career,
+    /// Options hub: Display, Controls, Back.
     Options,
+    /// Options > Display: window mode.
+    Display,
+    /// Options > Controls: touch joystick style.
+    Controls,
     /// Quick play: choose how hard the rivals are.
     Difficulty,
     /// Key bindings.
@@ -122,6 +127,8 @@ pub struct Game {
     pub cup_msg: Vec<String>,
     /// Chosen display mode (index into DISPLAY_MODES), applied to the window by `game_update`.
     pub display: usize,
+    /// Touch joystick style (index into `STICK_STYLES`): 0 floating, 1 fixed.
+    pub touch_stick: usize,
     pub display_dirty: bool,
     /// Shop selection: 0..=3 are the upgrade cards (2x2 grid), 4 is the Race button.
     pub shop_sel: usize,
@@ -163,7 +170,12 @@ impl Game {
                 v.push("Back".into());
                 v
             }
-            Page::Options => {
+            Page::Options => vec!["Display".into(), "Controls".into(), "Back".into()],
+            Page::Controls => vec![
+                format!("Joystick: {}", STICK_STYLES[self.touch_stick]),
+                "Back".into(),
+            ],
+            Page::Display => {
                 let mut v: Vec<String> = DISPLAY_MODES
                     .iter()
                     .enumerate()
@@ -211,6 +223,7 @@ impl Game {
             cup_sel: 0,
             cup_msg: vec![],
             display: 0,
+            touch_stick: 0,
             display_dirty: false,
             shop_sel: 0,
             shop_flash: 0.0,
@@ -372,6 +385,14 @@ impl Game {
                         self.page = Page::Main;
                         sel = 2;
                     }
+                    Page::Display => {
+                        self.page = Page::Options;
+                        sel = 0;
+                    }
+                    Page::Controls => {
+                        self.page = Page::Options;
+                        sel = 1;
+                    }
                     Page::Difficulty => {
                         self.page = Page::Main;
                         sel = 0;
@@ -386,13 +407,35 @@ impl Game {
         self.menu = Some(sel);
         if chosen {
             match self.page {
-                Page::Options => {
+                Page::Options => match sel {
+                    0 => {
+                        self.page = Page::Display;
+                        self.menu = Some(self.display);
+                    }
+                    1 => {
+                        self.page = Page::Controls;
+                        self.menu = Some(0);
+                    }
+                    _ => {
+                        self.page = Page::Main;
+                        self.menu = Some(2);
+                    }
+                },
+                Page::Display => {
                     if sel < DISPLAY_MODES.len() {
                         self.display = sel;
                         self.display_dirty = true;
                     } else {
-                        self.page = Page::Main;
-                        self.menu = Some(2);
+                        self.page = Page::Options;
+                        self.menu = Some(0);
+                    }
+                }
+                Page::Controls => {
+                    if sel == 0 {
+                        self.touch_stick = (self.touch_stick + 1) % STICK_STYLES.len();
+                    } else {
+                        self.page = Page::Options;
+                        self.menu = Some(1);
                     }
                 }
                 Page::Help => {
@@ -432,7 +475,7 @@ impl Game {
                     }
                     2 => {
                         self.page = Page::Options;
-                        self.menu = Some(self.display);
+                        self.menu = Some(0);
                     }
                     3 => {
                         self.page = Page::Help;
