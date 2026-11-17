@@ -741,6 +741,11 @@ impl Track {
         self.road.lift[i] > 0.0
     }
 
+    /// True if `p` is on a dirt lump or mud hump, which launch cars like a small ramp.
+    pub fn on_lump(&self, p: Vec2) -> bool {
+        self.road.on_lump(p)
+    }
+
     /// True if `p` (on road segment `seg`) is on the floor of a crossing's trench, where a car
     /// that missed the landing ramp comes down.
     pub fn in_gap(&self, p: Vec2, seg: usize) -> bool {

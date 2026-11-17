@@ -722,6 +722,10 @@ const GAP_LANDING_KEEP: f32 = 0.25;
 const SLOW_LAUNCH_BONUS: f32 = 0.25;
 /// Fastest upward take-off speed off a jump ramp (px/s).
 const LAUNCH_MAX_VZ: f32 = 260.0;
+/// Share of the rise a car keeps leaving a dirt lump or mud hump (more than a plain crest).
+const LUMP_BOOST: f32 = 1.2;
+/// Fastest upward take-off speed off a lump or hump (px/s).
+const LUMP_MAX_VZ: f32 = 170.0;
 /// Share of an ordinary hill's rise the car carries over its crest: the springs soak up the
 /// rest, so only a sharp crest taken fast gives a short hop.
 const CREST_KEEP: f32 = 0.5;
@@ -1080,13 +1084,24 @@ impl Car {
             // part of its climb over the top, so it hops at most a little off a sharp crest.
             let rise = (ground - ground_before) / dt.max(1e-3);
             self.vz = if rise < TAKEOFF_MIN_VZ {
-                rise.clamp(-120.0, 0.0)
+                if vz_before > 0.0 && track.on_lump(self.pos) {
+                    // Over the flat crest of a lump the car keeps the upward speed it gained on
+                    // the climb (slowing only as gravity pulls), so the drop-off lip lets it fly.
+                    (vz_before - AIR_G * dt).max(rise.clamp(-120.0, 0.0))
+                } else {
+                    rise.clamp(-120.0, 0.0)
+                }
             } else if track.on_ramp(self.pos, seg) {
                 // A slow car gets a little extra lift so it still clears the jump.
                 let slow = (1.0 - self.speed / self.top_speed()).clamp(0.0, 1.0);
                 // Never faster upward than the car is travelling, so a crawling car only hops.
                 (rise * LAUNCH_BOOST * (1.0 + SLOW_LAUNCH_BONUS * slow))
                     .min(LAUNCH_MAX_VZ)
+                    .min(self.speed.max(0.0) * LAUNCH_VZ_PER_SPEED)
+            } else if track.on_lump(self.pos) {
+                // Dirt lumps and mud humps act as small ramps.
+                (rise * LUMP_BOOST)
+                    .min(LUMP_MAX_VZ)
                     .min(self.speed.max(0.0) * LAUNCH_VZ_PER_SPEED)
             } else {
                 (rise * CREST_KEEP).min(CREST_MAX_VZ)

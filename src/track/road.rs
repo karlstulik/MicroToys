@@ -378,6 +378,11 @@ impl Road {
         self.lumps.iter().map(|l| l.height_at(p)).sum::<f32>() + self.mud_h(p)
     }
 
+    /// True if `p` is on a dirt lump or a mud hump (anything that heaps the road up to be jumped).
+    pub(super) fn on_lump(&self, p: Vec2) -> bool {
+        self.lump_h(p) > 1.0
+    }
+
     /// Height of the domes of mud heaped on the road at `p`.
     pub(super) fn mud_h(&self, p: Vec2) -> f32 {
         self.mud
@@ -927,7 +932,7 @@ pub(super) fn build_road(
         let off = (rand::gen_range(-0.3f32, 0.3) * hw[i]).clamp(-reach, reach);
         let tangent = vec2(nrm[i].y, -nrm[i].x);
         let rx = rand::gen_range(52.0, 110.0); // long, flowing mounds along the road
-        let hump = rand::gen_range(11.0, 20.0); // low domes: tall humps launched cars too hard
+        let hump = rand::gen_range(14.0, 24.0);
         let waves = if rand::gen_range(0, 2) == 0 {
             0.0
         } else {
