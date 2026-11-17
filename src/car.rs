@@ -2592,16 +2592,20 @@ pub fn collide(cars: &mut [Car]) -> Vec<(Vec2, f32)> {
                 }
             }
             if let Some((n, overlap, at)) = deepest {
-                // Push clear a little more than the overlap so cars do not stay locked together.
-                cars[i].pos -= n * overlap * 0.8;
-                cars[j].pos += n * overlap * 0.8;
+                // Push clear of the overlap plus a small gap so cars do not stay locked together.
+                let push = overlap * 0.5 + 1.0;
+                cars[i].pos -= n * push;
+                cars[j].pos += n * push;
                 let approach = (cars[j].velocity() - cars[i].velocity()).dot(n);
-                if approach < 0.0 {
-                    // equal masses, a lively bounce; slow touches still get a small kick apart
+                if approach < 6.0 {
+                    // equal masses, a lively bounce; slow, resting or drifting-together contacts
+                    // still get a kick apart so a pair can never wedge or push each other along
                     let dv = n * (-approach * 0.8).max(25.0);
                     cars[i].shove(-dv, at);
                     cars[j].shove(dv, at);
-                    hits.push((at, -approach));
+                    if approach < 0.0 {
+                        hits.push((at, -approach));
+                    }
                 }
             }
         }
