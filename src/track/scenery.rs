@@ -473,6 +473,18 @@ enum Prop {
         kind: u8,
         seed: usize,
     },
+    /// A big rounded boulder standing proud of the ground: round, oval or lumpy and odd.
+    Boulder {
+        c: Vec2,
+        /// Half sizes along and across its own direction `rot` (radians).
+        rx: f32,
+        ry: f32,
+        h: f32,
+        rot: f32,
+        /// How lumpy the outline is (0 smooth .. 0.4 very knobbly).
+        lump: f32,
+        seed: usize,
+    },
     Mountain {
         c: Vec2,
         r: f32,
@@ -1177,6 +1189,135 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// A few big boulders standing well above the ground: round, oval, or odd and lumpy.
+    fn boulders(&mut self, hgt: &Hgt) {
+        // Tries to stand one boulder of half-length `rx` at `p`.
+        let put = |s: &mut Self, p: Vec2, rx: f32, pad: f32| -> bool {
+            let (ry, lump) = match ri(0, 3) {
+                0 => (rx * rf(0.9, 1.0), 0.04),   // round
+                1 => (rx * rf(0.45, 0.65), 0.06), // oval
+                _ => (rx * rf(0.55, 0.9), 0.3),   // odd and knobbly
+            };
+            let h = rx * rf(0.8, 1.3);
+            let rect = Rect::square(p, rx);
+            if gh(hgt, p) < WATER_H + 3.0 || !s.fits(hgt, &rect, h, 80.0 + rx, pad) {
+                return false;
+            }
+            s.place(
+                rect,
+                Prop::Boulder {
+                    c: p,
+                    rx,
+                    ry,
+                    h,
+                    rot: rf(0.0, TAU),
+                    lump,
+                    seed: ri(0, 100000),
+                },
+            );
+            true
+        };
+        let anywhere = || vec2(rf(LX.0, LX.1), rf(LY.0, LY.1));
+        // Mountain-like boulders: vast, tall and knobbly, placed first so they get the room.
+        let mut peaks = 0;
+        for _ in 0..60 {
+            if peaks >= 3 {
+                break;
+            }
+            let p = anywhere();
+            let rx = rf(90.0, 140.0);
+            let h = rx * rf(1.2, 1.8);
+            let rect = Rect::square(p, rx);
+            if gh(hgt, p) < WATER_H + 3.0 || !self.fits(hgt, &rect, h, 80.0 + rx, 4.0) {
+                continue;
+            }
+            self.place(
+                rect,
+                Prop::Boulder {
+                    c: p,
+                    rx,
+                    ry: rx * rf(0.6, 0.9),
+                    h,
+                    rot: rf(0.0, TAU),
+                    lump: rf(0.2, 0.32),
+                    seed: ri(0, 100000),
+                },
+            );
+            peaks += 1;
+        }
+        // Clumps of massive boulders: a heap of giants packed round a middle one.
+        let mut clumps = 0;
+        for _ in 0..40 {
+            if clumps >= 3 {
+                break;
+            }
+            let mid = anywhere();
+            if !put(self, mid, rf(40.0, 62.0), 2.0) {
+                continue;
+            }
+            clumps += 1;
+            for _ in 0..24 {
+                let a = rf(0.0, TAU);
+                let p = mid + vec2(a.cos(), a.sin()) * rf(60.0, 150.0);
+                put(self, p, rf(24.0, 52.0), 2.0);
+            }
+        }
+        // Patches: a few even bigger boulders, each ringed by many smaller individual boulders
+        // standing almost touching.
+        let mut patches = 0;
+        for _ in 0..40 {
+            if patches >= 2 {
+                break;
+            }
+            let mid = anywhere();
+            let big = rf(70.0, 95.0);
+            if !put(self, mid, big, 1.0) {
+                continue;
+            }
+            patches += 1;
+            for _ in 0..60 {
+                let a = rf(0.0, TAU);
+                let rx = rf(10.0, 30.0);
+                let p = mid + vec2(a.cos(), a.sin()) * rf(big * 0.8, big * 2.4);
+                put(self, p, rx, 0.5);
+            }
+        }
+        // Plenty of single boulders besides.
+        let mut singles = 0;
+        for _ in 0..200 {
+            if singles >= 16 {
+                break;
+            }
+            singles += put(self, anywhere(), rf(14.0, 34.0), 2.0) as usize;
+        }
+    }
+
+    /// Loose rocks across the open land, from pebbles to huge boulders: the bigger, the rarer.
+    fn rocks(&mut self, hgt: &Hgt) {
+        for _ in 0..170 {
+            let p = vec2(rf(LX.0, LX.1), rf(LY.0, LY.1));
+            let r = 3.0 + 42.0 * rf(0.0, 1.0).powi(8);
+            // Boulders are squat; the huge ones stand a little taller.
+            let height = r * rf(0.6, 0.85);
+            let rect = Rect::square(p, r);
+            if gh(hgt, p) < WATER_H + 3.0 {
+                continue;
+            }
+            if self.fits(hgt, &rect, height, 60.0 + r, 1.5) {
+                self.place(
+                    rect,
+                    Prop::Tree {
+                        c: p,
+                        r,
+                        h: height,
+                        kind: 4,
+                        seed: ri(0, 100000),
+                    },
+                );
+            }
+        }
+    }
+
     /// Forests, single trees, bushes, cacti and boulders, thickest in clumps.
     fn scatter(&mut self, hgt: &Hgt) {
         let ph = (rf(0.0, TAU), rf(0.0, TAU));
@@ -1286,6 +1427,8 @@ pub(super) fn plan(ti: usize, road: &Road, parts: &[Part], hgt: &mut [Vec<f32>])
     // Buildings (pit garages, stands, city blocks, car parks, villages) are switched off for now.
     let _ = parts;
     pl.scatter(hgt);
+    pl.rocks(hgt);
+    pl.boulders(hgt);
     Scenery {
         props: pl.props,
         ti,
@@ -1350,6 +1493,15 @@ impl Scenery {
                     kind,
                     seed,
                 } => tree(out, hgt, self.ti, *c, *r, *h, *kind, *seed),
+                Prop::Boulder {
+                    c,
+                    rx,
+                    ry,
+                    h,
+                    rot,
+                    lump,
+                    seed,
+                } => boulder(out, hgt, self.ti, *c, (*rx, *ry), *h, (*rot, *lump), *seed),
                 Prop::Mountain {
                     c,
                     r,
@@ -1696,6 +1848,64 @@ fn gantry(out: &mut Builder, hgt: &Hgt, a: Vec2, b: Vec2) {
     );
 }
 
+/// A big rounded boulder: a lumpy ellipsoid (`radii` along and across `rot`) resting on the
+/// ground with its lower part sunk in. `shape` is (`rot`, `lump`).
+fn boulder(
+    out: &mut Builder,
+    hgt: &Hgt,
+    ti: usize,
+    c: Vec2,
+    radii: (f32, f32),
+    h: f32,
+    shape: (f32, f32),
+    seed: usize,
+) {
+    let (rx, ry) = radii;
+    let (rot, lump) = shape;
+    let col = match ti {
+        2 => c8(176, 128, 96),
+        3 => c8(150, 156, 168),
+        _ => c8(124, 122, 118),
+    };
+    let col = tint(col, 0.85 + 0.3 * h2(seed, 5));
+    let gz = gh(hgt, c);
+    let zc = gz + h * 0.3;
+    const RINGS: usize = 5;
+    const SEGS: usize = 12;
+    let (sr, cr) = rot.sin_cos();
+    let point = |k: usize, i: usize| {
+        let phi = -0.5 + (std::f32::consts::FRAC_PI_2 + 0.5) * k as f32 / RINGS as f32;
+        if k == RINGS {
+            return v3(c, zc + h * 0.7 * (1.0 + lump * (h2(seed, 99) - 0.5)));
+        }
+        let a = TAU * i as f32 / SEGS as f32;
+        let bump = 1.0 + lump * 2.0 * (h2(seed + i, k * 7) - 0.5);
+        let (u, v) = (a.cos() * rx * phi.cos() * bump, a.sin() * ry * phi.cos() * bump);
+        v3(
+            c + vec2(u * cr - v * sr, u * sr + v * cr),
+            zc + h * 0.7 * phi.sin() * bump,
+        )
+    };
+    let inside = v3(c, zc);
+    for k in 0..RINGS {
+        for i in 0..SEGS {
+            let j = (i + 1) % SEGS;
+            let jit = 0.82 + 0.28 * h2(seed + i, k * 3 + 1);
+            if k + 1 == RINGS {
+                facet(out, &[point(k, i), point(k, j), point(RINGS, 0)], inside, col, jit);
+            } else {
+                facet(
+                    out,
+                    &[point(k, i), point(k, j), point(k + 1, j), point(k + 1, i)],
+                    inside,
+                    col,
+                    jit,
+                );
+            }
+        }
+    }
+}
+
 fn tree(out: &mut Builder, hgt: &Hgt, ti: usize, c: Vec2, r: f32, h: f32, kind: u8, seed: usize) {
     let z = gh(hgt, c) - 1.0;
     let trunk = c8(96, 66, 42);
@@ -1806,7 +2016,9 @@ fn tree(out: &mut Builder, hgt: &Hgt, ti: usize, c: Vec2, r: f32, h: f32, kind: 
                 3 => c8(150, 156, 168),
                 _ => c8(124, 122, 118),
             };
-            blob(out, c, r, z, z + h, 6, col, seed);
+            // Bigger rocks get more facets, and each has its own tone.
+            let col = tint(col, 0.85 + 0.3 * h2(seed, 5));
+            blob(out, c, r, z, z + h, (6 + (r / 6.0) as usize).min(12), col, seed);
         }
     }
 }

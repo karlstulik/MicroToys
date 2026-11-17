@@ -497,6 +497,49 @@ pub(super) fn build_road_meshes(
             }
         }
     }
+
+    // Stones: faceted little rocks (a base ring, a wider middle ring and a peak) on the road.
+    const FACES: usize = 7;
+    let rock = th.rocks;
+    for s in road.stones.iter() {
+        let (_, seg, t) = road.nearest(s.c);
+        let z = road.lerp_h(seg, t);
+        let tone = 0.8 + 0.4 * hash01(s.seed, 11);
+        let base = Color::new(
+            (rock.0 as f32 / 255.0 * tone).min(1.0),
+            (rock.1 as f32 / 255.0 * tone).min(1.0),
+            (rock.2 as f32 / 255.0 * tone).min(1.0),
+            1.0,
+        );
+        let h = s.peak();
+        let ring = |k: usize, rad: f32, dz: f32| {
+            let a = std::f32::consts::TAU * k as f32 / FACES as f32;
+            let w = rad * (0.82 + 0.36 * hash01(s.seed * 13 + k, (dz * 8.0) as usize));
+            vec3(s.c.x + a.cos() * w, s.c.y + a.sin() * w, z + dz)
+        };
+        let peak = vec3(
+            s.c.x + (hash01(s.seed, 13) - 0.5) * s.r * 0.4,
+            s.c.y + (hash01(s.seed, 14) - 0.5) * s.r * 0.4,
+            z + h,
+        );
+        for k in 0..FACES {
+            let j = (k + 1) % FACES;
+            let jit = 0.8 + 0.3 * hash01(s.seed + k, 15);
+            let side = [
+                ring(k, s.r * 0.85, 0.2),
+                ring(j, s.r * 0.85, 0.2),
+                ring(j, s.r, h * 0.5),
+                ring(k, s.r, h * 0.5),
+            ];
+            let cap = [ring(k, s.r, h * 0.5), ring(j, s.r, h * 0.5), peak];
+            let lit = |q: &[Vec3]| {
+                let l = lighting((q[2] - q[0]).cross(q[1] - q[0]));
+                shade(base, l * jit)
+            };
+            plain.poly(&side, lit(&side));
+            plain.poly(&cap, lit(&cap));
+        }
+    }
     wear
 }
 

@@ -837,6 +837,11 @@ impl Track {
         self.road.lump_h(p)
     }
 
+    /// Height (pixels) of the stones lying on the road at `p` (0 on clear road).
+    pub fn stone_height(&self, p: Vec2) -> f32 {
+        self.road.stone_h(p)
+    }
+
     /// True if `p` is in a patch of mud on the road.
     pub fn in_mud(&self, p: Vec2) -> bool {
         self.road.in_mud(p)

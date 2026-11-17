@@ -86,6 +86,32 @@ pub(super) struct Puddle {
     /// crust that hardly slows a car.
     pub(super) firm: f32,
 }
+/// A loose stone lying on the road: small ones are common, big ones scarce. Purely scenery.
+pub(super) struct Stone {
+    pub(super) c: Vec2,
+    /// Radius on the road (pixels).
+    pub(super) r: f32,
+    /// Picks the stone's lumpy shape and tone.
+    pub(super) seed: usize,
+}
+
+impl Stone {
+    /// How tall the stone stands above the road (shared by the drawn rock and the physics).
+    pub(super) fn peak(&self) -> f32 {
+        self.r * (0.55 + 0.3 * hash01(self.seed, 12))
+    }
+
+    /// Height of the stone above the road at `p` (0 outside it): a hard dome that cars bump over.
+    pub(super) fn height_at(&self, p: Vec2) -> f32 {
+        let d2 = p.distance_squared(self.c) / (self.r * self.r);
+        if d2 >= 1.0 {
+            0.0
+        } else {
+            self.peak() * (1.0 - d2)
+        }
+    }
+}
+
 /// Spacing of the road's sample points (pixels).
 pub(super) const STEP: f32 = 8.0;
 /// Size of the spatial-index buckets used for "what road is near here?" questions.
@@ -161,6 +187,8 @@ pub(super) struct Road {
     pub(super) mud: Vec<Puddle>,
     /// Heaps of earth on dirt stretches (raise the road under them).
     pub(super) lumps: Vec<Lump>,
+    /// Loose stones of all sizes scattered over the road.
+    pub(super) stones: Vec<Stone>,
     /// How far a jump ramp raises each sample above the ground (0 away from a crossing).
     pub(super) lift: Vec<f32>,
     /// Samples inside the trench of a jump: no road surface is drawn there (the other road runs
@@ -373,9 +401,15 @@ impl Road {
         best
     }
 
-    /// Height of every lump together at `p`.
+    /// Height of every lump (and stone) together at `p`.
     pub(super) fn lump_h(&self, p: Vec2) -> f32 {
         self.lumps.iter().map(|l| l.height_at(p)).sum::<f32>() + self.mud_h(p)
+    }
+
+    /// Height of the stones lying at `p` (0 on clear road). Cars are jolted by this, not lifted:
+    /// it is kept out of `lump_h` so stones never act as ramps.
+    pub(super) fn stone_h(&self, p: Vec2) -> f32 {
+        self.stones.iter().map(|s| s.height_at(p)).sum()
     }
 
     /// True if `p` is on a dirt lump or a mud hump (anything that heaps the road up to be jumped).
@@ -1027,6 +1061,50 @@ pub(super) fn build_road(
         }
     }
 
+    //    h) Stones: sizes follow a steep curve, so small pebbles are everywhere and the big ones
+    //       rare. They keep off the start, pits, jumps, puddles, mud and heaps of earth.
+    let mut stones: Vec<Stone> = vec![];
+    let mut big = 0;
+    for k in 0..400usize {
+        if stones.len() >= 80 {
+            break;
+        }
+        let i = rand::gen_range(0, n);
+        if part[i] == 0
+            || by_crossing(i)
+            || gap[i]
+            || lift[i] > 0.0
+            || span[i] > 0.0
+            || parts[part[i]].style == Style::Pit
+        {
+            continue;
+        }
+        let r = 1.6 + 7.4 * rand::gen_range(0.0f32, 1.0).powi(5);
+        if r > 6.0 && big >= 5 {
+            continue;
+        }
+        let reach = hw[i] - r - 3.0;
+        if reach <= 0.0 {
+            continue;
+        }
+        let c = pos[i] + nrm[i] * rand::gen_range(-reach, reach);
+        let clear = puddles.iter().chain(mud.iter()).all(|u| {
+            c.distance(u.c) > u.rx.max(u.ry) + r + 2.0
+        }) && lumps
+            .iter()
+            .all(|l| c.distance(l.c) > l.len + l.hw + r)
+            && stones.iter().all(|s| c.distance(s.c) > s.r + r + 1.0);
+        if !clear {
+            continue;
+        }
+        big += (r > 6.0) as usize;
+        stones.push(Stone {
+            c,
+            r,
+            seed: k,
+        });
+    }
+
     let surface = part.iter().map(|&p| parts[p].surface).collect();
     let cross_near = cross.map_or(vec![], |x| {
         (0..n).filter(|&i| pos[i].distance(x) < 200.0).collect()
@@ -1053,5 +1131,6 @@ pub(super) fn build_road(
         puddles,
         mud,
         lumps,
+        stones,
     }
 }

@@ -669,6 +669,8 @@ pub struct Car {
     /// with its rate of change. Bumps, landings and knocks set these bouncing.
     pub bounce: f32,
     pub bounce_v: f32,
+    /// Height of the stones under the car last frame (a rise in it jolts the body).
+    stone_h: f32,
     pub bob_pitch: f32,
     pub bob_pitch_v: f32,
     pub bob_roll: f32,
@@ -789,6 +791,7 @@ impl Car {
             personality: Personality::Steady,
             bounce: 0.0,
             bounce_v: 0.0,
+            stone_h: 0.0,
             bob_pitch: 0.0,
             bob_pitch_v: 0.0,
             bob_roll: 0.0,
@@ -1203,6 +1206,20 @@ impl Car {
 
         let (mut pitch_rest, mut roll_rest) = (0.0, 0.0);
         let mut rest = 0.0;
+        // Stones are hard: running onto one jolts the body (and costs a little speed), but the
+        // car is never lifted onto it, so they cannot act as ramps.
+        let stone = track.stone_height(self.pos);
+        let up = (stone - self.stone_h).max(0.0);
+        self.stone_h = stone;
+        if up > 0.0 && !self.air && !self.landed {
+            let fast = (self.speed.abs() / 200.0).min(1.5);
+            self.bounce_v += up * 32.0 * fast;
+            self.bob_pitch_v -= up * 0.2 * fast;
+            self.bob_roll_v += rand::gen_range(-1.0, 1.0) * up * 0.25 * fast;
+            // A hard knock: it slows the car and skews it off line a little.
+            self.speed *= 1.0 - (up * 0.03).min(0.22);
+            self.angle += rand::gen_range(-1.0, 1.0) * up * 0.012 * fast;
+        }
         if self.air {
             // The wheels hang down in the air, so the body sits a little high on them.
             rest = 1.2;
@@ -1577,7 +1594,13 @@ impl Car {
     /// the slope under each wheel. Drawn with the depth buffer, so walls and hills in front of it
     /// hide it properly.
     pub fn draw(&self, track: &Track, opaque: &mut GMesh, alpha: &mut GMesh) {
-        self.draw_on(&|p| track.height_near(p, self.seg), opaque, alpha);
+        // Stones are in the drawn ground (the car visibly rides up over them) but not in the
+        // physics ground, so they never launch it.
+        self.draw_on(
+            &|p| track.height_near(p, self.seg) + track.stone_height(p),
+            opaque,
+            alpha,
+        );
     }
 
     /// Draw the car over ground whose height at a point is `ground(p)` (the track, or a flat floor
