@@ -1,6 +1,6 @@
 use crate::car::{Car, MUD_STAIN};
 use crate::gfx::{rng as rand, Color, GMesh};
-use crate::track::{draw_poly, draw_poly_shaded, Liquid, Surface, Track};
+use crate::track::{draw_poly, draw_poly_shaded, Liquid, PuddleView, Surface, Track};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 use std::collections::VecDeque;
 
@@ -14,6 +14,9 @@ struct Puff {
     total: f32,
     size: f32,
     col: Color,
+    /// How much the cloud swells as it ages (1 = doubles in size) and its peak opacity.
+    grow: f32,
+    alpha: f32,
 }
 
 /// A short piece of tyre track left on the road.
@@ -61,6 +64,8 @@ struct Drop {
     clod: Option<Color>,
     /// Flung out of a muddy or murky pool: leaves a stain where it lands.
     stain: bool,
+    /// Seconds since it was thrown (a clod cannot hit the car that threw it straight away).
+    age: f32,
 }
 
 /// A ring spreading across the water.
@@ -97,6 +102,21 @@ struct WallSmear {
     seed: f32,
 }
 
+/// A strip of bare road where a wheel has pushed shallow liquid, snow or sand aside. The cover
+/// flows back in over `total` seconds (quickly for fluid stuff, slowly for loose sand and snow).
+struct Wake {
+    a: Vec2,
+    b: Vec2,
+    za: f32,
+    zb: f32,
+    /// Half-width of the cleared strip.
+    half: f32,
+    /// Colour of the road showing through.
+    col: Color,
+    life: f32,
+    total: f32,
+}
+
 /// A hot spark thrown back from a nitro flame.
 struct Spark {
     pos: Vec2,
@@ -108,11 +128,12 @@ struct Spark {
 }
 
 const DROP_G: f32 = 340.0;
-const MAX_DROPS: usize = 300;
+const MAX_DROPS: usize = 500;
 const MAX_RIPPLES: usize = 90;
 const MAX_SPLATS: usize = 500;
 const MAX_WALL_SMEARS: usize = 400;
-const MAX_PUFFS: usize = 500;
+const MAX_WAKES: usize = 700;
+const MAX_PUFFS: usize = 800;
 /// Tyre tracks stay on the road this long (seconds) before fading away.
 const MARK_LIFE: f32 = 60.0;
 /// Tracks fade out over the last few seconds of their life.
@@ -141,7 +162,67 @@ pub struct Fx {
     coat: Vec<Liquid>,
     /// Smears left on the barriers.
     smears: VecDeque<WallSmear>,
+    /// The track's puddles, and how churned up (muddied) each one is right now (0 clear .. 1).
+    /// Cars stir them up; they settle again within a few seconds.
+    pools: Vec<PuddleView>,
+    murk: Vec<f32>,
+    /// 0..1: how muddy the ground around each puddle is (clear water there turns muddy fast).
+    muddy: Vec<f32>,
+    /// Strips of road laid bare where wheels shoved shallow cover aside.
+    wakes: VecDeque<Wake>,
 }
+
+/// What lies on the road at a point: how deep it is (0 a film .. 1 deep), how fluid it is (1
+/// flows straight back, 0 stays put) and the colour of the road showing beneath it.
+struct Cover {
+    depth: f32,
+    fluid: f32,
+    under: (f32, f32, f32),
+}
+
+/// The loose cover at `p`: a puddle, a patch of mud, or snow/sand lying over the road (which is
+/// thicker in some places than others). None on bare dirt and tarmac.
+fn cover_at(track: &Track, p: Vec2, surf: Surface) -> Option<Cover> {
+    if let Some(l) = track.puddle_liquid(p) {
+        let (fluid, under) = match l {
+            Liquid::Clear => (0.9, 0.55),
+            Liquid::Dirty => (0.7, 0.5),
+            _ => (0.4, 0.45),
+        };
+        let c = heap_colour(surf);
+        return Some(Cover {
+            depth: track.puddle_depth(p),
+            fluid,
+            under: (c.0 * under, c.1 * under, c.2 * under),
+        });
+    }
+    if track.in_mud(p) {
+        return Some(Cover {
+            depth: 1.0 - 0.85 * track.mud_firm(p),
+            fluid: track.mud_liquidity(p),
+            under: (0.36, 0.26, 0.17),
+        });
+    }
+    // Snow and sand lie thick in places and thin in others (smooth noise over the map).
+    let n = 0.5 + 0.5 * (p.x * 0.045 + 1.3).sin() * (p.y * 0.052).cos();
+    let (base, fluid, under) = match surf {
+        Surface::Snow => (0.95, 0.15, (0.40, 0.36, 0.32)),
+        Surface::SnowDirt => (0.6, 0.2, (0.45, 0.33, 0.2)),
+        Surface::Slush => (0.75, 0.7, (0.3, 0.25, 0.22)),
+        Surface::Sand => (0.8, 0.1, (0.47, 0.37, 0.26)),
+        _ => return None,
+    };
+    Some(Cover {
+        depth: base * (0.3 + 0.7 * n),
+        fluid,
+        under,
+    })
+}
+
+/// Seconds a fully churned-up puddle takes to clear again.
+const MURK_SETTLE: f32 = 5.0;
+/// The most a passing car can muddy a puddle (just a bit).
+const MURK_MAX: f32 = 0.7;
 
 /// Colour of grime from murky water on a car.
 const DIRTY_STAIN: (f32, f32, f32) = (0.42, 0.33, 0.2);
@@ -176,6 +257,34 @@ fn dust_colour(s: Surface) -> Color {
         Surface::Slush => Color::from_rgba(190, 184, 180, 255),
         Surface::Ice => Color::from_rgba(214, 232, 248, 255),
     }
+}
+
+/// 0..1: how dry (dusty) the ground is at `p`: dry sand and dirt throw big clouds, damp ground
+/// and wet mud only heavy specks.
+fn dryness(track: &Track, p: Vec2, surf: Surface) -> f32 {
+    let mut d = match surf {
+        Surface::Sand => 1.0,
+        Surface::Dirt => 0.8,
+        Surface::Snow => 0.55,
+        Surface::SnowDirt => 0.5,
+        Surface::Asphalt => 0.4,
+        Surface::Ice => 0.2,
+        Surface::Slush => 0.05,
+        Surface::Mud => 0.05,
+    };
+    // Mud patches that are only a baked crust kick up dust; wet mud does not.
+    if track.in_mud(p) {
+        d = track.mud_firm(p) * 0.7;
+    }
+    if track.in_puddle(p) {
+        d = 0.0;
+    }
+    d * (1.0 - 0.85 * track.wetness(p))
+}
+
+/// Cheap hash of a float to 0..1 (for the jagged outlines of flying clods).
+fn h01(x: f32) -> f32 {
+    (x.sin() * 43758.547).fract().abs()
 }
 
 /// How deeply tyres sink into a surface (0 = hard tar, 1 = deep mud).
@@ -250,6 +359,10 @@ impl Fx {
             wet: vec![],
             coat: vec![],
             smears: VecDeque::new(),
+            pools: vec![],
+            murk: vec![],
+            muddy: vec![],
+            wakes: VecDeque::new(),
         }
     }
 
@@ -347,6 +460,10 @@ impl Fx {
         self.wet.clear();
         self.coat.clear();
         self.smears.clear();
+        self.pools.clear();
+        self.murk.clear();
+        self.muddy.clear();
+        self.wakes.clear();
     }
 
     fn ripple(&mut self, pos: Vec2, z: f32, speed: f32) {
@@ -393,6 +510,7 @@ impl Fx {
                 size: rand::gen_range(1.1, 2.0),
                 clod: None,
                 stain: false,
+                age: 0.0,
             });
         }
     }
@@ -410,23 +528,45 @@ impl Fx {
             size,
             clod,
             stain: false,
+            age: 0.0,
         });
     }
 
     fn puff(&mut self, pos: Vec2, z: f32, vel: Vec2, col: Color, size: f32) {
+        let total = rand::gen_range(0.5, 1.0);
+        let vz = rand::gen_range(12.0, 40.0);
+        self.cloud(pos, z, vel, vz, col, size, total, 1.6, 0.5);
+    }
+
+    /// A cloud of dust: it rises at `vz`, swells by `grow` and lives `total` seconds, at most
+    /// `alpha` opaque.
+    #[allow(clippy::too_many_arguments)]
+    fn cloud(
+        &mut self,
+        pos: Vec2,
+        z: f32,
+        vel: Vec2,
+        vz: f32,
+        col: Color,
+        size: f32,
+        total: f32,
+        grow: f32,
+        alpha: f32,
+    ) {
         if self.puffs.len() >= MAX_PUFFS {
             self.puffs.remove(0);
         }
-        let total = rand::gen_range(0.5, 1.0);
         self.puffs.push(Puff {
             pos,
             z,
             vel,
-            vz: rand::gen_range(12.0, 40.0),
+            vz,
             life: total,
             total,
             size,
             col,
+            grow,
+            alpha,
         });
     }
 
@@ -474,6 +614,10 @@ impl Fx {
             w.life -= dt;
         }
         self.smears.retain(|w| w.life > 0.0);
+        for w in self.wakes.iter_mut() {
+            w.life -= dt;
+        }
+        self.wakes.retain(|w| w.life > 0.0);
         for r in &mut self.ripples {
             r.age += dt;
         }
@@ -482,12 +626,37 @@ impl Fx {
         // Droplets fly on an arc and, where they land, either ripple the puddle or wet the road.
         let mut landed: Vec<(Vec2, f32, Option<f32>, Option<Color>, bool)> = vec![];
         for d in &mut self.drops {
+            d.age += dt;
             d.pos += d.vel * dt;
             d.vel *= 1.0 - 0.8 * dt;
             d.vz -= DROP_G * dt;
             d.z += d.vz * dt;
         }
+        // Flung mud and murk also splatters whatever it hits on the way: cars (the thrower
+        // included, once it is clear of the wheels) and the barriers.
+        let mut car_hits: Vec<(usize, Color)> = vec![];
+        let mut wall_hits: Vec<(Vec2, Vec2, f32, Color)> = vec![];
         self.drops.retain(|d| {
+            if d.stain {
+                if let Some(col) = d.clod {
+                    if let Some(ci) = cars.iter().position(|c| {
+                        !c.air
+                            && c.pos.distance(d.pos) < 10.0
+                            && (d.z - c.z).abs() < 9.0
+                            && d.age > 0.12
+                    }) {
+                        car_hits.push((ci, col));
+                        return false;
+                    }
+                    if let Some((face, out, rz)) = track.wall_at(d.pos) {
+                        if d.z < rz + 9.0 {
+                            let z = d.z.clamp(rz + 0.5, rz + 4.5) - 0.6;
+                            wall_hits.push((face, out, z, col));
+                            return false;
+                        }
+                    }
+                }
+            }
             let ground = track
                 .puddle_z(d.pos)
                 .unwrap_or_else(|| track.height_at(d.pos));
@@ -498,6 +667,29 @@ impl Fx {
                 true
             }
         });
+        for (ci, col) in car_hits {
+            let car = &mut cars[ci];
+            car.dirt = (car.dirt + 0.012).min(1.0);
+            car.stain = (col.r * 1.15, col.g * 1.15, col.b * 1.15);
+            let z = car.z + 3.0;
+            self.puff(car.pos, z, vec2(0.0, 0.0), col, rand::gen_range(1.5, 2.6));
+        }
+        for (face, out, z, col) in wall_hits {
+            let tan = vec2(-out.y, out.x);
+            if self.smears.len() >= MAX_WALL_SMEARS {
+                self.smears.pop_front();
+            }
+            self.smears.push_back(WallSmear {
+                pos: face + tan * rand::gen_range(-2.0, 2.0),
+                tan,
+                z,
+                len: rand::gen_range(2.5, 6.5),
+                height: rand::gen_range(1.2, 3.2),
+                col: Color::new(col.r * 0.8, col.g * 0.8, col.b * 0.8, 0.75),
+                life: 60.0,
+                seed: rand::gen_range(0.0, 1.0),
+            });
+        }
         for (pos, z, in_water, clod, stain) in landed {
             if let Some(col) = clod {
                 if in_water.is_none() {
@@ -519,6 +711,48 @@ impl Fx {
                     rand::gen_range(1.4, 3.0),
                     Color::new(0.06, 0.09, 0.14, 1.0),
                 );
+            }
+        }
+
+        // Puddles: cars stir up the mud, and the water settles clear again.
+        let views = track.puddle_views();
+        if self.pools.len() != views.len()
+            || self.pools.first().map(|p| p.c) != views.first().map(|p| p.c)
+        {
+            self.murk = vec![0.0; views.len()];
+            // A puddle in a muddy section (mud road, or beside a mud patch) churns up much
+            // browner, and stays that way longer.
+            self.muddy = views
+                .iter()
+                .map(|v| {
+                    let ground: f32 = match track.surface_at(v.c) {
+                        Surface::Mud => 1.0,
+                        Surface::Slush => 0.6,
+                        Surface::Dirt | Surface::SnowDirt => 0.25,
+                        _ => 0.0,
+                    };
+                    ground.max(track.mud_near(v.c))
+                })
+                .collect();
+            self.pools = views;
+        }
+        for (m, &env) in self.murk.iter_mut().zip(&self.muddy) {
+            *m = (*m - dt / (MURK_SETTLE * (1.0 + 1.5 * env))).max(0.0);
+        }
+        for car in cars.iter() {
+            if car.air || car.speed.abs() < 20.0 {
+                continue;
+            }
+            if let Some(pi) = track.puddle_index(car.pos) {
+                let churn = (car.speed.abs() / 230.0).min(1.3) * (0.4 + 0.6 * track.puddle_depth(car.pos));
+                // (rises faster than it settles, so a pass leaves it visibly muddy for a while)
+                let env = self.muddy[pi];
+                // Mud on the car washes into the water too.
+                let carried = 1.0 + 1.5 * car.dirt;
+                let cap = MURK_MAX + (1.0 - MURK_MAX) * env;
+                self.murk[pi] = (self.murk[pi]
+                    + (1.0 / MURK_SETTLE + 1.2) * (1.0 + 2.5 * env) * carried * churn * dt)
+                    .min(cap);
             }
         }
 
@@ -546,7 +780,16 @@ impl Fx {
             let depth = track.puddle_depth(car.pos);
             let reach = 0.25 + 0.75 * depth;
             match track.puddle_liquid(car.pos) {
-                Some(Liquid::Clear) => dirt_gain[i] -= 0.6 * reach * speed.max(0.4),
+                Some(Liquid::Clear) => {
+                    // (a puddle that has just been churned up washes less)
+                    let murk = track.puddle_index(car.pos).map_or(0.0, |k| self.murk[k]);
+                    dirt_gain[i] -= 0.6 * reach * speed.max(0.4) * (1.0 - murk / MURK_MAX).max(0.0);
+                    // Once it has turned properly muddy it stains the car instead.
+                    if murk > 0.6 {
+                        dirt_gain[i] += 0.5 * reach * speed.max(0.4) * (murk - 0.6);
+                        stain_to[i] = Some(DIRTY_STAIN);
+                    }
+                }
                 Some(Liquid::Dirty) => {
                     // Muddy water only dirties a car up to a point.
                     if car.dirt < 0.6 {
@@ -596,12 +839,18 @@ impl Fx {
             let side = vec2(-fwd.y, fwd.x);
             let surf = track.surface_at(car.pos);
             let loose = !surf.is_paved();
+            let in_mud = track.in_mud(car.pos);
+            let mud_pool = track.puddle_liquid(car.pos) == Some(Liquid::Mud);
 
             // Soft ground: the car settles into it, and heaps the material up around itself.
             {
                 let mud_patch = track.in_mud(car.pos);
                 let (kind, mut depth) = if mud_patch {
-                    (Surface::Mud, sink_depth(Surface::Mud))
+                    // (hard-baked or very shallow mud hardly lets the car sink)
+                    (
+                        Surface::Mud,
+                        sink_depth(Surface::Mud) * (1.0 - 0.9 * track.mud_firm(car.pos)),
+                    )
                 } else {
                     (surf, sink_depth(surf))
                 };
@@ -635,6 +884,11 @@ impl Fx {
             let wheels = [
                 car.pos - fwd * 9.0 - side * 8.4,
                 car.pos - fwd * 9.0 + side * 8.4,
+            ];
+            // Stuff is flung from the back of the car, behind the rear wheels.
+            let rear = [
+                car.pos - fwd * 15.0 - side * 7.0,
+                car.pos - fwd * 15.0 + side * 7.0,
             ];
 
             let water = track.puddle_z(car.pos);
@@ -676,7 +930,7 @@ impl Fx {
             let picked = if let Some(l) = track.puddle_liquid(car.pos) {
                 Some((l, 0.3 + 0.7 * track.puddle_depth(car.pos)))
             } else if track.in_mud(car.pos) {
-                Some((Liquid::Mud, 0.45 + 0.55 * liq))
+                Some((Liquid::Mud, (0.45 + 0.55 * liq) * (1.0 - 0.7 * track.mud_firm(car.pos))))
             } else {
                 None
             };
@@ -793,6 +1047,43 @@ impl Fx {
                 };
                 for k in 0..2 {
                     let (a, b) = (prev[k], wheels[k]);
+                    // Shallow cover is shoved aside under the wheel, baring the road beneath.
+                    // How much goes depends on how deep it is; how fast it flows back on how
+                    // fluid it is.
+                    if a.distance(b) >= 0.5 && a.distance(b) <= 30.0 {
+                        if let Some(cv) = cover_at(track, b, surf) {
+                            let clear = ((0.85 - cv.depth) / 0.5).clamp(0.0, 1.0);
+                            if clear > 0.05 {
+                                let total = 0.5 + 2.5 * (1.0 - cv.fluid);
+                                if self.wakes.len() >= MAX_WAKES {
+                                    self.wakes.pop_front();
+                                }
+                                self.wakes.push_back(Wake {
+                                    a,
+                                    b,
+                                    // (over the water's surface in a puddle, so the path shows)
+                                    za: track
+                                        .puddle_z(a)
+                                        .map_or_else(|| track.height_near(a, car.seg) + 0.45, |z| z + 0.4),
+                                    zb: track
+                                        .puddle_z(b)
+                                        .map_or_else(|| track.height_near(b, car.seg) + 0.45, |z| z + 0.4),
+                                    half: 1.6 + 2.2 * clear * (0.6 + 0.4 * cv.fluid),
+                                    col: Color::new(cv.under.0, cv.under.1, cv.under.2, 0.9 * clear),
+                                    life: total,
+                                    total,
+                                });
+                                // The cover thrown out sideways from the wheel, further the
+                                // faster it flows.
+                                if surf != Surface::Dirt && rand::gen_range(0.0, 1.0) < clear {
+                                    let out = if k == 0 { -side } else { side };
+                                    let c = dust_colour(surf);
+                                    let v = out * rand::gen_range(20.0, 40.0 + 60.0 * cv.fluid);
+                                    self.puff(b, track.height_near(b, car.seg) + 1.0, v, c, rand::gen_range(1.4, 2.6));
+                                }
+                            }
+                        }
+                    }
                     if a.distance(b) < 0.5 || a.distance(b) > 30.0 || track.in_puddle(b) {
                         continue; // (water hides marks; the wake ripples show there instead)
                     }
@@ -889,7 +1180,12 @@ impl Fx {
                         Surface::Asphalt => (0.0, 0.0, (0.0, 0.0), None),
                     }
                 };
-                let n = per_sec * (0.4 + 0.6 * work) * k * dt;
+                let clod_k = if water.is_none() && loose {
+                    1.0 - 0.6 * dryness(track, car.pos, surf)
+                } else {
+                    1.0
+                };
+                let n = per_sec * clod_k * (0.4 + 0.6 * work) * k * dt;
                 let count = n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;
                 for _ in 0..count {
                     let wi = rand::gen_range(0, 2);
@@ -899,10 +1195,10 @@ impl Fx {
                         + out * rand::gen_range(0.0, 18.0)
                         + vec2(rand::gen_range(-8.0, 8.0), rand::gen_range(-8.0, 8.0));
                     let vz = rand::gen_range(45.0, 95.0) * kick * (0.7 + 0.5 * k);
-                    let w = wheels[wi];
+                    let w = rear[wi];
                     let z = water.unwrap_or_else(|| track.height_near(w, car.seg)) + 1.0;
                     self.fling(w, z, v, vz, rand::gen_range(sz.0, sz.1), col);
-                    if water.is_some() {
+                    if water.is_some() || surf == Surface::Mud || in_mud {
                         if let Some(d) = self.drops.last_mut() {
                             d.stain = true;
                         }
@@ -910,26 +1206,113 @@ impl Fx {
                 }
             }
 
+            // Driving fast through mud: heavy clods are hurled out in every direction (sideways,
+            // forwards and back), arcing high enough to splatter other cars, this one, the
+            // barriers and the road beyond.
+            if (in_mud || surf == Surface::Mud || mud_pool) && !car.air && car.speed > 90.0 {
+                let liq = if in_mud {
+                    track.mud_liquidity(car.pos)
+                } else {
+                    0.5
+                };
+                let k = (car.speed / 230.0).min(1.4);
+                let firm = if in_mud { track.mud_firm(car.pos) } else { 0.0 };
+                // The more power the wheels put down, the more they dig in and fling.
+                let power = car.power();
+                let n = (30.0 + 50.0 * liq) * (1.0 - 0.85 * firm) * (0.5 + power) * k * k * dt;
+                let count = n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;
+                let mud = dust_colour(Surface::Mud);
+                for _ in 0..count {
+                    let wi = rand::gen_range(0, 2);
+                    let sgn = if wi == 0 { -1.0 } else { 1.0 };
+                    // Mostly flung backwards, harder and further the more powerful the car, with
+                    // a spread out to the sides and only the odd clod squirting forwards.
+                    let back = if rand::gen_range(0.0, 1.0) < 0.85 {
+                        rand::gen_range(0.4, 1.0)
+                    } else {
+                        -rand::gen_range(0.0, 0.3)
+                    };
+                    let v = -fwd * back * (60.0 + 210.0 * power) * (0.5 + 0.5 * k)
+                        + side * sgn * rand::gen_range(8.0, 70.0) * (0.5 + 0.5 * k)
+                        + vec2(rand::gen_range(-8.0, 8.0), rand::gen_range(-8.0, 8.0));
+                    let vz = rand::gen_range(70.0, 150.0) * (0.6 + 0.4 * k) * (0.7 + 0.5 * power);
+                    let shade = rand::gen_range(0.75, 1.1);
+                    let col = Color::new(mud.r * shade, mud.g * shade, mud.b * shade, 1.0);
+                    let w = rear[wi];
+                    let z = track.height_near(w, car.seg) + 1.5;
+                    self.fling(w, z, v, vz, rand::gen_range(1.6, 3.8), Some(col));
+                    if let Some(d) = self.drops.last_mut() {
+                        d.stain = true;
+                    }
+                }
+            }
+
             // Dust: plenty on loose ground, only when sliding on asphalt.
+            // How much and what kind depends on how dry it is: dry ground rolls up big, slow,
+            // lingering clouds with streaming plumes; damp ground only short, heavy specks.
+            let dry = dryness(track, car.pos, surf);
             let rate = 45.0 * (car.speed / 230.0) * if loose { 0.6 + work } else { work * 0.15 };
+            let rate = rate * (0.35 + 1.1 * dry);
             let n = rate * dt;
             let count = n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;
             for _ in 0..count {
-                let w = wheels[rand::gen_range(0, 2)];
-                let v = -fwd * car.speed * 0.12
-                    + vec2(rand::gen_range(-18.0, 18.0), rand::gen_range(-18.0, 18.0));
-                let c = if loose {
+                let o = car.pos - fwd * 14.0 + side * rand::gen_range(-8.0, 8.0);
+                let base = if loose {
                     dust_colour(surf)
                 } else {
                     Color::from_rgba(200, 200, 205, 255)
                 };
-                self.puff(
-                    w,
-                    track.height_near(w, car.seg) + 1.0,
-                    v,
-                    c,
-                    rand::gen_range(2.5, 4.5),
-                );
+                let shade = rand::gen_range(0.88, 1.08);
+                let c = Color::new(base.r * shade, base.g * shade, base.b * shade, 1.0);
+                let z = track.height_near(o, car.seg) + 1.0;
+                let back = -fwd * car.speed * 0.12;
+                let roll = rand::gen_range(0.0, 1.0);
+                if loose && roll < 0.45 * dry {
+                    // A billowing cloud: big, slow, rising and spreading, hanging in the air.
+                    let spread = 14.0 + 26.0 * dry;
+                    let v = back * 0.8
+                        + vec2(rand::gen_range(-spread, spread), rand::gen_range(-spread, spread));
+                    self.cloud(
+                        o,
+                        z,
+                        v,
+                        rand::gen_range(18.0, 55.0),
+                        c,
+                        rand::gen_range(4.5, 8.5) * (0.6 + 0.6 * dry),
+                        rand::gen_range(1.2, 2.4) * (0.6 + 0.6 * dry),
+                        2.2 + 1.8 * dry,
+                        0.14 + 0.22 * dry,
+                    );
+                } else if loose && roll < 0.45 * dry + 0.25 {
+                    // A plume streaming out behind the car.
+                    let v = -fwd * (car.speed * 0.3 + rand::gen_range(20.0, 60.0))
+                        + vec2(rand::gen_range(-12.0, 12.0), rand::gen_range(-12.0, 12.0));
+                    self.cloud(
+                        o,
+                        z,
+                        v,
+                        rand::gen_range(10.0, 30.0),
+                        c,
+                        rand::gen_range(2.5, 4.5),
+                        rand::gen_range(0.7, 1.3),
+                        1.8,
+                        0.3 + 0.1 * dry,
+                    );
+                } else {
+                    // Small, short-lived specks.
+                    let v = back + vec2(rand::gen_range(-18.0, 18.0), rand::gen_range(-18.0, 18.0));
+                    self.cloud(
+                        o,
+                        z,
+                        v,
+                        rand::gen_range(8.0, 25.0),
+                        c,
+                        rand::gen_range(1.2, 2.6),
+                        rand::gen_range(0.35, 0.7),
+                        0.9,
+                        0.55 * (0.6 + 0.4 * dry),
+                    );
+                }
             }
         }
     }
@@ -1033,6 +1416,29 @@ impl Fx {
     /// Tracks are drawn flat on the road before the cars, dust as round puffs after them. Both are
     /// called while the scene's depth buffer is on.
     pub fn draw_marks(&self, out: &mut GMesh) {
+        // Bare road where cover was pushed aside: a feathered strip that fills back in.
+        for w in &self.wakes {
+            let dir = (w.b - w.a).normalize_or_zero();
+            let nrm = vec2(-dir.y, dir.x);
+            let f = w.life / w.total;
+            let a = w.col.a * f.min(1.0).sqrt();
+            let prof = [(-1.7, 0.0), (-1.0, 1.0), (1.0, 1.0), (1.7, 0.0)];
+            let pts: Vec<(Vec3, Vec3, Color)> = prof
+                .iter()
+                .map(|&(sx, al)| {
+                    let o = nrm * (w.half * sx);
+                    (
+                        vec3(w.a.x + o.x, w.a.y + o.y, w.za),
+                        vec3(w.b.x + o.x, w.b.y + o.y, w.zb),
+                        Color::new(w.col.r, w.col.g, w.col.b, a * al),
+                    )
+                })
+                .collect();
+            for k in 0..pts.len() - 1 {
+                let (p, q) = (&pts[k], &pts[k + 1]);
+                draw_poly_shaded(out, &[p.0, q.0, q.1, p.1], &[p.2, q.2, q.2, p.2]);
+            }
+        }
         for m in self.old.iter().chain(self.marks.iter()) {
             let d = m.b - m.a;
             let dir = d.normalize_or_zero();
@@ -1096,17 +1502,55 @@ impl Fx {
             }
         }
 
+        // Puddles stirred up by passing cars: a brown cloud over the water that fades as it settles.
+        for (v, &m) in self.pools.iter().zip(&self.murk) {
+            if m < 0.02 {
+                continue;
+            }
+            let side = vec2(-v.dir.y, v.dir.x);
+            let a = m * (0.45 + 0.4 * v.depth);
+            let (r, g, b) = (0.42, 0.31, 0.18);
+            for (k, (scale, al)) in [(0.9f32, 0.35f32), (0.68, 0.4), (0.44, 0.45)].iter().enumerate() {
+                let ring: Vec<Vec3> = (0..14)
+                    .map(|j| {
+                        let t = j as f32 * std::f32::consts::TAU / 14.0;
+                        let p = v.c
+                            + v.dir * (t.cos() * v.rx * scale)
+                            + side * (t.sin() * v.ry * scale);
+                        vec3(p.x, p.y, v.z + 0.35 + 0.03 * k as f32)
+                    })
+                    .collect();
+                draw_poly(out, &ring, Color::new(r, g, b, a * al));
+            }
+        }
+
         // Wet spots where splashes landed.
         for s in &self.splats {
             let alpha = 0.5 * (s.life / s.total).min(1.0) * (s.life / 1.5).min(1.0);
             let col = Color::new(s.col.r, s.col.g, s.col.b, alpha * s.col.a.max(0.0));
-            let ring: Vec<Vec3> = (0..6)
+            // A ragged blot with a couple of flecks thrown off it.
+            let seed = s.pos.x * 0.37 + s.pos.y * 0.91;
+            let ring: Vec<Vec3> = (0..7)
                 .map(|k| {
-                    let a = k as f32 * std::f32::consts::TAU / 6.0;
-                    vec3(s.pos.x + s.r * a.cos(), s.pos.y + s.r * a.sin(), s.z)
+                    let a = k as f32 * std::f32::consts::TAU / 7.0;
+                    let r = s.r * (0.6 + 0.8 * h01(seed + k as f32 * 2.3));
+                    vec3(s.pos.x + r * a.cos(), s.pos.y + r * a.sin(), s.z)
                 })
                 .collect();
             draw_poly(out, &ring, col);
+            for j in 0..2 {
+                let a = h01(seed + 11.0 * j as f32) * std::f32::consts::TAU;
+                let off = s.r * (1.4 + 0.8 * h01(seed + 5.0 + j as f32));
+                let (cx, cy) = (s.pos.x + off * a.cos(), s.pos.y + off * a.sin());
+                let fr = s.r * 0.28;
+                let fleck: Vec<Vec3> = (0..5)
+                    .map(|k| {
+                        let t = k as f32 * std::f32::consts::TAU / 5.0;
+                        vec3(cx + fr * t.cos(), cy + fr * t.sin(), s.z)
+                    })
+                    .collect();
+                draw_poly(out, &fleck, col);
+            }
         }
 
         // Smears of mud and water on the barrier faces.
@@ -1199,6 +1643,34 @@ impl Fx {
                 ),
             };
             draw_poly(out, &[tail, head - side, head + side], streak);
+            if let Some(c) = d.clod {
+                // A chunk of the stuff itself: a jagged, tumbling polygon, a darker underside
+                // with a lighter facet on top.
+                let seed = d.size * 977.0 + d.vz * 0.013;
+                let spin = d.age * (6.0 + 8.0 * h01(seed));
+                let r = d.size * (0.8 + 0.5 * h01(seed + 1.0));
+                let pts: Vec<Vec3> = (0..6)
+                    .map(|k| {
+                        let a = spin + k as f32 * std::f32::consts::TAU / 6.0;
+                        let rr = r * (0.55 + 0.9 * h01(seed + k as f32 * 3.1));
+                        vec3(head.x + rr * a.cos(), head.y, head.z + rr * a.sin() * 0.8)
+                    })
+                    .collect();
+                draw_poly(out, &pts, Color::new(c.r * 0.7, c.g * 0.7, c.b * 0.7, 1.0));
+                let top: Vec<Vec3> = pts
+                    .iter()
+                    .map(|p| {
+                        vec3(
+                            head.x + (p.x - head.x) * 0.55,
+                            head.y,
+                            head.z + (p.z - head.z) * 0.55 + r * 0.15,
+                        )
+                    })
+                    .collect();
+                let lit = |v: f32| (v * 1.2).min(1.0);
+                draw_poly(out, &top, Color::new(lit(c.r), lit(c.g), lit(c.b), 1.0));
+                continue;
+            }
             let ring: Vec<Vec3> = (0..6)
                 .map(|k| {
                     let a = k as f32 * std::f32::consts::TAU / 6.0;
@@ -1227,8 +1699,8 @@ impl Fx {
         }
         for p in &self.puffs {
             let age = 1.0 - p.life / p.total;
-            let r = p.size * (1.0 + 1.6 * age);
-            let alpha = 0.5 * (1.0 - age) * (1.0 - age);
+            let r = p.size * (1.0 + p.grow * age);
+            let alpha = p.alpha * (1.0 - age) * (1.0 - age);
             let col = Color::new(p.col.r, p.col.g, p.col.b, alpha);
             let ring: Vec<Vec3> = (0..8)
                 .map(|k| {

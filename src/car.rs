@@ -411,6 +411,8 @@ const MAX_STEP: f32 = 1.0 / 60.0;
 const TAKEOFF_MIN_VZ: f32 = 30.0;
 /// Extra launch given to a car leaving a jump ramp, for longer, higher jumps.
 const LAUNCH_BOOST: f32 = 1.7;
+/// Extra launch share (at a standstill, fading to none at top speed) so slow cars still jump.
+const SLOW_LAUNCH_BONUS: f32 = 0.25;
 /// Fastest upward take-off speed off a jump ramp (px/s).
 const LAUNCH_MAX_VZ: f32 = 260.0;
 /// Share of an ordinary hill's rise the car carries over its crest: the springs soak up the
@@ -491,6 +493,12 @@ impl Car {
 
     fn accel(&self) -> f32 {
         125.0 * (1.0 + 0.12 * self.upgrades.accel as f32)
+    }
+    /// 0..1: how much power the wheels put down (acceleration and top speed upgrades, and a
+    /// burst of nitro). A stronger car digs in harder and throws more behind it.
+    pub fn power(&self) -> f32 {
+        let lv = (self.upgrades.accel + self.upgrades.top_speed) as f32 / (2 * MAX_LEVEL) as f32;
+        (0.3 + 0.7 * lv + if self.boosting { 0.3 } else { 0.0 }).min(1.0)
     }
     pub fn top_speed(&self) -> f32 {
         200.0 * (1.0 + 0.06 * self.upgrades.top_speed as f32)
@@ -610,10 +618,12 @@ impl Car {
         if !self.air && track.in_mud(self.pos) {
             // Thick mud drags hardest; soupy mud is slippery instead.
             let liq = track.mud_liquidity(self.pos);
-            let drag = 1.0 - (0.6 + 0.07 * susp).min(1.0);
+            // A shallow film or hard crust of mud barely affects the car at all.
+            let soft = 1.0 - track.mud_firm(self.pos);
+            let drag = (1.0 - (0.6 + 0.07 * susp).min(1.0)) * soft;
             top *= 1.0 - drag * (1.0 - 0.45 * liq);
-            acc *= 1.0 - 0.3 * (1.0 - 0.4 * liq);
-            surf_grip *= 1.0 - 0.25 * (0.5 + 0.5 * liq);
+            acc *= 1.0 - 0.3 * soft * (1.0 - 0.4 * liq);
+            surf_grip *= 1.0 - 0.25 * soft * (0.5 + 0.5 * liq);
         }
         top *= surf_top;
         acc *= surf_acc;
@@ -749,7 +759,9 @@ impl Car {
             self.vz = if rise < TAKEOFF_MIN_VZ {
                 rise.clamp(-120.0, 0.0)
             } else if track.on_ramp(self.pos, seg) {
-                (rise * LAUNCH_BOOST).min(LAUNCH_MAX_VZ)
+                // A slow car gets a little extra lift so it still clears the jump.
+                let slow = (1.0 - self.speed / self.top_speed()).clamp(0.0, 1.0);
+                (rise * LAUNCH_BOOST * (1.0 + SLOW_LAUNCH_BONUS * slow)).min(LAUNCH_MAX_VZ)
             } else {
                 (rise * CREST_KEEP).min(CREST_MAX_VZ)
             };

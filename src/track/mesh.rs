@@ -121,6 +121,134 @@ pub(super) fn barrier_widths(road: &Road) -> [Vec<f32>; 2] {
     out
 }
 
+/// How battered and dirty a barrier is at one road sample.
+#[derive(Clone, Copy)]
+pub(super) struct Wear {
+    /// 0..1: crash damage (dented, leaning, torn tyres, scrapes).
+    pub(super) damage: f32,
+    /// 0..1: how much dirt from the road has been thrown or washed up the barrier.
+    pub(super) dirt: f32,
+    /// Colour of that dirt (what the road next to it is made of).
+    pub(super) dirt_col: (f32, f32, f32),
+}
+
+/// Smooth noise along the lap (0..1), varying over about `len` samples.
+fn lap_noise(i: usize, len: usize, salt: usize) -> f32 {
+    let (a, f) = (i / len, (i % len) as f32 / len as f32);
+    let f = f * f * (3.0 - 2.0 * f);
+    hash01(a, salt) * (1.0 - f) + hash01(a + 1, salt) * f
+}
+
+/// Every map starts with some history on its barriers. Damage piles up where cars most often
+/// crash: the outside of a bend, worst where a long straight feeds into a sharp one (so cars
+/// arrive fast), a little on the inside where they clip the apex, and a few random old knocks
+/// along the straights. Dirt comes from the road beside the barrier (mud and dirt, sand, snow,
+/// the splash of puddles) and is worst on the outside of bends where cars throw it out.
+/// Each map gets its own overall amount of both. `[0]` is the -normal side, `[1]` the +normal.
+pub(super) fn barrier_wear(road: &Road) -> [Vec<Wear>; 2] {
+    let n = road.n();
+    let dmg_scale = rand::gen_range(0.45f32, 1.0);
+    let dirt_scale = rand::gen_range(0.5f32, 1.0);
+
+    // How sharp each bend is, and which side is its outside.
+    let tangent = |i: usize| (road.pos[(i + 1) % n] - road.pos[i]).normalize_or_zero();
+    let turn: Vec<f32> = (0..n)
+        .map(|i| tangent(i).perp_dot(tangent((i + 1) % n)))
+        .collect();
+    let sharp: Vec<f32> = turn.iter().map(|t| (t.abs() / 0.12).clamp(0.0, 1.0)).collect();
+    // Run of straight road leading into each sample (cars arrive faster after a long one).
+    let mut run = vec![0usize; n];
+    let mut r = 0;
+    for k in 0..2 * n {
+        let i = k % n;
+        r = if sharp[i] < 0.1 { (r + 1).min(50) } else { 0 };
+        if k >= n {
+            run[i] = r;
+        }
+    }
+    // Crash risk per side, spreading a bend's risk a little way along the road.
+    let mut risk = [vec![0.0f32; n], vec![0.0f32; n]];
+    for i in 0..n {
+        if sharp[i] < 0.1 {
+            continue;
+        }
+        let approach = 0.6 + 0.4 * (run[(i + n - 8) % n] as f32 / 50.0);
+        let outer = if turn[i] > 0.0 { 0 } else { 1 };
+        for d in -10i32..=10 {
+            let k = (i as i32 + d).rem_euclid(n as i32) as usize;
+            let fall = 1.0 - d.abs() as f32 / 13.0;
+            // (the outside edge is hit hardest on the way out of the bend)
+            let bias = if d > 0 { 1.0 } else { 0.85 };
+            let v = sharp[i] * approach * fall * bias;
+            risk[outer][k] = risk[outer][k].max(v);
+            risk[1 - outer][k] = risk[1 - outer][k].max(0.3 * v);
+        }
+    }
+
+    let surface_dirt = |sf: Surface| match sf {
+        Surface::Dirt => (0.55, (0.46, 0.33, 0.2)),
+        Surface::Mud => (0.8, (0.27, 0.18, 0.11)),
+        Surface::Sand => (0.45, (0.78, 0.68, 0.46)),
+        Surface::Snow => (0.45, (0.88, 0.9, 0.94)),
+        Surface::SnowDirt => (0.5, (0.55, 0.5, 0.45)),
+        Surface::Slush => (0.6, (0.45, 0.4, 0.37)),
+        Surface::Asphalt => (0.12, (0.33, 0.33, 0.35)),
+        Surface::Ice => (0.1, (0.55, 0.6, 0.65)),
+    };
+
+    let mut out = [Vec::with_capacity(n), Vec::with_capacity(n)];
+    for (s, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+        for i in 0..n {
+            let patch = lap_noise(i, 6, 101 + s);
+            let old_knocks = if lap_noise(i, 14, 211 + s) > 0.78 { 0.3 } else { 0.0 };
+            let damage = ((risk[s][i] * (0.5 + 0.7 * patch) + old_knocks * patch + 0.04)
+                * dmg_scale)
+                .clamp(0.0, 1.0);
+
+            let (base, col) = surface_dirt(road.surface[i]);
+            // Mud and puddles beside the barrier add more (splashed and thrown up).
+            let q = road.pos[i] + road.nrm[i] * side * (road.hw[i] + 4.0);
+            let mut near = 0.0f32;
+            for u in road.mud.iter() {
+                near = near.max(0.7 * ((3.0 - Road::puddle_d2(u, q)) / 2.0).clamp(0.0, 1.0));
+            }
+            for u in road.puddles.iter() {
+                near = near.max(0.4 * ((3.0 - Road::puddle_d2(u, q)) / 2.0).clamp(0.0, 1.0));
+            }
+            let thrown = 0.15 * risk[s][i];
+            let dirt = ((base + near + thrown) * (0.55 + 0.9 * lap_noise(i, 9, 307 + s))
+                * dirt_scale)
+                .clamp(0.0, 1.0);
+            out[s].push(Wear {
+                damage,
+                dirt,
+                dirt_col: col,
+            });
+        }
+    }
+    out
+}
+
+/// Crash deformation of one tyre of the barrier, from its damage: how far the face is pushed
+/// out (negative) or bulges in (positive), the height of the top (a torn-off tyre is just
+/// rubble) and how far the top leans towards the road.
+fn wreck(k: usize, s: usize, dmg: f32) -> (f32, f32, f32) {
+    if dmg < 0.12 {
+        return (0.0, WALL_H, 0.0);
+    }
+    let h = |salt: usize| hash01(k, salt + 17 * s);
+    let push = if h(11) < 0.5 {
+        -(0.5 - h(11)) * 6.0 * dmg
+    } else {
+        (h(11) - 0.5) * 4.0 * dmg
+    };
+    let mut top = WALL_H - dmg * h(23) * 2.4;
+    if dmg > 0.8 && h(41) > 0.72 {
+        top = 1.4 + 1.2 * h(43); // torn off, only rubble left
+    }
+    (push, top, dmg * (h(31) - 0.5) * 3.0)
+}
+
 /// Road surface and barriers.
 pub(super) fn build_road_meshes(
     road: &Road,
@@ -145,6 +273,7 @@ pub(super) fn build_road_meshes(
     };
 
     let widths = barrier_widths(road);
+    let wear = barrier_wear(road);
 
     for i in 0..n {
         let j = (i + 1) % n;
@@ -188,48 +317,101 @@ pub(super) fn build_road_meshes(
         let stripe = shade(stripe, if i % 2 == 0 { 1.0 } else { 0.92 });
         const RIDGE: f32 = 2.5; // how much the rounded top bulges above the wall's edges
         const SCUFF: f32 = 2.5; // height of the dark, scuffed band along the bottom
+        let mix = |a: Color, b: Color, t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            Color::new(
+                a.r + (b.r - a.r) * t,
+                a.g + (b.g - a.g) * t,
+                a.b + (b.b - a.b) * t,
+                1.0,
+            )
+        };
         for (s, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let (wi, wj) = (widths[s][i], widths[s][j]);
             let open = road.pit_side[i] == side || road.pit_side[j] == side;
             if wi.max(wj) < 1.5 || road.no_wall[i] || road.no_wall[j] || open {
                 continue; // squeezed out between two stretches, or in the way of a jump
             }
-            // The rounded top shrinks with a barrier squeezed narrower than usual.
-            let ridge = RIDGE * (wi.min(wj) / BARRIER).clamp(0.3, 1.0);
-            let (ai, aj) = (side * hi, side * hj);
+            let (we, wf) = (wear[s][i], wear[s][j]);
+            // Crash damage reshapes each tyre: dents, leans, flattened and torn-off tops.
+            let (pi_, ti, li) = wreck(i, s, we.damage);
+            let (pj_, tj, lj) = wreck(j, s, wf.damage);
+            // The rounded top shrinks with a barrier squeezed narrower than usual (or torn).
+            let ridge_i = RIDGE * (wi / BARRIER).clamp(0.3, 1.0) * (ti / WALL_H);
+            let ridge_j = RIDGE * (wj / BARRIER).clamp(0.3, 1.0) * (tj / WALL_H);
+            // Face: bottom edge, top edge; outer edge.
+            let (abi, abj) = (side * (hi - pi_), side * (hj - pj_));
+            let (ati, atj) = (abi - side * li, abj - side * lj);
             let (bi, bj) = (side * (hi + wi), side * (hj + wj));
-            let (mi, mj) = (side * (hi + wi * 0.5), side * (hj + wj * 0.5));
+            let (mi, mj) = ((ati + bi) * 0.5, (atj + bj) * 0.5);
             let face_in = 0.55 + 0.45 * (-side * (road.nrm[i].y)).max(0.0);
             let face_out = 0.45 + 0.4 * (side * (road.nrm[i].y)).max(0.0);
-            // Rubber marks and shadow where the tyres meet the road.
-            plain.poly(
+
+            // Wear on the paint: crashes scuff it grey and dark, the road's dirt stains it.
+            let worn = |col: Color, w: &Wear| {
+                let scuffed = mix(col, c(70, 68, 66), 0.45 * w.damage);
+                shade(scuffed, 1.0 - 0.2 * w.damage)
+            };
+            let dirty = |col: Color, w: &Wear, k: f32| {
+                let (r, g, b) = w.dirt_col;
+                mix(col, Color::new(r, g, b, 1.0), (w.dirt * k).min(0.95))
+            };
+            let base_i = worn(stripe, &we);
+            let base_j = worn(stripe, &wf);
+
+            // Rubber marks and shadow where the tyres meet the road (and the dirt thrown up).
+            let band = |col: Color, w: &Wear, k: f32| dirty(shade(col, face_in * 0.45), w, k);
+            draw_poly_shaded(
+                &mut plain.mesh,
                 &[
-                    at(i, ai, 0.0),
-                    at(j, aj, 0.0),
-                    at(j, aj, SCUFF),
-                    at(i, ai, SCUFF),
+                    at(i, abi, 0.0),
+                    at(j, abj, 0.0),
+                    at(j, abj, SCUFF),
+                    at(i, abi, SCUFF),
                 ],
-                shade(stripe, face_in * 0.45),
-            );
-            plain.poly(
                 &[
-                    at(i, ai, SCUFF),
-                    at(j, aj, SCUFF),
-                    at(j, aj, WALL_H),
-                    at(i, ai, WALL_H),
+                    band(base_i, &we, 1.0),
+                    band(base_j, &wf, 1.0),
+                    band(base_j, &wf, 0.8),
+                    band(base_i, &we, 0.8),
                 ],
-                shade(stripe, face_in),
             );
-            // Rounded top: two faces meeting at a ridge, each lit by the way it faces.
-            for (pi, pj, qi, qj, up) in [(ai, aj, mi, mj, true), (mi, mj, bi, bj, false)] {
-                let (z0, z1) = if up {
-                    (WALL_H, WALL_H + ridge)
+            // The face itself: dirt is thickest at the bottom and thins out going up.
+            draw_poly_shaded(
+                &mut plain.mesh,
+                &[
+                    at(i, abi, SCUFF),
+                    at(j, abj, SCUFF),
+                    at(j, atj, tj),
+                    at(i, ati, ti),
+                ],
+                &[
+                    dirty(shade(base_i, face_in), &we, 0.8),
+                    dirty(shade(base_j, face_in), &wf, 0.8),
+                    dirty(shade(base_j, face_in), &wf, 0.12),
+                    dirty(shade(base_i, face_in), &we, 0.12),
+                ],
+            );
+            // Rounded top: two faces meeting at a ridge, each lit by the way it faces (and
+            // dusted with dirt).
+            for (pi, pj, qi, qj, up) in [(ati, atj, mi, mj, true), (mi, mj, bi, bj, false)] {
+                let (z0i, z1i, z0j, z1j) = if up {
+                    (ti, ti + ridge_i, tj, tj + ridge_j)
                 } else {
-                    (WALL_H + ridge, WALL_H)
+                    (ti + ridge_i, ti, tj + ridge_j, tj)
                 };
-                let face = [at(i, pi, z0), at(i, qi, z1), at(j, qj, z1), at(j, pj, z0)];
+                let face = [at(i, pi, z0i), at(i, qi, z1i), at(j, qj, z1j), at(j, pj, z0j)];
                 let k = lighting((face[1] - face[0]).cross(face[3] - face[0]));
-                plain.poly(&face, shade(stripe, k));
+                draw_poly_shaded(
+                    &mut plain.mesh,
+                    &face,
+                    &[
+                        dirty(shade(base_i, k), &we, 0.18),
+                        dirty(shade(base_i, k), &we, 0.18),
+                        dirty(shade(base_j, k), &wf, 0.18),
+                        dirty(shade(base_j, k), &wf, 0.18),
+                    ],
+                );
             }
             // The outer face reaches below the land so it always meets the ground.
             // (a bridge deck is a slab hanging in the air, not a solid embankment)
@@ -238,11 +420,97 @@ pub(super) fn build_road_meshes(
                 &[
                     at(i, bi, deep(i)),
                     at(j, bj, deep(j)),
-                    at(j, bj, WALL_H),
-                    at(i, bi, WALL_H),
+                    at(j, bj, tj),
+                    at(i, bi, ti),
                 ],
-                shade(stripe, face_out),
+                shade(base_i, face_out),
             );
+
+            // A point on this tyre's inner face, `u` of the way from sample i to j, height z
+            // (just in front of the face so it shows over it).
+            let face_pt = |u: f32, z: f32| {
+                let f = |ab: f32, at_: f32, top: f32| {
+                    let t = ((z - SCUFF) / (top - SCUFF).max(0.5)).clamp(0.0, 1.0);
+                    ab + (at_ - ab) * t - side * 0.5
+                };
+                let pa = road.pos[i] + road.nrm[i] * f(abi, ati, ti);
+                let pb = road.pos[j] + road.nrm[j] * f(abj, atj, tj);
+                let p = pa + (pb - pa) * u;
+                vec3(p.x, p.y, road.h[i] + (road.h[j] - road.h[i]) * u + z)
+            };
+            // Scrapes: rubber streaks, bare scuffs and paint swapped from cars that hit it.
+            let dmg = we.damage.max(wf.damage);
+            if dmg > 0.2 {
+                let count = (dmg * 2.4 + hash01(i, 61 + s)) as usize;
+                for m in 0..count {
+                    let hh = |salt: usize| hash01(i * 7 + m, salt + 29 * s);
+                    let u0 = hh(1) * 0.5;
+                    let u1 = (u0 + 0.3 + 0.5 * hh(2)).min(1.0);
+                    let top = ti.min(tj);
+                    if top < SCUFF + 1.2 {
+                        continue;
+                    }
+                    let z0 = SCUFF + 0.4 + hh(3) * (top - SCUFF - 1.0);
+                    let z1 = (z0 + (hh(4) - 0.5) * 2.0).clamp(SCUFF + 0.3, top - 0.3);
+                    let th = 0.3 + 0.6 * hh(5);
+                    let col = {
+                        let r = hh(6);
+                        if r < 0.45 {
+                            Color::new(0.04, 0.04, 0.05, 0.85)
+                        } else if r < 0.7 {
+                            mix(stripe, Color::new(0.95, 0.95, 0.95, 1.0), 0.6)
+                        } else {
+                            let pal = [
+                                (0.85, 0.12, 0.1),
+                                (0.15, 0.35, 0.85),
+                                (0.95, 0.8, 0.15),
+                                (0.2, 0.7, 0.3),
+                                (0.9, 0.9, 0.92),
+                            ];
+                            let (r, g, b) = pal[(hh(7) * 5.0) as usize % 5];
+                            Color::new(r, g, b, 1.0)
+                        }
+                    };
+                    plain.poly(
+                        &[
+                            face_pt(u0, z0 - th * 0.5),
+                            face_pt(u1, z1 - th * 0.5),
+                            face_pt(u1, z1 + th * 0.5),
+                            face_pt(u0, z0 + th * 0.5),
+                        ],
+                        col,
+                    );
+                }
+            }
+            // Dirt splatters, thickest low down.
+            let dirt = we.dirt.max(wf.dirt);
+            if dirt > 0.15 {
+                let count = (dirt * 3.2 + hash01(i, 83 + s)) as usize;
+                let (r, g, b) = we.dirt_col;
+                for m in 0..count {
+                    let hh = |salt: usize| hash01(i * 11 + m, salt + 37 * s);
+                    let top = ti.min(tj);
+                    if top < SCUFF + 1.0 {
+                        continue;
+                    }
+                    let u = 0.15 + 0.7 * hh(1);
+                    let low = hh(2) * hh(3);
+                    let z = SCUFF + low * (top - SCUFF - 0.6) * (0.4 + 0.6 * dirt);
+                    let rad = (0.5 + 1.1 * hh(4)) * (0.5 + 0.7 * dirt);
+                    let k = 0.75 + 0.35 * hh(5);
+                    let blot: Vec<Vec3> = (0..5)
+                        .map(|q| {
+                            let a = q as f32 * std::f32::consts::TAU / 5.0;
+                            let rr = rad * (0.6 + 0.8 * hash01(i * 5 + q, m + 53));
+                            face_pt(
+                                (u + rr * a.cos() / (STEP * 1.0)).clamp(0.0, 1.0),
+                                (z + rr * a.sin() * 0.8).max(SCUFF + 0.1),
+                            )
+                        })
+                        .collect();
+                    plain.poly(&blot, Color::new(r * k, g * k, b * k, 1.0));
+                }
+            }
         }
     }
 

@@ -82,6 +82,9 @@ pub(super) struct Puddle {
     /// 0..1. For a puddle: how deep it is in the middle (most are shallow films). For a mud
     /// patch: how liquid the mud is (1 = soupy and splashy, 0 = thick and stodgy).
     pub(super) depth: f32,
+    /// Mud patches only: 0 = ordinary deep mud, up to 1 = a very shallow film or sun-baked hard
+    /// crust that hardly slows a car.
+    pub(super) firm: f32,
 }
 /// Spacing of the road's sample points (pixels).
 pub(super) const STEP: f32 = 8.0;
@@ -211,9 +214,14 @@ impl Road {
 
     /// The liquid puddle containing `p` (a frozen one is just slick road, not a puddle).
     fn liquid_at(&self, p: Vec2) -> Option<&Puddle> {
+        self.puddle_idx(p).map(|i| &self.puddles[i])
+    }
+
+    /// Index of the liquid puddle containing `p`.
+    pub(super) fn puddle_idx(&self, p: Vec2) -> Option<usize> {
         self.puddles
             .iter()
-            .find(|u| u.kind != Liquid::Ice && Self::puddle_d2(u, p) < 1.0)
+            .position(|u| u.kind != Liquid::Ice && Self::puddle_d2(u, p) < 1.0)
     }
 
     /// How deep the liquid is at `p`, 0..1: the puddle's own depth, fading to nothing towards its
@@ -223,6 +231,36 @@ impl Road {
             let t = ((1.0 - Self::puddle_d2(u, p)) / 0.55).clamp(0.0, 1.0);
             u.depth * t * t * (3.0 - 2.0 * t)
         })
+    }
+
+    /// How shallow or hard the mud at `p` is (0 = ordinary deep mud, 1 = hard crust); 0 outside
+    /// a patch.
+    pub(super) fn mud_firm(&self, p: Vec2) -> f32 {
+        self.mud
+            .iter()
+            .filter(|u| u.waves <= 0.0 && Self::puddle_d2(u, p) < 1.0)
+            .map(|u| u.firm)
+            .fold(0.0, f32::max)
+    }
+
+    /// Like `mud_firm`, but over the ragged rim `mud_at` paints: the hardness of the patch that
+    /// colours `p` most.
+    pub(super) fn mud_firm_at(&self, p: Vec2) -> f32 {
+        self.mud
+            .iter()
+            .filter(|u| u.waves <= 0.0)
+            .map(|u| (((1.5 - Self::puddle_d2(u, p)) / 0.5).clamp(0.0, 1.0), u.firm))
+            .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a })
+            .1
+    }
+
+    /// 0..1: how close `p` is to a patch of mud (1 inside one, fading out to a few radii away).
+    pub(super) fn mud_near(&self, p: Vec2) -> f32 {
+        self.mud
+            .iter()
+            .filter(|u| u.waves <= 0.0)
+            .map(|u| ((4.0 - Self::puddle_d2(u, p)) / 3.0).clamp(0.0, 1.0))
+            .fold(0.0, f32::max)
     }
 
     /// How liquid the mud at `p` is (0 = thick, 1 = soupy); 0 outside a patch.
@@ -824,6 +862,7 @@ pub(super) fn build_road(
             z: zc + 0.9,
             hump: 0.0,
             waves: 0.0,
+            firm: 0.0,
             kind,
             // Squared so that most puddles are shallow and only a few are really deep.
             depth: 0.15 + 0.85 * rand::gen_range(0.0f32, 1.0).powi(2),
@@ -874,6 +913,13 @@ pub(super) fn build_road(
         } else {
             (rx, hump)
         };
+        // About a third of the patches are only a shallow film or hard-baked mud: low and flat.
+        let firm = if rand::gen_range(0, 3) == 0 {
+            rand::gen_range(0.6f32, 1.0)
+        } else {
+            0.0
+        };
+        let hump = hump * (1.0 - 0.65 * firm);
         mud.push(Puddle {
             c: pos[i] + nrm[i] * off,
             dir: tangent,
@@ -883,7 +929,8 @@ pub(super) fn build_road(
             hump,
             waves,
             kind: Liquid::Mud,
-            depth: rand::gen_range(0.1f32, 1.0),
+            depth: rand::gen_range(0.1f32, 1.0) * (1.0 - firm),
+            firm,
         });
     }
 

@@ -132,6 +132,17 @@ pub enum Liquid {
     Ice,
 }
 
+/// A puddle's shape, for effects drawn over it.
+#[derive(Clone, Copy, Debug)]
+pub struct PuddleView {
+    pub c: Vec2,
+    pub dir: Vec2,
+    pub rx: f32,
+    pub ry: f32,
+    pub z: f32,
+    pub depth: f32,
+}
+
 /// Surfaces soft enough to wear wheel ruts.
 pub(super) fn is_rutted(s: Surface) -> bool {
     matches!(
@@ -683,6 +694,16 @@ impl Track {
         self.road.puddle_depth(p)
     }
 
+    /// 0..1: how shallow or hard the mud at `p` is (0 = ordinary mud, 1 = baked crust).
+    pub fn mud_firm(&self, p: Vec2) -> f32 {
+        self.road.mud_firm(p)
+    }
+
+    /// 0..1: how close `p` is to a patch of mud (1 in it, fading out around it).
+    pub fn mud_near(&self, p: Vec2) -> f32 {
+        self.road.mud_near(p)
+    }
+
     /// 0..1: how liquid the mud at `p` is (0 = thick and stodgy, 1 = soupy; 0 outside mud).
     pub fn mud_liquidity(&self, p: Vec2) -> f32 {
         self.road.mud_liquidity(p)
@@ -700,6 +721,47 @@ impl Track {
         };
         let face = q + out * (self.road.hw_at(i, t) - 0.4);
         (face, out, self.road.lerp_h(i, t))
+    }
+
+    /// If `p` is just beyond the road edge, in the barrier: the point on its face, the outward
+    /// direction and the road height there (None on the road, away from the road or at a crossing).
+    pub fn wall_at(&self, p: Vec2) -> Option<(Vec2, Vec2, f32)> {
+        if !self.road.bridge
+            && self
+                .road
+                .cross
+                .is_some_and(|x| (p - x).abs().max_element() < 66.0)
+        {
+            return None;
+        }
+        let (d, q, i, t) = self.nearest(p);
+        let hw = self.road.hw_at(i, t);
+        if d <= hw || d > hw + 10.0 || self.road.pit_side[i] != 0.0 {
+            return None;
+        }
+        let out = (p - q).normalize_or_zero();
+        Some((q + out * (hw - 0.4), out, self.road.lerp_h(i, t)))
+    }
+
+    /// Index of the (liquid) puddle at `p`, to key per-puddle state on.
+    pub fn puddle_index(&self, p: Vec2) -> Option<usize> {
+        self.road.puddle_idx(p)
+    }
+
+    /// Every puddle on the road, in index order.
+    pub fn puddle_views(&self) -> Vec<PuddleView> {
+        self.road
+            .puddles
+            .iter()
+            .map(|u| PuddleView {
+                c: u.c,
+                dir: u.dir,
+                rx: u.rx,
+                ry: u.ry,
+                z: u.z,
+                depth: u.depth,
+            })
+            .collect()
     }
 
     /// What the puddle at `p` is filled with, if `p` is in one (frozen puddles do not count).
