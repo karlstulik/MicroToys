@@ -140,27 +140,40 @@ pub const HELP_LINES: [&str; 6] = [
     "Gamepad: A or RT gas, B or LT brake, Y nitro,",
     "stick or d-pad steer, bumpers zoom, Start pause",
 ];
-/// Garage rows: baseline of the first and the pitch, text size, and the Continue button's top.
-pub const GARAGE_Y: (f32, f32) = (372.0, 50.0);
-pub const GARAGE_SIZE: f32 = 36.0;
-pub const GARAGE_BTN_Y: f32 = 680.0;
-/// Number of editable rows in the garage (the `Livery` fields).
+/// A car-choice panel (garage and split screen): its width and the pitch of its rows. The rows
+/// are the `Livery` fields, then a final button (Continue / Ready).
+pub const LIVERY_PANEL: (f32, f32) = (412.0, 52.0);
+/// Number of editable rows in a panel (the `Livery` fields).
 pub const LIVERY_ROWS: usize = crate::car::LIVERY_FIELDS;
+/// The garage's panel: left edge and the top of its first row.
+pub const GARAGE_PANEL: (f32, f32) = ((SCREEN_W - LIVERY_PANEL.0) / 2.0, 340.0);
+/// The split-screen car choice: the picture (top, width, height) and the top of the panels' rows.
+pub const SPLIT_PREVIEW: (f32, f32, f32) = (16.0, 840.0, 350.0);
+pub const SPLIT_TOP: f32 = 440.0;
 
-/// What the point is over in the garage: (row, direction), where row `LIVERY_ROWS` is the
-/// Continue button and the direction is -1 on the left half of a row and +1 on the right.
-pub fn garage_hit(p: Vec2) -> Option<(usize, i32)> {
-    let dir = if p.x < SCREEN_W / 2.0 { -1 } else { 1 };
-    for i in 0..LIVERY_ROWS {
-        let y = GARAGE_Y.0 + GARAGE_Y.1 * i as f32;
-        if p.y >= y - GARAGE_SIZE * 0.8
-            && p.y <= y + GARAGE_SIZE * 0.3
-            && (p.x - SCREEN_W / 2.0).abs() < 330.0
-        {
-            return Some((i, dir));
-        }
+/// Left edge of player `p`'s panel on the split-screen car choice.
+pub fn split_panel_x(p: usize) -> f32 {
+    (SCREEN_W - SPLIT_PREVIEW.1) / 2.0 + p as f32 * SPLIT_PREVIEW.1 / 2.0 + 4.0
+}
+
+/// What the point is over in the car-choice panel at (`x`, `top`): (row, direction), where row
+/// `LIVERY_ROWS` is the final button and the direction is -1 on the left half of a row's value and
+/// +1 on the right.
+pub fn panel_hit(p: Vec2, x: f32, top: f32) -> Option<(usize, i32)> {
+    if p.x < x + 8.0 || p.x > x + LIVERY_PANEL.0 - 8.0 {
+        return None;
     }
-    in_centered_rect(p, GARAGE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some((LIVERY_ROWS, 1))
+    let row = ((p.y - top) / LIVERY_PANEL.1).floor();
+    if !(0.0..=LIVERY_ROWS as f32).contains(&row) || p.y - top - row * LIVERY_PANEL.1 > LIVERY_PANEL.1 - 6.0 {
+        return None;
+    }
+    let dir = if p.x < x + 8.0 + 108.0 + 140.0 { -1 } else { 1 };
+    Some((row as usize, if row as usize == LIVERY_ROWS { 1 } else { dir }))
+}
+
+/// `panel_hit` for the garage.
+pub fn garage_hit(p: Vec2) -> Option<(usize, i32)> {
+    panel_hit(p, GARAGE_PANEL.0, GARAGE_PANEL.1)
 }
 
 pub const CUP_ROW_Y: f32 = 272.0;
@@ -301,19 +314,13 @@ mod tests {
 
     #[test]
     fn every_garage_row_hits_itself() {
-        for i in 0..LIVERY_ROWS {
-            let y = GARAGE_Y.0 + GARAGE_Y.1 * i as f32 - GARAGE_SIZE * 0.3;
-            assert_eq!(
-                garage_hit(Vec2::new(SCREEN_W / 2.0 - 100.0, y)),
-                Some((i, -1))
-            );
-            assert_eq!(
-                garage_hit(Vec2::new(SCREEN_W / 2.0 + 100.0, y)),
-                Some((i, 1))
-            );
+        let (x, top) = GARAGE_PANEL;
+        for i in 0..=LIVERY_ROWS {
+            let y = top + LIVERY_PANEL.1 * i as f32 + 20.0;
+            let want = |d| Some((i, if i == LIVERY_ROWS { 1 } else { d }));
+            assert_eq!(garage_hit(Vec2::new(x + 100.0, y)), want(-1));
+            assert_eq!(garage_hit(Vec2::new(x + LIVERY_PANEL.0 - 40.0, y)), want(1));
         }
-        let go = Vec2::new(SCREEN_W / 2.0, GARAGE_BTN_Y + 10.0);
-        assert_eq!(garage_hit(go), Some((LIVERY_ROWS, 1)));
         assert_eq!(garage_hit(Vec2::new(2.0, 2.0)), None);
     }
 

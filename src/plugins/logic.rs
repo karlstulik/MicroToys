@@ -67,9 +67,13 @@ fn game_update(
         game.zoom = (game.zoom * touch.zoom).clamp(1.0, 3.0);
     }
     // Gamepads drive the car while racing and navigate everywhere else.
+    // (The split-screen car choice reads each player's own keys, like racing does.)
     let racing = game.menu.is_none()
         && !game.paused
-        && matches!(game.state, State::Race | State::Countdown(_));
+        && matches!(
+            game.state,
+            State::Race | State::Countdown(_) | State::SplitSelect
+        );
     game.captured = keys.get_just_pressed().next().copied();
     merged.split = game.mode == Mode::Split;
     merged.update(

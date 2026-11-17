@@ -1,7 +1,7 @@
 //! The picture of the player's car at the top of the shop and the garage: in the shop it is the
 //! car itself driving round the next track, seen close-up; in the garage a car on a turntable.
 
-use crate::car::Car;
+use crate::car::{Car, Livery};
 use crate::car::SLOT_COLORS;
 use crate::game::{Game, State};
 use crate::gfx::{Color, GMesh};
@@ -49,7 +49,8 @@ pub fn showroom(
     mut scratch: Local<(GMesh, GMesh)>,
 ) {
     let shop = matches!(game.state, State::Shop) && game.menu.is_none();
-    let open = shop || (matches!(game.state, State::Garage) && game.menu.is_none());
+    let open = shop
+        || (matches!(game.state, State::Garage | State::SplitSelect) && game.menu.is_none());
     for (mut c, mut tf, mut proj, mut layers) in &mut cam {
         c.is_active = open;
         let (view, at, layer) = if shop {
@@ -87,14 +88,6 @@ pub fn showroom(
     opaque.clear();
     alpha.clear();
     // Turntable: a dark disc with a rim that glows in the colour of the upgrade just bought.
-    let disc = |r: f32, z: f32| -> Vec<Vec3> {
-        (0..40)
-            .map(|i| {
-                let a = i as f32 * std::f32::consts::TAU / 40.0;
-                Vec3::new(SHOW_POS.x + r * a.cos(), SHOW_POS.y + r * a.sin(), z)
-            })
-            .collect()
-    };
     let rim = if k > 0.0 {
         let c = SLOT_COLORS[game.shop_last];
         let m = 0.35 + 0.65 * k;
@@ -107,21 +100,39 @@ pub fn showroom(
     } else {
         Color::new(0.3, 0.32, 0.38, 1.0)
     };
-    track::draw_poly(opaque, &disc(27.0 + 3.0 * k, -0.4), rim);
-    track::draw_poly(opaque, &disc(25.0, -0.2), Color::new(0.14, 0.15, 0.19, 1.0));
-
-    let player = &game.cars[0];
-    let mut car = Car::new(SHOW_POS, *spin, player.color, true);
-    game.livery.apply(&mut car);
-    game.preview_tune().apply(&mut car);
-    car.dirt = player.dirt;
-    car.stain = player.stain;
-    car.z = 7.0 * (k * std::f32::consts::PI).sin().max(0.0);
-    // Show the flame off when it was the nitro or boost that just got better.
-    if k > 0.0 && game.shop_last == 5 {
-        car.nitro_timer = game.shop_flash;
+    // Split screen: both players' cars stand side by side, each on its own turntable.
+    let pair = matches!(game.state, State::SplitSelect);
+    let stands: Vec<(f32, Livery)> = if pair {
+        vec![(-27.0, game.livery), (27.0, game.livery2)]
+    } else {
+        vec![(0.0, game.livery)]
+    };
+    let r = if pair { 24.0 } else { 27.0 };
+    for (dx, livery) in stands {
+        let at = SHOW_POS + Vec2::new(dx, 0.0);
+        let disc = |r: f32, z: f32| -> Vec<Vec3> {
+            (0..40)
+                .map(|i| {
+                    let a = i as f32 * std::f32::consts::TAU / 40.0;
+                    Vec3::new(at.x + r * a.cos(), at.y + r * a.sin(), z)
+                })
+                .collect()
+        };
+        track::draw_poly(opaque, &disc(r + 3.0 * k, -0.4), rim);
+        track::draw_poly(opaque, &disc(r - 2.0, -0.2), Color::new(0.14, 0.15, 0.19, 1.0));
+        let player = &game.cars[0];
+        let mut car = Car::new(at, *spin, livery.color(), true);
+        livery.apply(&mut car);
+        game.preview_tune().apply(&mut car);
+        car.dirt = player.dirt;
+        car.stain = player.stain;
+        car.z = 7.0 * (k * std::f32::consts::PI).sin().max(0.0);
+        // Show the flame off when it was the nitro or boost that just got better.
+        if k > 0.0 && game.shop_last == 5 {
+            car.nitro_timer = game.shop_flash;
+        }
+        car.draw_on(&|_| 0.0, opaque, alpha);
     }
-    car.draw_on(&|_| 0.0, opaque, alpha);
     if let Some(mut m) = meshes.get_mut(&show.opaque) {
         opaque.write(&mut m);
     }

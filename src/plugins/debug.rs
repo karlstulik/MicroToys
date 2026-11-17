@@ -56,7 +56,13 @@ fn shot(mut commands: Commands, cfg: Res<Shot>, mut frame: Local<u32>) {
 pub fn apply_debug_start(game: &mut Game) {
     match env("MICROTOYS_START").as_deref() {
         Some("career") => game.new_career(),
-        Some("split") => game.new_split(),
+        Some("split") => {
+            game.new_split();
+            if env("MICROTOYS_AUTO").is_some() {
+                game.split_ready = [true; 2];
+                game.start_race();
+            }
+        }
         Some("multiplayer") => {
             game.menu_open = true;
             game.page = Page::Multiplayer;

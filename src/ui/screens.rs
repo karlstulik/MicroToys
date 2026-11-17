@@ -5,7 +5,100 @@ use crate::car::*;
 use crate::career::CUPS;
 use crate::game::{Game, Mode, Page, State, RIVALS};
 use crate::gfx::{Color, LIGHTGRAY, WHITE, YELLOW};
-use crate::track::SCREEN_W;
+use crate::track::{SCREEN_H, SCREEN_W};
+
+/// One car-choice panel with its top-left row at (`x`, `top`): a title, an arrow selector for each
+/// of design, stripes and logo, a row of colour swatches for each of paint, stripe colour and logo
+/// colour, and a final button. `sel` is the highlighted row (`LIVERY_ROWS` is the button; `None`
+/// highlights nothing). Everything is a `Rect`, so it stacks above the plain text.
+#[allow(clippy::too_many_arguments)]
+fn livery_panel(
+    out: &mut Vec<Hud>,
+    x: f32,
+    top: f32,
+    title: &str,
+    accent: Color,
+    l: &Livery,
+    sel: Option<usize>,
+    last: (&str, Color),
+) {
+    let (w, pitch) = LIVERY_PANEL;
+    let clear = Color::new(0.0, 0.0, 0.0, 0.0);
+    let rect = |x, y, w, h, fill, border, radius, lines: Vec<(String, f32, Color)>, align| Hud::Rect {
+        x,
+        y,
+        w,
+        h,
+        fill,
+        border,
+        radius,
+        align,
+        lines,
+    };
+    let text = |s: &str, size, col| vec![(s.to_string(), size, col)];
+    out.push(rect(
+        x,
+        top - 52.0,
+        w,
+        pitch * (LIVERY_ROWS + 1) as f32 + 62.0,
+        Color::new(0.06, 0.07, 0.10, 0.94),
+        Some((accent, 4.0)),
+        16.0,
+        vec![],
+        0,
+    ));
+    out.push(rect(x, top - 48.0, w, 34.0, clear, None, 0.0, text(title, 28.0, accent), 0));
+    // (label, chosen option, shown as swatches rather than an arrow selector)
+    let rows = [
+        ("Design", l.kind, false),
+        ("Paint", l.paint, true),
+        ("Stripes", l.stripe, false),
+        ("Stripe col.", l.stripe_paint, true),
+        ("Logo", l.logo, false),
+        ("Logo col.", l.logo_paint, true),
+    ];
+    for (i, &(label, value, swatches)) in rows.iter().enumerate() {
+        let y = top + pitch * i as f32;
+        let on = sel == Some(i);
+        let fill = if on {
+            Color::new(0.2, 0.26, 0.42, 1.0)
+        } else {
+            Color::new(0.12, 0.13, 0.18, 1.0)
+        };
+        let label_col = if on { WHITE } else { LIGHTGRAY };
+        out.push(rect(x + 8.0, y, w - 16.0, pitch - 8.0, fill, on.then_some((WHITE, 3.0)), 10.0, text(label, 15.0, label_col), -1));
+        let vx = x + 8.0 + 108.0;
+        if swatches {
+            for (j, (_, c)) in PAINTS.iter().enumerate() {
+                let chosen = j == value;
+                let (sw, sh) = if chosen { (24.0, 34.0) } else { (20.0, 26.0) };
+                let border = if chosen {
+                    (WHITE, 3.0)
+                } else {
+                    (Color::new(0.0, 0.0, 0.0, 0.6), 1.0)
+                };
+                let (sx, sy) = (vx + 27.0 * j as f32 + (24.0 - sw) / 2.0, y + (pitch - 8.0 - sh) / 2.0);
+                out.push(rect(sx, sy, sw, sh, *c, Some(border), 6.0, vec![], 0));
+            }
+        } else {
+            let name = match i {
+                0 => KIND_NAMES[value],
+                2 => STRIPES[value].0,
+                _ => LOGOS[value],
+            };
+            let box_ = |dx, w, fill, s: &str, size| {
+                rect(vx + dx, y + 4.0, w, pitch - 16.0, fill, None, 8.0, text(s, size, WHITE), 0)
+            };
+            let arrow = Color::new(0.25, 0.3, 0.5, 1.0);
+            out.push(box_(0.0, 34.0, arrow, "<", 24.0));
+            out.push(box_(40.0, 200.0, Color::new(0.06, 0.07, 0.10, 1.0), name, 22.0));
+            out.push(box_(246.0, 34.0, arrow, ">", 24.0));
+        }
+    }
+    let y = top + pitch * LIVERY_ROWS as f32;
+    let on = sel == Some(LIVERY_ROWS);
+    out.push(rect(x + 8.0, y, w - 16.0, pitch - 4.0, last.1, on.then_some((WHITE, 3.0)), 10.0, text(last.0, 22.0, WHITE), 0));
+}
 
 impl Game {
     /// Cup standings table: one row per driver, best first, starting at baseline `y0`.
@@ -42,6 +135,41 @@ impl Game {
                 col: cols[car],
             });
         }
+    }
+
+    /// The two-player car choice: both cars on the turntable and a panel for each player.
+    fn split_select_hud(&self, out: &mut Vec<Hud>) {
+        out.push(Hud::Preview {
+            y: SPLIT_PREVIEW.0,
+            w: SPLIT_PREVIEW.1,
+            h: SPLIT_PREVIEW.2,
+            caption: None,
+        });
+        for p in 0..2 {
+            let l = if p == 0 { &self.livery } else { &self.livery2 };
+            let ready = self.split_ready[p];
+            let last = if ready {
+                ("READY!  (nitro key: undo)", Color::new(0.1, 0.6, 0.25, 1.0))
+            } else {
+                ("Ready? press right / nitro", Color::new(0.2, 0.22, 0.28, 1.0))
+            };
+            let sel = (!ready).then_some(self.split_sel[p]);
+            let title = format!("PLAYER {}", p + 1);
+            livery_panel(out, split_panel_x(p), SPLIT_TOP, &title, self.car_colors()[p], l, sel, last);
+        }
+        out.push(Hud::CenterAt {
+            s: "Gas / Brake: choose a row   Steer: change it   Nitro key: ready (P1 also Enter)"
+                .into(),
+            y: SCREEN_H - 36.0,
+            size: 20.0,
+            col: LIGHTGRAY,
+        });
+        out.push(Hud::CenterAt {
+            s: "P1: arrows + Shift   P2: WASD + Right Shift   Esc: back".into(),
+            y: SCREEN_H - 10.0,
+            size: 20.0,
+            col: LIGHTGRAY,
+        });
     }
 
     /// What to show on top of the scene this frame.
@@ -226,7 +354,12 @@ impl Game {
         let pos = order.iter().position(|&i| i == 0).map_or(1, |p| p + 1);
         if matches!(
             self.state,
-            State::Results | State::Shop | State::Garage | State::CupSelect | State::CupResults
+            State::Results
+                | State::Shop
+                | State::Garage
+                | State::SplitSelect
+                | State::CupSelect
+                | State::CupResults
         ) {
             // The shop has a lot of small text, so it dims the track more.
             out.push(Hud::Dim(if matches!(self.state, State::Shop) {
@@ -464,71 +597,17 @@ impl Game {
                     h: PREVIEW.2,
                     caption: None,
                 });
-                out.push(Hud::CenterAt {
-                    s: "CHOOSE YOUR CAR".into(),
-                    y: GARAGE_Y.0 - 62.0,
-                    size: 44.0,
-                    col: YELLOW,
-                });
-                let l = &self.livery;
-                let rows = [
-                    ("Design", KIND_NAMES[l.kind], None),
-                    ("Paint", PAINTS[l.paint].0, Some(PAINTS[l.paint].1)),
-                    ("Stripes", STRIPES[l.stripe].0, None),
-                    (
-                        "Stripe colour",
-                        PAINTS[l.stripe_paint].0,
-                        Some(PAINTS[l.stripe_paint].1),
-                    ),
-                    ("Logo", LOGOS[l.logo], None),
-                    (
-                        "Logo colour",
-                        PAINTS[l.logo_paint].0,
-                        Some(PAINTS[l.logo_paint].1),
-                    ),
-                ];
-                for (i, (label, value, paint)) in rows.iter().enumerate() {
-                    let sel = self.garage_sel == i;
-                    let s = if sel {
-                        format!("> {label}:  < {value} > <")
-                    } else {
-                        format!("{label}:  {value}")
-                    };
-                    // Colour rows are written in the colour itself (lifted so black stays legible).
-                    let k = if sel { 1.0 } else { 0.7 };
-                    let col = match paint {
-                        Some(c) => Color::new(
-                            (c.r.max(0.4) * k).min(1.0),
-                            (c.g.max(0.4) * k).min(1.0),
-                            (c.b.max(0.4) * k).min(1.0),
-                            1.0,
-                        ),
-                        None if sel => WHITE,
-                        None => LIGHTGRAY,
-                    };
-                    out.push(Hud::CenterAt {
-                        s,
-                        y: GARAGE_Y.0 + GARAGE_Y.1 * i as f32,
-                        size: GARAGE_SIZE,
-                        col,
-                    });
-                }
-                out.push(Hud::Button {
-                    dx: 0.0,
-                    y: GARAGE_BTN_Y,
-                    w: RACE_BTN.0,
-                    h: RACE_BTN.1,
-                    label: "CONTINUE".into(),
-                    col: Color::new(0.1, 0.65, 0.25, 1.0),
-                    selected: self.garage_sel == LIVERY_ROWS,
-                });
+                let (x, top) = GARAGE_PANEL;
+                let sel = Some(self.garage_sel);
+                livery_panel(&mut out, x, top, "CHOOSE YOUR CAR", self.car_colors()[0], &self.livery, sel, ("CONTINUE", Color::new(0.1, 0.65, 0.25, 1.0)));
                 out.push(Hud::CenterAt {
                     s: "Up/Down: choose   Left/Right or click: change   Enter: continue".into(),
-                    y: GARAGE_BTN_Y + RACE_BTN.1 + 34.0,
+                    y: top + LIVERY_PANEL.1 * (LIVERY_ROWS + 1) as f32 + 40.0,
                     size: 22.0,
                     col: LIGHTGRAY,
                 });
             }
+            State::SplitSelect => self.split_select_hud(&mut out),
             State::CupSelect => {
                 out.push(Hud::Center {
                     s: "CAREER".into(),

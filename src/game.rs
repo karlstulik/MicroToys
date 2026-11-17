@@ -44,6 +44,27 @@ pub fn rival_paints(player: usize) -> [usize; 3] {
     out
 }
 
+/// Paints of the two rivals in a split-screen race: each keeps its own colour unless a player
+/// has it, in which case it gets the first free one.
+pub fn split_rival_paints(a: usize, b: usize) -> [usize; 2] {
+    let mut used = vec![a, b];
+    let mut out = [0; 2];
+    for i in 0..2 {
+        let want = RIVALS[i].1;
+        let later = |p: usize| i == 0 && RIVALS[1].1 == p;
+        let pick = if used.contains(&want) {
+            (0..PAINTS.len())
+                .find(|p| !used.contains(p) && !later(*p))
+                .unwrap_or(want)
+        } else {
+            want
+        };
+        used.push(pick);
+        out[i] = pick;
+    }
+    out
+}
+
 /// A stripe colour that shows up on a body of paint `body`.
 fn contrast_paint(body: usize) -> usize {
     // White, Black and the light paints (Yellow, Pink, Silver, Orange) take black stripes.
@@ -52,6 +73,27 @@ fn contrast_paint(body: usize) -> usize {
     } else {
         7
     }
+}
+
+/// Car-choice input shared by the garage and the split screen: Up/Down move the cursor `sel` over
+/// the `Livery` rows and the button after them, and Left/Right (plus `extra`, e.g. a click) change
+/// the livery field under it. Returns the direction asked for (0 if none).
+fn edit_livery(sel: &mut usize, livery: &mut Livery, keys: &ButtonInput<KeyCode>, extra: i32) -> i32 {
+    let n = LIVERY_ROWS + 1;
+    if keys.just_pressed(KeyCode::ArrowDown) {
+        *sel = (*sel + 1) % n;
+    }
+    if keys.just_pressed(KeyCode::ArrowUp) {
+        *sel = (*sel + n - 1) % n;
+    }
+    let dir = (keys.just_pressed(KeyCode::ArrowRight) as i32
+        - keys.just_pressed(KeyCode::ArrowLeft) as i32
+        + extra)
+        .clamp(-1, 1);
+    if dir != 0 && *sel < LIVERY_ROWS {
+        livery.step(*sel, dir);
+    }
+    dir
 }
 
 /// Ease an on/off steering key pair into a progressive steer (see `STEER_RISE`): a tap nudges, a
@@ -77,6 +119,8 @@ pub enum State {
     Shop,
     /// Career: choose the car's design, paint and stripes (once, at the start of a career).
     Garage,
+    /// Split screen: both players choose their car before the race.
+    SplitSelect,
     /// Career: pick which cup to enter.
     CupSelect,
     /// Career: final standings of a finished cup.
@@ -194,6 +238,11 @@ pub struct Game {
     pub steer2: f32,
     pub keys2: ButtonInput<KeyCode>,
     pub cam2: Vec2,
+    /// Split screen: player 2's car look, each player's selected row on the car-choice screen
+    /// (the `Livery` fields, then Ready) and whether each is ready.
+    pub livery2: Livery,
+    pub split_sel: [usize; 2],
+    pub split_ready: [bool; 2],
     /// The zoom actually shown: eases towards `zoom` (or the title-screen demo zoom) so the view
     /// glides in and out instead of jumping.
     pub view_zoom: f32,
@@ -328,6 +377,9 @@ impl Game {
             steer2: 0.0,
             keys2: ButtonInput::default(),
             cam2: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
+            livery2: Livery::default(),
+            split_sel: [0; 2],
+            split_ready: [false; 2],
             zoom: 2.0, // races start zoomed in half way (range 1..=3)
             view_zoom: 1.0,
             cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
@@ -362,22 +414,54 @@ impl Game {
         self.start_race();
     }
 
-    /// Two players on one screen against two rivals, on stock cars.
+    /// Two players on one screen against two rivals, on stock cars. They choose their cars first.
     pub fn new_split(&mut self) {
         self.track_ready = false;
         self.mode = Mode::Split;
         self.menu = None;
         self.livery = Livery::default();
+        self.livery2 = Livery {
+            kind: 1,
+            paint: 2,
+            ..Livery::default()
+        };
+        self.split_sel = [0; 2];
+        self.split_ready = [false; 2];
         self.tune = Tune::default();
         self.money = 0;
         self.race_no = 0;
         self.last_prize = 0;
         self.start_race();
+        self.state = State::SplitSelect;
     }
 
     /// Both humans of a split-screen race have finished.
     fn split_done(&self) -> bool {
         self.cars.iter().take(2).all(|c| c.place.is_some())
+    }
+
+    /// Car choice for two players: each has a cursor on the `Livery` rows plus a Ready row, moved
+    /// with their own keys (gas / brake to move, steer to change). The nitro key marks ready; the
+    /// race starts once both are.
+    fn update_split_select(&mut self, keys: &ButtonInput<KeyCode>) {
+        let keys2 = self.keys2.clone();
+        for p in 0..2 {
+            let k = if p == 0 { keys } else { &keys2 };
+            let confirm = k.just_pressed(KeyCode::ShiftLeft)
+                || (p == 0 && (k.just_pressed(KeyCode::Enter) || k.just_pressed(KeyCode::Space)));
+            if confirm {
+                self.split_ready[p] = !self.split_ready[p];
+            } else if !self.split_ready[p] {
+                let livery = if p == 0 { &mut self.livery } else { &mut self.livery2 };
+                let dir = edit_livery(&mut self.split_sel[p], livery, keys, 0);
+                if dir > 0 && self.split_sel[p] == LIVERY_ROWS {
+                    self.split_ready[p] = true;
+                }
+            }
+        }
+        if self.split_ready == [true; 2] {
+            self.start_race();
+        }
     }
 
     /// Start a fresh career in the garage, where the player picks their car.
@@ -719,21 +803,22 @@ impl Game {
         self.tune.apply(&mut player);
         self.cars.push(player);
         // Rivals drive the other designs, so nobody shares the player's.
-        let other_kinds: Vec<usize> = (0..car::KINDS).filter(|&k| k != self.livery.kind).collect();
+        let other_kinds: Vec<usize> = (0..car::KINDS)
+            .filter(|&k| k != self.livery.kind && !(self.mode == Mode::Split && k == self.livery2.kind))
+            .collect();
         let rival_paints = rival_paints(self.livery.paint);
         let split = self.mode == Mode::Split && self.menu.is_none();
-        if split {
-            // Player 2 takes the last rival's paint and design; only two rivals race.
-            let paint = rival_paints[2];
-            let mut p2 = Car::new(slot(2), angle, PAINTS[paint].1, true);
-            p2.stripe = RIVAL_STRIPES[2];
-            p2.stripe_color = PAINTS[contrast_paint(paint)].1;
-            p2.logo = RIVAL_LOGOS[2];
-            p2.logo_color = p2.stripe_color;
-            p2.kind = other_kinds[2 % other_kinds.len()];
+        let rival_paints = if split {
+            // Player 2 has a car of their own; only two rivals race.
+            let mut p2 = Car::new(slot(2), angle, self.livery2.color(), true);
+            self.livery2.apply(&mut p2);
             self.tune.apply(&mut p2);
             self.cars.push(p2);
-        }
+            let r = split_rival_paints(self.livery.paint, self.livery2.paint);
+            [r[0], r[1], 0]
+        } else {
+            rival_paints
+        };
         let rivals = if split { 2 } else { RIVALS.len() };
         for (i, &(_, _, personality)) in RIVALS.iter().enumerate().take(rivals) {
             // Every rival drives a stock car, exactly as the player's starts out: only how well
@@ -843,7 +928,7 @@ impl Game {
                         in_centered_rect(p, self.next_btn_y(), NEXT_BTN.1, NEXT_BTN.2)
                     });
                 if (keys.just_pressed(KeyCode::Enter) || clicked) && self.mode == Mode::Split {
-                    self.new_split(); // another race on a new map
+                    self.start_race(); // another race on a new map, same cars
                 } else if keys.just_pressed(KeyCode::Enter) || clicked {
                     let cup_done = self.mode == Mode::Career
                         && self
@@ -858,6 +943,7 @@ impl Game {
                 }
             }
             State::Garage => self.update_garage(keys),
+            State::SplitSelect => self.update_split_select(keys),
             State::CupResults => {
                 let clicked = self.click
                     && self
@@ -915,9 +1001,10 @@ impl Game {
     pub fn car_colors(&self) -> [Color; 4] {
         let r = rival_paints(self.livery.paint);
         if self.mode == Mode::Split {
+            let r = split_rival_paints(self.livery.paint, self.livery2.paint);
             return [
                 self.livery.color(),
-                PAINTS[r[2]].1,
+                self.livery2.color(),
                 PAINTS[r[0]].1,
                 PAINTS[r[1]].1,
             ];
@@ -1105,38 +1192,19 @@ impl Game {
     /// Garage input: Up/Down pick a row, Left/Right (or clicking either half of a row) change it,
     /// and the Continue button moves on to the cup screen.
     fn update_garage(&mut self, keys: &ButtonInput<KeyCode>) {
-        let n = LIVERY_ROWS + 1;
-        let mut dir = keys.just_pressed(KeyCode::ArrowRight) as i32
-            - keys.just_pressed(KeyCode::ArrowLeft) as i32;
-        let mut go = false;
-        if keys.just_pressed(KeyCode::ArrowDown) {
-            self.garage_sel = (self.garage_sel + 1) % n;
-        }
-        if keys.just_pressed(KeyCode::ArrowUp) {
-            self.garage_sel = (self.garage_sel + n - 1) % n;
-        }
+        let (mut dir, mut go) = (0, false);
         if let Some((row, d)) = self.pointer().and_then(garage_hit) {
             self.garage_sel = row;
             if self.click {
-                if row == LIVERY_ROWS {
-                    go = true;
-                } else {
-                    dir = d;
-                }
+                go = row == LIVERY_ROWS;
+                dir = d;
             }
         }
-        if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
-            if self.garage_sel == LIVERY_ROWS {
-                go = true;
-            } else {
-                dir = 1;
-            }
-        }
-        if dir != 0 && self.garage_sel < LIVERY_ROWS {
-            self.livery.step(self.garage_sel, dir);
-            let livery = self.livery;
-            livery.apply(&mut self.cars[0]);
-        }
+        let enter = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+        go |= enter && self.garage_sel == LIVERY_ROWS;
+        // (Enter on a row steps it on, like clicking its right half.)
+        dir += enter as i32;
+        edit_livery(&mut self.garage_sel, &mut self.livery, keys, dir);
         if go {
             self.state = State::CupSelect;
             self.save_career();
@@ -1382,6 +1450,22 @@ mod tests {
             all.sort();
             all.dedup();
             assert_eq!(all.len(), 4, "player paint {player} clashes: {r:?}");
+        }
+    }
+
+    #[test]
+    fn split_rivals_never_share_a_paint_with_players() {
+        for a in 0..PAINTS.len() {
+            for b in 0..PAINTS.len() {
+                if a == b {
+                    continue;
+                }
+                let r = split_rival_paints(a, b);
+                let mut all = vec![a, b, r[0], r[1]];
+                all.sort();
+                all.dedup();
+                assert_eq!(all.len(), 4, "players {a},{b} clash: {r:?}");
+            }
         }
     }
 
