@@ -14,6 +14,8 @@ pub(super) struct Land {
     /// (centre, radius, height) of each smooth bump.
     pub(super) hills: Vec<(Vec2, f32, f32)>,
     pub(super) dips: Vec<(Vec2, f32, f32)>,
+    /// (centre, radius, shape phase) of each lake: the land is carved down below the water line.
+    pub(super) lakes: Vec<(Vec2, f32, f32)>,
 }
 
 impl Land {
@@ -71,6 +73,36 @@ impl Land {
                 v
             },
             dips: bumps(rand::gen_range(3, 6), 60.0, 130.0, 25.0, 55.0, 0.6, 1.0),
+            lakes: vec![],
+        }
+    }
+
+    /// Carve lakes to suit the climate of theme `ti` (0 meadow, 1 racetrack, 2 desert, 3 snow,
+    /// 4 autumn): several in the green, wet themes, a pond at most on the racetrack and a rare
+    /// small oasis in the desert. Call this after the road is laid, so the road's own heights
+    /// are not disturbed; lakes are kept clear of the road itself.
+    pub(super) fn add_lakes(&mut self, ti: usize, road: &Road) {
+        let (count, rlo, rhi) = match ti {
+            0 | 4 => (rand::gen_range(2, 4), 70.0, 160.0),
+            1 => (rand::gen_range(0, 2), 50.0, 90.0),
+            2 => (rand::gen_range(0, 2), 40.0, 75.0),
+            _ => (rand::gen_range(1, 3), 70.0, 140.0),
+        };
+        for _ in 0..count {
+            for _ in 0..40 {
+                let c = vec2(
+                    rand::gen_range(-150.0, SCREEN_W + 150.0),
+                    rand::gen_range(-100.0, SCREEN_H + 150.0),
+                );
+                let r = rand::gen_range(rlo, rhi);
+                let gap = road.pos.iter().map(|p| p.distance(c)).fold(f32::MAX, f32::min);
+                let apart = self.lakes.iter().all(|&(o, or, _)| o.distance(c) > or + r + 30.0);
+                if gap > ROAD_FLAT + 30.0 + r * 0.6 && apart {
+                    self.lakes
+                        .push((c, r, rand::gen_range(0.0, std::f32::consts::TAU)));
+                    break;
+                }
+            }
         }
     }
 
@@ -96,7 +128,17 @@ impl Land {
         };
         let up = self.hills.iter().map(bump).sum::<f32>().min(340.0);
         let down = self.dips.iter().map(bump).sum::<f32>().min(60.0);
-        (broad + up - down).max(-100.0) * self.scale
+        let mut h = (broad + up - down).max(-100.0) * self.scale;
+        // Lakes: a roughly round (wobbly-shored) basin that slopes down to a flat bed.
+        for &(c, r, ph) in &self.lakes {
+            let off = p - c;
+            let d = off.length() / (r * (1.0 + 0.22 * (3.0 * off.y.atan2(off.x) + ph).sin()));
+            if d < 1.0 {
+                let w = ease((1.0 - d) / 0.6);
+                h = h * (1.0 - w) + (WATER_H - 14.0) * w;
+            }
+        }
+        h
     }
 }
 

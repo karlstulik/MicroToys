@@ -500,7 +500,8 @@ pub(super) fn build_road_meshes(
 
     // Stones: faceted little rocks (a base ring, a wider middle ring and a peak) on the road.
     const FACES: usize = 7;
-    let rock = th.rocks;
+    // (The paved theme's rock colour is the grass green, so it gets plain grey stones.)
+    let rock = if th.paved { (128, 126, 124) } else { th.rocks };
     for s in road.stones.iter() {
         let (_, seg, t) = road.nearest(s.c);
         let z = road.lerp_h(seg, t);

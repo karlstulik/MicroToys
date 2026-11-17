@@ -558,6 +558,7 @@ impl Layout {
         // One smooth road laid on the land.
         let mut land = Land::new(zigzag);
         let road = build_road(&parts, &mut land, cross, kind);
+        land.add_lakes(ti, &road);
         Layout {
             theme: ti,
             parts,

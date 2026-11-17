@@ -1318,34 +1318,75 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// Random round patches of grass tufts and of bushes, each patch dense in the middle and
+    /// thinning out towards its edge. Patch count, place, size and type all vary per map.
+    fn patches(&mut self, hgt: &Hgt) {
+        for _ in 0..ri(9, 15) {
+            let bushes = rf(0.0, 1.0) < 0.4;
+            let centre = vec2(rf(LX.0, LX.1), rf(LY.0, LY.1));
+            let radius = if bushes { rf(40.0, 85.0) } else { rf(60.0, 130.0) };
+            let tries = (radius * radius / if bushes { 150.0 } else { 55.0 }) as usize;
+            for _ in 0..tries {
+                // Uniform over the disc, then pulled in so the middle is the thickest.
+                let a = rf(0.0, TAU);
+                let d = radius * rf(0.0, 1.0).sqrt() * rf(0.5, 1.0);
+                let p = centre + vec2(a.cos(), a.sin()) * d;
+                let (kind, r, h) = if bushes {
+                    (3, rf(4.5, 8.0), rf(6.0, 9.5))
+                } else {
+                    (5, rf(3.0, 4.5), rf(4.0, 7.0))
+                };
+                let rect = Rect::square(p, r);
+                if gh(hgt, p) < WATER_H + 3.0 {
+                    continue;
+                }
+                if self.fits(hgt, &rect, h, 44.0, 0.5) {
+                    self.place(
+                        rect,
+                        Prop::Tree {
+                            c: p,
+                            r,
+                            h,
+                            kind,
+                            seed: ri(0, 100000),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
     /// Forests, single trees, bushes, cacti and boulders, thickest in clumps.
     fn scatter(&mut self, hgt: &Hgt) {
         let ph = (rf(0.0, TAU), rf(0.0, TAU));
         let ti = self.ti;
+        // Woods are random round patches; between them only a few lone trees stand.
+        let woods: Vec<(Vec2, f32)> = (0..ri(6, 11))
+            .map(|_| {
+                (
+                    vec2(rf(LX.0, LX.1), rf(LY.0, LY.1)),
+                    rf(70.0, 160.0),
+                )
+            })
+            .collect();
         let mut y = LY.0;
         while y < LY.1 {
             let mut x = LX.0;
             while x < LX.1 {
-                let p = vec2(x + rf(-11.0, 11.0), y + rf(-11.0, 11.0));
-                x += 22.0;
-                let forest = (p.x * 0.012 + ph.0).sin() * (p.y * 0.010 + ph.1).cos()
-                    + 0.35 * (p.x * 0.031 + p.y * 0.027).sin();
-                let dense = forest > -0.1;
-                let chance = match ti {
-                    2 => {
-                        if forest > 0.2 {
-                            0.5
-                        } else {
-                            0.12
-                        }
-                    }
-                    _ => {
-                        if dense {
-                            0.9
-                        } else {
-                            0.16
-                        }
-                    }
+                let p = vec2(x + rf(-8.0, 8.0), y + rf(-8.0, 8.0));
+                x += 15.0;
+                // A wobbly edge, so a wood is not a perfect disc.
+                let wobble = 0.15
+                    * ((p.x * 0.031 + p.y * 0.027 + ph.0).sin()
+                        + (p.x * 0.017 - p.y * 0.023 + ph.1).cos());
+                let forest = woods
+                    .iter()
+                    .any(|(c, rad)| (p - *c).length() / rad + wobble < 1.0);
+                let chance = match (ti, forest) {
+                    (2, true) => 0.5,
+                    (2, false) => 0.04,
+                    (_, true) => 0.95,
+                    (_, false) => 0.04,
                 };
                 if rf(0.0, 1.0) > chance {
                     continue;
@@ -1411,7 +1452,7 @@ impl<'a> Planner<'a> {
                     );
                 }
             }
-            y += 22.0;
+            y += 15.0;
         }
     }
 }
@@ -1429,6 +1470,7 @@ pub(super) fn plan(ti: usize, road: &Road, parts: &[Part], hgt: &mut [Vec<f32>])
     pl.scatter(hgt);
     pl.rocks(hgt);
     pl.boulders(hgt);
+    pl.patches(hgt);
     Scenery {
         props: pl.props,
         ti,
@@ -2009,6 +2051,21 @@ fn tree(out: &mut Builder, hgt: &Hgt, ti: usize, c: Vec2, r: f32, h: f32, kind: 
                 _ => pal(&round, seed + 1),
             };
             blob(out, c, r, z, z + h, 6, col, seed);
+        }
+        5 => {
+            // A tuft of grass: a few thin blades leaning out from a common root.
+            let blades = match ti {
+                2 => [(168, 150, 84), (150, 132, 70), (184, 164, 96)],
+                3 => [(176, 190, 180), (160, 176, 168), (196, 206, 200)],
+                4 => [(150, 140, 50), (176, 130, 40), (128, 130, 52)],
+                _ => [(70, 150, 56), (92, 168, 64), (54, 128, 50)],
+            };
+            for i in 0..4 {
+                let a = TAU * (i as f32 + 0.6 * h2(seed, i)) / 4.0;
+                let o = c + vec2(a.cos(), a.sin()) * r * 0.55;
+                let bh = h * (0.7 + 0.5 * h2(seed + 3, i));
+                cone(out, o, r * 0.5, z, z + bh, 4, pal(&blades, seed + i), seed + i);
+            }
         }
         _ => {
             let col = match ti {
