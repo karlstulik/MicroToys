@@ -713,7 +713,11 @@ const MAX_STEP: f32 = 1.0 / 60.0;
 /// instead of hopping.
 const TAKEOFF_MIN_VZ: f32 = 30.0;
 /// Extra launch given to a car leaving a jump ramp, for longer, higher jumps.
-const LAUNCH_BOOST: f32 = 1.7;
+const LAUNCH_BOOST: f32 = 1.5;
+/// Most upward take-off speed a ramp gives, as a multiple of the car's forward speed.
+const LAUNCH_VZ_PER_SPEED: f32 = 0.8;
+/// Share of the speed kept by a car that misses the landing ramp and drops into the trench.
+const GAP_LANDING_KEEP: f32 = 0.25;
 /// Extra launch share (at a standstill, fading to none at top speed) so slow cars still jump.
 const SLOW_LAUNCH_BONUS: f32 = 0.25;
 /// Fastest upward take-off speed off a jump ramp (px/s).
@@ -1080,12 +1084,19 @@ impl Car {
             } else if track.on_ramp(self.pos, seg) {
                 // A slow car gets a little extra lift so it still clears the jump.
                 let slow = (1.0 - self.speed / self.top_speed()).clamp(0.0, 1.0);
-                (rise * LAUNCH_BOOST * (1.0 + SLOW_LAUNCH_BONUS * slow)).min(LAUNCH_MAX_VZ)
+                // Never faster upward than the car is travelling, so a crawling car only hops.
+                (rise * LAUNCH_BOOST * (1.0 + SLOW_LAUNCH_BONUS * slow))
+                    .min(LAUNCH_MAX_VZ)
+                    .min(self.speed.max(0.0) * LAUNCH_VZ_PER_SPEED)
             } else {
                 (rise * CREST_KEEP).min(CREST_MAX_VZ)
             };
             self.air = false;
             self.landed = was_air;
+            // Falling short into the trench is a crash landing: most of the momentum is lost.
+            if was_air && track.in_gap(self.pos, seg) {
+                self.set_velocity(self.velocity() * GAP_LANDING_KEEP);
+            }
         }
 
         // Tip the body to match the road under the axles (or the flight path in the air), eased

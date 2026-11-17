@@ -9,13 +9,16 @@ pub(super) struct Land {
     /// All heights are multiplied by this; the road builder lowers it if the land is too tall for
     /// the road to stay on screen.
     pub(super) scale: f32,
+    /// Height gained from the front edge of the map to the back.
+    pub(super) tilt: f32,
     /// (centre, radius, height) of each smooth bump.
     pub(super) hills: Vec<(Vec2, f32, f32)>,
     pub(super) dips: Vec<(Vec2, f32, f32)>,
 }
 
 impl Land {
-    pub(super) fn new() -> Self {
+    /// `zigzag` makes the whole map a steeper climb towards the back.
+    pub(super) fn new(zigzag: bool) -> Self {
         // `(ylo, yhi)` is the stretch of the map (as a fraction of its depth) the bumps may sit in.
         let bumps = |count: usize,
                      rlo: f32,
@@ -47,6 +50,7 @@ impl Land {
                 rand::gen_range(0.0, std::f32::consts::TAU),
             ),
             scale: 1.0,
+            tilt: if zigzag { 520.0 } else { 320.0 },
             hills: {
                 // A few ordinary hills, plus one huge mountain the whole track sits on the flank
                 // of. Its peak lies far beyond the top of the window, so only the slope shows.
@@ -73,11 +77,15 @@ impl Land {
     /// Ground height at a point if there were no road.
     pub(super) fn natural(&self, p: Vec2) -> f32 {
         let (f1, f2, f3) = self.phases;
-        let broad = 30.0
+        // Sea level at the front edge, climbing steadily to the back; the rolling ground eases in
+        // with height so the start stays flat.
+        let back = (1.0 - p.y / SCREEN_H).clamp(0.0, 1.0);
+        let broad = (30.0
             * ((p.x * 0.007 + f1).sin() * (p.y * 0.010 + f2).cos()
                 + 0.4 * (p.x * 0.019 + p.y * 0.011 + f3).sin())
-            + 8.0
-            + 130.0 * (1.0 - p.y / SCREEN_H); // the whole map tilts: high at the back, low at the front
+            + 8.0)
+            * back.sqrt()
+            + self.tilt * back;
         let bump = |&(c, r, h): &(Vec2, f32, f32)| {
             let d = p.distance(c) / r;
             if d < 1.0 {

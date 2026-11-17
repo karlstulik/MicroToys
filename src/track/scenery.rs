@@ -531,6 +531,7 @@ fn visible(c: Vec2, z: f32, rad: f32, h: f32) -> bool {
         && s.y + rad * 0.5 > cy - hh - 20.0
 }
 
+#[allow(dead_code)] // the building planners are switched off in `plan`
 impl<'a> Planner<'a> {
     /// True when every part of the rectangle is at least `gap` from the road.
     fn clear(&self, r: &Rect, gap: f32) -> bool {
@@ -1188,20 +1189,20 @@ impl<'a> Planner<'a> {
                 x += 22.0;
                 let forest = (p.x * 0.012 + ph.0).sin() * (p.y * 0.010 + ph.1).cos()
                     + 0.35 * (p.x * 0.031 + p.y * 0.027).sin();
-                let dense = forest > 0.3;
+                let dense = forest > -0.1;
                 let chance = match ti {
                     2 => {
-                        if forest > 0.5 {
-                            0.3
+                        if forest > 0.2 {
+                            0.5
                         } else {
-                            0.06
+                            0.12
                         }
                     }
                     _ => {
                         if dense {
-                            0.8
+                            0.9
                         } else {
-                            0.07
+                            0.16
                         }
                     }
                 };
@@ -1282,16 +1283,9 @@ pub(super) fn plan(ti: usize, road: &Road, parts: &[Part], hgt: &mut [Vec<f32>])
         props: vec![],
         ti,
     };
-    pl.circuit(hgt, parts);
-    pl.trackside(hgt);
-    pl.extras(hgt);
-    pl.city(hgt, 2);
-    pl.parking(hgt, 4);
-    pl.village(hgt, 7);
-    pl.turbines(hgt, 9);
-    pl.mountains(hgt);
+    // Buildings (pit garages, stands, city blocks, car parks, villages) are switched off for now.
+    let _ = parts;
     pl.scatter(hgt);
-    pl.boats(hgt, 14);
     Scenery {
         props: pl.props,
         ti,

@@ -111,7 +111,7 @@ pub(super) fn straight4_line() -> Vec<Vec2> {
     vec![vec2(0.0, 0.5), vec2(2.0, 0.5), vec2(4.0, 0.5)]
 }
 
-pub(super) const PATTERNS: [Pattern; 8] = [
+pub(super) const PATTERNS: [Pattern; 7] = [
     Pattern {
         name: "dogleg",
         cells: &[(0, 0), (1, 0), (1, 1), (2, 1)],
@@ -175,15 +175,6 @@ pub(super) const PATTERNS: [Pattern; 8] = [
         weight: 1,
         style: Style::Plain,
     },
-    Pattern {
-        name: "pit straight",
-        cells: &[(0, 0), (1, 0), (2, 0), (3, 0)],
-        exit: 0,
-        extra: &[(0, 1), (1, 1), (2, 1), (3, 1)],
-        line: straight4_line,
-        weight: 2,
-        style: Style::Pit,
-    },
 ];
 
 /// Mirror (flip top/bottom) then rotate clockwise by `rot` quarter turns.
@@ -242,7 +233,7 @@ pub(super) enum Entry {
 /// Replace runs of simple pieces with bigger shapes wherever one fits and there is room.
 /// Returns the sequence of shapes around the loop and a score (how fancy the result is).
 /// Only the bend shapes named in `shapes` (the map theme's) are used, plus any straights.
-pub(super) fn plan(path: &[(i32, i32)], shapes: &[&str]) -> (Vec<Entry>, usize) {
+pub(super) fn plan(path: &[(i32, i32)], shapes: &[&str], zigzag: bool) -> (Vec<Entry>, usize) {
     let n = path.len();
     let mut member = vec![false; n];
     let mut leader: Vec<Option<(usize, bool, usize)>> = vec![None; n];
@@ -302,7 +293,8 @@ pub(super) fn plan(path: &[(i32, i32)], shapes: &[&str]) -> (Vec<Entry>, usize) 
                     }
                     leader[i] = Some((pi, mirror, rot));
                     taken.extend(extra);
-                    score += pat.weight;
+                    // A zigzag climb is built from hairpins.
+                    score += if zigzag && pat.name == "hairpin" { pat.weight * 6 } else { pat.weight };
                     break 'patterns;
                 }
             }

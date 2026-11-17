@@ -441,9 +441,11 @@ impl Layout {
             }
             _ => {}
         }
+        // Some maps are a zigzag climb: stacked hairpins up a much steeper slope.
+        let zigzag = !th.paved && rand::gen_range(0, 10) < 3;
         for _ in 0..30 {
             let path = random_loop(wiggles.clone(), figure8);
-            let (entries, score) = plan(&path, th.shapes);
+            let (entries, score) = plan(&path, th.shapes, zigzag);
             let has_start = entries.iter().any(
                 |e| matches!(e, Entry::Single(i) if is_straight(&path, *i) && path[*i].1 == BOTTOM),
             );
@@ -554,7 +556,7 @@ impl Layout {
         }
 
         // One smooth road laid on the land.
-        let mut land = Land::new();
+        let mut land = Land::new(zigzag);
         let road = build_road(&parts, &mut land, cross, kind);
         Layout {
             theme: ti,
@@ -737,6 +739,16 @@ impl Track {
         }
         let (_, _, i, _) = self.nearest_on(p, seg);
         self.road.lift[i] > 0.0
+    }
+
+    /// True if `p` (on road segment `seg`) is on the floor of a crossing's trench, where a car
+    /// that missed the landing ramp comes down.
+    pub fn in_gap(&self, p: Vec2, seg: usize) -> bool {
+        if self.road.bridge {
+            return false;
+        }
+        let (_, _, i, _) = self.nearest_on(p, seg);
+        self.road.gap[i]
     }
 
     /// Keep `p` within `wall` pixels of the centre line (the barriers) of the road at segment
@@ -1224,53 +1236,6 @@ mod tests {
             tested += 1;
         }
         assert!(tested >= 3);
-    }
-
-    /// Beside a pit straight the barrier is open: a car can reach the pit lane through the gaps at
-    /// the ends but not through the pit wall along the middle.
-    #[test]
-    fn pit_lane_is_reachable_but_walled() {
-        let _guard = rand::test_lock();
-        let mut found = 0;
-        for seed in 1..=30u64 {
-            rand::srand(seed);
-            let t = Track::generate();
-            let r = &t.road;
-            let n = r.n();
-            let Some(mid) = (0..n).find(|&i| {
-                (0..7).all(|k| r.pit_wall[(i + k) % n] && r.pit_side[(i + k) % n] != 0.0)
-            }) else {
-                continue;
-            };
-            found += 1;
-            let mid = (mid + 3) % n;
-            let side = r.pit_side[mid];
-            let at = |s: f32| r.pos[mid] + r.nrm[mid] * side * s;
-            // Lane side of the wall: free. Road side: stopped at the wall. Far side: normal barrier.
-            assert!(
-                t.constrain(at(120.0), 40.0, mid).1.is_none(),
-                "seed {seed}: lane blocked"
-            );
-            assert!(
-                t.constrain(at(88.0), 40.0, mid).1.is_some(),
-                "seed {seed}: wall missing"
-            );
-            assert!(
-                t.constrain(at(-60.0), 40.0, mid).1.is_some(),
-                "seed {seed}: far barrier"
-            );
-            // At the ends the lane opens onto the road.
-            let end = (0..r.n())
-                .find(|&i| r.pit_side[i] != 0.0 && !r.pit_wall[i] && r.pit_out[i] > 135.0)
-                .unwrap();
-            let s = r.pit_side[end];
-            let p = r.pos[end] + r.nrm[end] * s * 95.0;
-            assert!(
-                t.constrain(p, 40.0, end).1.is_none(),
-                "seed {seed}: no way into the pits"
-            );
-        }
-        assert!(found > 0, "no pit straight in 30 maps");
     }
 
     #[test]
