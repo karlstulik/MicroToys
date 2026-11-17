@@ -215,6 +215,8 @@ pub struct Game {
     pub touch: bool,
     /// How far tyre tracks are remembered, in pixels of driving per car (Options > Graphics).
     pub track_dist: u32,
+    /// Anti-aliasing level (index into `AA_MODES`: off, 2x, 4x), applied to the cameras by `game_update`.
+    pub aa: usize,
     /// Keyboard keys for the driving actions (Options > Controls).
     pub binds: Bindings,
     /// Controls page: which key set (0 player 1, 1 player 2) the rows show and change.
@@ -298,6 +300,7 @@ impl Game {
             ],
             Page::Graphics => vec![
                 format!("Tyre track distance: {}", self.track_dist),
+                format!("Anti-aliasing: {}", AA_MODES[self.aa]),
                 "Back".into(),
             ],
             Page::Controls => {
@@ -371,6 +374,7 @@ impl Game {
             touch_stick: 0,
             touch: crate::touch::touch_device(),
             track_dist: TRACK_DIST_DEFAULT,
+            aa: 0,
             binds: Bindings::default(),
             key_set: 0,
             rebinding: None,
@@ -611,6 +615,13 @@ impl Game {
                     self.adjust_track_dist(dir);
                 }
             }
+            if self.page == Page::Graphics && sel == 1 {
+                let dir = keys.just_pressed(KeyCode::ArrowRight) as i32
+                    - keys.just_pressed(KeyCode::ArrowLeft) as i32;
+                if dir != 0 {
+                    self.aa = (self.aa as i32 + dir).rem_euclid(AA_MODES.len() as i32) as usize;
+                }
+            }
             if keys.just_pressed(KeyCode::Escape) {
                 match self.page {
                     Page::Main => {
@@ -701,6 +712,8 @@ impl Game {
                     if sel == 0 {
                         // Enter or a click adds a step (wrapping round); Left / Right adjust too.
                         self.adjust_track_dist(1);
+                    } else if sel == 1 {
+                        self.aa = (self.aa + 1) % AA_MODES.len();
                     } else {
                         self.page = Page::Options;
                         self.menu = Some(1);

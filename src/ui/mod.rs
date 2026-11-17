@@ -201,6 +201,8 @@ pub const TRACK_DIST_MIN: u32 = 0;
 pub const TRACK_DIST_MAX: u32 = 30000;
 pub const TRACK_DIST_STEP: u32 = 1000;
 pub const TRACK_DIST_DEFAULT: u32 = 12000;
+/// Options > Graphics: anti-aliasing (MSAA) levels; the index is `Game::aa`.
+pub const AA_MODES: [&str; 3] = ["Off", "2x", "4x"];
 pub const DISPLAY_MODES: [&str; 3] = ["Windowed", "Borderless Fullscreen", "Exclusive Fullscreen"];
 
 /// What to show on top of the scene.

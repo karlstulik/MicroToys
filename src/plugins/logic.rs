@@ -26,7 +26,19 @@ fn game_update(
     mut merged: Local<input::Merged>,
     mut exit: MessageWriter<AppExit>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut cams: Query<&mut Msaa, With<Camera3d>>,
 ) {
+    // Anti-aliasing applies to every 3D camera (race, split screen, showroom).
+    let msaa = match game.aa {
+        1 => Msaa::Sample2,
+        2 => Msaa::Sample4,
+        _ => Msaa::Off,
+    };
+    for mut m in &mut cams {
+        if *m != msaa {
+            *m = msaa;
+        }
+    }
     if game.display_dirty {
         game.display_dirty = false;
         for mut w in &mut windows {

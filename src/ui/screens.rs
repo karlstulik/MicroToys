@@ -236,9 +236,9 @@ impl Game {
                         col: YELLOW,
                     });
                     out.push(Hud::CenterAt {
-                        s: "Pixels of driving each car's tyre tracks stay (Left / Right, 0 = none)"
+                        s: "Left / Right to change. Tyre tracks: pixels of driving (0 = none)"
                             .into(),
-                        y: 590.0,
+                        y: 640.0,
                         size: 22.0,
                         col: WHITE,
                     });
