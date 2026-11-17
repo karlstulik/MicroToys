@@ -1,6 +1,5 @@
 //! Career mode: four cups of increasing difficulty, points per race, cup standings, progress saved to disk.
 
-use crate::car::MAX_LEVEL;
 
 /// Decoration style on the right of a cup's banner.
 #[derive(Clone, Copy)]
@@ -149,15 +148,17 @@ pub struct Career {
     /// Championship points of the cars (0 = player, 1..=3 = rivals).
     pub points: [u32; 4],
     pub money: u32,
-    pub upgrades: [u32; crate::car::UPGRADE_COUNT],
     /// The player's car design, paint, stripe and stripe paint (see `car::Livery`).
     pub livery: [u32; crate::car::LIVERY_FIELDS],
+    /// Parts owned and fitted plus the tuning dials (see `car::Tune`).
+    pub tune: [u32; crate::car::TUNE_FIELDS],
 }
 
 impl Career {
     pub fn new() -> Self {
         Career {
             unlocked: 1,
+            tune: crate::car::Tune::default().to_array(),
             ..Default::default()
         }
     }
@@ -181,15 +182,15 @@ impl Career {
                 .join(",")
         };
         format!(
-            "unlocked={}\nbest={}\nactive={}\nrace={}\npoints={}\nmoney={}\nupgrades={}\nlivery={}\n",
+            "unlocked={}\nbest={}\nactive={}\nrace={}\npoints={}\nmoney={}\nlivery={}\ntune={}\n",
             self.unlocked,
             list(&self.best),
             self.active.map_or(-1, |c| c as i32),
             self.race,
             list(&self.points),
             self.money,
-            list(&self.upgrades),
-            list(&self.livery)
+            list(&self.livery),
+            list(&self.tune)
         )
     }
 
@@ -227,14 +228,14 @@ impl Career {
                         *slot = l;
                     }
                 }
-                "money" => c.money = v.parse().ok()?,
-                "upgrades" => {
-                    // Older saves hold only the first four levels; the rest start at 0.
+                "tune" => {
+                    // Saves from before tuning have no such line and keep the stock car.
                     let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                    for (slot, l) in c.upgrades.iter_mut().zip(n) {
-                        *slot = l.min(MAX_LEVEL);
+                    for (slot, l) in c.tune.iter_mut().zip(n) {
+                        *slot = l;
                     }
                 }
+                "money" => c.money = v.parse().ok()?,
                 _ => {}
             }
         }
@@ -310,8 +311,8 @@ mod tests {
             race: 1,
             points: [16, 12, 6, 3],
             money: 4321,
-            upgrades: [1, 2, 3, 4, 5, 0, 1, 2],
             livery: [4, 7, 2, 1, 3, 5],
+            tune: [1, 0, 2, 0, 1, 2, 3, 1, 7, 1, 5, 7, 2, 5, 3],
         };
         let back = Career::parse(&c.to_save_text()).expect("parses");
         assert_eq!(back.unlocked, 3);
@@ -320,8 +321,14 @@ mod tests {
         assert_eq!(back.race, 1);
         assert_eq!(back.points, c.points);
         assert_eq!(back.money, 4321);
-        assert_eq!(back.upgrades, c.upgrades);
         assert_eq!(back.livery, [4, 7, 2, 1, 3, 5]);
+        assert_eq!(back.tune, c.tune);
+    }
+
+    #[test]
+    fn old_saves_keep_the_stock_tune() {
+        let c = Career::parse("money=5\n").expect("parses");
+        assert_eq!(c.tune, crate::car::Tune::default().to_array());
     }
 
     #[test]
@@ -330,13 +337,11 @@ mod tests {
             "unlocked=99
 active=7
 race=50
-upgrades=9,9,9,9,9,9,9,9
 ",
         )
         .expect("parses");
         assert_eq!(c.unlocked, CUPS.len());
         assert_eq!(c.active, None, "unknown cup is dropped");
-        assert!(c.upgrades.iter().all(|&l| l == MAX_LEVEL));
 
         let c = Career::parse(
             "unlocked=0
@@ -347,16 +352,6 @@ race=50
         .expect("parses");
         assert_eq!(c.unlocked, 1, "the first cup is always open");
         assert_eq!(c.race, CUPS[0].races);
-    }
-
-    #[test]
-    fn parse_accepts_old_saves_with_four_upgrades() {
-        let c = Career::parse(
-            "upgrades=1,2,3,4
-",
-        )
-        .expect("parses");
-        assert_eq!(c.upgrades, [1, 2, 3, 4, 0, 0, 0, 0]);
     }
 
     #[test]

@@ -5,67 +5,306 @@ use bevy::math::{vec2, vec3, Vec2, Vec3};
 pub const LAPS: u32 = 4;
 pub const WAYPOINT_RADIUS: f32 = 45.0;
 
-/// Upgrade levels bought in the shop (0..=MAX_LEVEL).
+/// How many "levels" of each visible add-on the car shows (0..=`MAX_LEVEL`). Purely cosmetic:
+/// `Tune::look` works it out from the fitted parts, and `Car::mesh` draws bumpers, wings, pipes
+/// and so on from it. How the car drives comes from `Mods`.
 #[derive(Clone, Copy, Default)]
-pub struct Upgrades {
+pub struct Look {
     pub accel: u32,
     pub top_speed: u32,
     pub tires: u32,
     pub nitro: u32,
-    /// Softens the penalty for verge, mud and water.
     pub suspension: u32,
-    /// Hits shove the car less and walls scrub less speed.
     pub armor: u32,
-    /// Nitro lasts longer and pushes harder.
     pub boost: u32,
-    /// Better grip on slippery surfaces and less slowdown on hills.
     pub traction: u32,
 }
 
-/// Number of upgrade types sold in the shop.
-pub const UPGRADE_COUNT: usize = 8;
+pub const MAX_LEVEL: u32 = 5;
 
-impl Upgrades {
-    pub fn to_array(self) -> [u32; UPGRADE_COUNT] {
-        [
-            self.accel,
-            self.top_speed,
-            self.tires,
-            self.nitro,
-            self.suspension,
-            self.armor,
-            self.boost,
-            self.traction,
-        ]
-    }
+/// Number of part slots on the car.
+pub const SLOTS: usize = 6;
+/// Options per slot: 0 is the stock part, 1 and 2 are bought extras.
+pub const OPTIONS: usize = 3;
+/// Number of tuning dials (gearing, downforce, steering).
+pub const DIALS: usize = 3;
+/// Dial positions run 0..=`DIAL_MAX`; `DIAL_MID` is the neutral setting.
+pub const DIAL_MAX: u32 = 6;
+pub const DIAL_MID: u32 = 3;
+/// Length of a `Tune` saved as numbers.
+pub const TUNE_FIELDS: usize = 2 * SLOTS + DIALS;
 
-    pub fn from_array(a: [u32; UPGRADE_COUNT]) -> Self {
-        Upgrades {
-            accel: a[0],
-            top_speed: a[1],
-            tires: a[2],
-            nitro: a[3],
-            suspension: a[4],
-            armor: a[5],
-            boost: a[6],
-            traction: a[7],
+/// One part that can be bolted onto the car.
+pub struct PartInfo {
+    pub name: &'static str,
+    /// Short description of what it does, shown in the shop.
+    pub hint: &'static str,
+    pub price: u32,
+}
+
+const fn part(name: &'static str, hint: &'static str, price: u32) -> PartInfo {
+    PartInfo { name, hint, price }
+}
+
+pub const SLOT_NAMES: [&str; SLOTS] = ["Engine", "Tyres", "Suspension", "Aero", "Body", "Nitro"];
+
+/// The parts catalogue: option 0 of every slot is the free stock part, the others are bought once
+/// and can then be swapped in and out for free. Every part trades one strength for another.
+pub const PARTS: [[PartInfo; OPTIONS]; SLOTS] = [
+    [
+        part("Stock", "Standard engine", 0),
+        part("Turbo", "Higher top speed, slower to spool up", 1000),
+        part("Race Engine", "Strong everywhere, but thirsty: less nitro", 1400),
+    ],
+    [
+        part("Stock", "Balanced all-rounders", 0),
+        part("Off-road", "Bite on mud, sand and snow; less grip on tarmac", 600),
+        part("Slicks", "Much more grip on tarmac; poor on loose ground", 800),
+    ],
+    [
+        part("Stock", "Standard springs", 0),
+        part("Rally", "Raised: mud, water and verges slow you far less", 600),
+        part("Sport", "Lowered: sharper turn-in, but rough ground hurts", 600),
+    ],
+    [
+        part("Stock", "No wings", 0),
+        part("Spoiler", "More grip in corners, a little slower", 500),
+        part("Big Wing", "Lots of grip and turn-in, slower on the straights", 900),
+    ],
+    [
+        part("Stock", "Standard body", 0),
+        part("Lightweight", "Quicker acceleration, but knocks hurt more", 700),
+        part("Roll Cage", "Shrugs off hits, but heavy and slower to accelerate", 700),
+    ],
+    [
+        part("Stock", "Standard nitro tank", 0),
+        part("Big Tank", "A much bigger tank of nitro", 800),
+        part("Hot Mix", "Nitro pushes harder and lasts longer, smaller tank", 1000),
+    ],
+];
+
+/// Colour of each slot in the shop (the showroom floor flashes it when a part is bought).
+pub const SLOT_COLORS: [Color; SLOTS] = [
+    Color::new(0.30, 0.85, 0.35, 1.0),
+    Color::new(1.0, 0.75, 0.2, 1.0),
+    Color::new(0.75, 0.50, 1.0, 1.0),
+    Color::new(0.35, 0.65, 1.0, 1.0),
+    Color::new(0.72, 0.78, 0.88, 1.0),
+    Color::new(1.0, 0.40, 0.25, 1.0),
+];
+
+/// Names and the two ends of each tuning dial.
+pub const DIAL_NAMES: [&str; DIALS] = ["Gearing", "Downforce", "Steering"];
+pub const DIAL_ENDS: [(&str, &str); DIALS] = [
+    ("Acceleration", "Top speed"),
+    ("Low drag", "Grip"),
+    ("Stable", "Sharp"),
+];
+
+/// How the car's performance is scaled by its parts and dials (1.0 / 0.0 when stock).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mods {
+    pub accel: f32,
+    pub top: f32,
+    pub turn: f32,
+    /// Sideways grip of the tyres.
+    pub grip: f32,
+    /// Traction levels: how well slippery surfaces and hills are handled.
+    pub traction: f32,
+    /// Armour levels: hits shove the car less and walls scrub less speed.
+    pub armor: f32,
+    /// Suspension levels: softens the penalty for verge, mud and water.
+    pub susp: f32,
+    /// Boost levels: nitro lasts longer and pushes harder.
+    pub boost: f32,
+    /// Size of the nitro tank.
+    pub nitro: f32,
+}
+
+impl Default for Mods {
+    fn default() -> Self {
+        Mods {
+            accel: 1.0,
+            top: 1.0,
+            turn: 1.0,
+            grip: 1.0,
+            traction: 0.0,
+            armor: 0.0,
+            susp: 0.0,
+            boost: 0.0,
+            nitro: 1.0,
         }
-    }
-
-    /// Level of upgrade `i` (in shop order).
-    pub fn get(&self, i: usize) -> u32 {
-        self.to_array()[i]
-    }
-
-    /// Raise upgrade `i` by one level, up to `MAX_LEVEL`.
-    pub fn add(&mut self, i: usize) {
-        let mut a = self.to_array();
-        a[i] = (a[i] + 1).min(MAX_LEVEL);
-        *self = Upgrades::from_array(a);
     }
 }
 
-pub const MAX_LEVEL: u32 = 5;
+/// The parts fitted to the player's car and how it is tuned. Parts are bought in the shop and
+/// kept for good; one option per slot is fitted at a time, and the dials are free. Saved with the
+/// career.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Tune {
+    /// Fitted option (0 = stock) in each slot.
+    pub fitted: [u32; SLOTS],
+    /// Bit `n` set: option `n` of the slot is owned (bit 0, the stock part, always is).
+    pub owned: [u32; SLOTS],
+    pub dial: [u32; DIALS],
+}
+
+impl Default for Tune {
+    fn default() -> Self {
+        Tune {
+            fitted: [0; SLOTS],
+            owned: [1; SLOTS],
+            dial: [DIAL_MID; DIALS],
+        }
+    }
+}
+
+impl Tune {
+    pub fn to_array(self) -> [u32; TUNE_FIELDS] {
+        let mut a = [0; TUNE_FIELDS];
+        a[..SLOTS].copy_from_slice(&self.fitted);
+        a[SLOTS..2 * SLOTS].copy_from_slice(&self.owned);
+        a[2 * SLOTS..].copy_from_slice(&self.dial);
+        a
+    }
+
+    /// Build from saved numbers, clamping each into range and never fitting a part that isn't owned.
+    pub fn from_array(a: [u32; TUNE_FIELDS]) -> Self {
+        let mut t = Tune::default();
+        for s in 0..SLOTS {
+            t.owned[s] = (a[SLOTS + s] & ((1 << OPTIONS) - 1)) | 1;
+            let f = a[s].min(OPTIONS as u32 - 1);
+            t.fitted[s] = if t.owned[s] >> f & 1 == 1 { f } else { 0 };
+        }
+        for d in 0..DIALS {
+            t.dial[d] = a[2 * SLOTS + d].min(DIAL_MAX);
+        }
+        t
+    }
+
+    pub fn is_owned(&self, slot: usize, option: usize) -> bool {
+        self.owned[slot] >> option & 1 == 1
+    }
+
+    /// Fit option `option` of `slot` if it is owned; returns whether it was fitted.
+    pub fn fit(&mut self, slot: usize, option: usize) -> bool {
+        let ok = self.is_owned(slot, option);
+        if ok {
+            self.fitted[slot] = option as u32;
+        }
+        ok
+    }
+
+    /// Mark a part as bought and fit it.
+    pub fn buy(&mut self, slot: usize, option: usize) {
+        self.owned[slot] |= 1 << option;
+        self.fitted[slot] = option as u32;
+    }
+
+    /// Move dial `i` by `dir` steps, stopping at the ends.
+    pub fn turn_dial(&mut self, i: usize, dir: i32) {
+        self.dial[i] = (self.dial[i] as i32 + dir).clamp(0, DIAL_MAX as i32) as u32;
+    }
+
+    /// Everything the fitted parts and dial settings do to the car's performance.
+    pub fn mods(&self) -> Mods {
+        let mut m = Mods::default();
+        match self.fitted[0] {
+            1 => {
+                m.top *= 1.08;
+                m.accel *= 0.96;
+            }
+            2 => {
+                m.accel *= 1.12;
+                m.top *= 1.06;
+                m.nitro *= 0.7;
+            }
+            _ => {}
+        }
+        match self.fitted[1] {
+            1 => {
+                m.traction += 3.0;
+                m.grip *= 0.92;
+            }
+            2 => {
+                m.grip *= 1.20;
+                m.turn *= 1.06;
+                m.traction -= 2.0;
+            }
+            _ => {}
+        }
+        match self.fitted[2] {
+            1 => m.susp += 3.0,
+            2 => {
+                m.turn *= 1.05;
+                m.susp -= 1.0;
+            }
+            _ => {}
+        }
+        match self.fitted[3] {
+            1 => {
+                m.grip *= 1.10;
+                m.top *= 0.97;
+            }
+            2 => {
+                m.grip *= 1.20;
+                m.turn *= 1.05;
+                m.top *= 0.93;
+            }
+            _ => {}
+        }
+        match self.fitted[4] {
+            1 => {
+                m.accel *= 1.12;
+                m.armor -= 2.0;
+            }
+            2 => {
+                m.armor += 2.0;
+                m.accel *= 0.92;
+            }
+            _ => {}
+        }
+        match self.fitted[5] {
+            1 => m.nitro *= 1.6,
+            2 => {
+                m.boost += 4.0;
+                m.nitro *= 0.8;
+            }
+            _ => {}
+        }
+        // Dials: each step away from the middle trades one strength for another.
+        let d = |i: usize| self.dial[i] as f32 - DIAL_MID as f32;
+        m.accel *= 1.0 - 0.07 * d(0);
+        m.top *= 1.0 + 0.035 * d(0);
+        m.grip *= 1.0 + 0.05 * d(1);
+        m.top *= 1.0 - 0.02 * d(1);
+        m.turn *= 1.0 + 0.06 * d(2);
+        m.grip *= 1.0 - 0.04 * d(2);
+        m
+    }
+
+    /// The add-ons the fitted parts show on the car.
+    pub fn look(&self) -> Look {
+        let f = self.fitted.map(|n| n as usize);
+        Look {
+            accel: [0, 2, 4][f[0]],
+            top_speed: [0, 2, 5][f[3]],
+            tires: [0, 3, 4][f[1]],
+            nitro: [0, 3, 2][f[5]],
+            suspension: [0, 4, 0][f[2]],
+            armor: [0, 0, 3][f[4]],
+            boost: [0, 0, 4][f[5]],
+            traction: 0,
+        }
+    }
+
+    /// Give `car` this tune (call on a fresh car: it also resets the nitro tank to the right size).
+    pub fn apply(&self, car: &mut Car) {
+        car.mods = self.mods();
+        car.look = self.look();
+        car.nitro_fuel = car.nitro_capacity();
+    }
+}
 
 /// Paint choices for the body and the stripes, as (name, colour).
 pub const PAINTS: [(&str, Color); 10] = [
@@ -320,7 +559,9 @@ pub struct Car {
     pub speed: f32,
     pub color: Color,
     pub is_player: bool,
-    pub upgrades: Upgrades,
+    pub look: Look,
+    /// Effect of the fitted parts and tuning dials (neutral for the rivals).
+    pub mods: Mods,
     /// Next waypoint index to reach. Reaching waypoint 0 completes a lap.
     pub next_wp: usize,
     /// How long the car has been driving against the flow of the circuit (builds up and fades).
@@ -399,11 +640,11 @@ const SLIDE_GRIP: f32 = 0.7;
 pub const MUD_STAIN: (f32, f32, f32) = (0.30, 0.21, 0.12);
 
 /// Bounciness of the barriers: the share of the speed into a wall that comes back out of it.
-const WALL_BOUNCE: f32 = 0.15;
+const WALL_BOUNCE: f32 = 0.3;
 /// How much faster the wheel swings the nose round on slippery ground (times `Surface::slide`).
 const SLIDE_TURN: f32 = 0.5;
 /// Share of the speed into a barrier that is also lost along it (the scrape of the impact).
-const WALL_DRAG: f32 = 0.25;
+const WALL_DRAG: f32 = 0.15;
 /// Longest physics step (s): slower frames are split up so the car behaves the same at any rate.
 const MAX_STEP: f32 = 1.0 / 60.0;
 /// Upward road speed (px/s) below which a rise in the road is just a bump: the car stays on it
@@ -444,19 +685,20 @@ fn shrink(x: Vec2, by: f32) -> Vec2 {
 }
 
 impl Car {
-    pub fn new(pos: Vec2, angle: f32, color: Color, is_player: bool, upgrades: Upgrades) -> Self {
+    pub fn new(pos: Vec2, angle: f32, color: Color, is_player: bool) -> Self {
         Car {
             pos,
             angle,
             speed: 0.0,
             color,
             is_player,
-            upgrades,
+            look: Look::default(),
+            mods: Mods::default(),
             next_wp: 1,
             wrong_way_t: 0.0,
             lap: 0,
             place: None,
-            nitro_fuel: (3 + upgrades.nitro) as f32 * (1.5 + 0.25 * upgrades.boost as f32),
+            nitro_fuel: 3.0 * 1.5,
             nitro_timer: 0.0,
             boosting: false,
             z: 0.0,
@@ -492,19 +734,31 @@ impl Car {
     }
 
     fn accel(&self) -> f32 {
-        125.0 * (1.0 + 0.12 * self.upgrades.accel as f32)
+        125.0 * self.mods.accel
+    }
+    /// Traction levels: the upgrade plus whatever tyres and settings add or take away.
+    fn traction(&self) -> f32 {
+        self.mods.traction.clamp(0.0, 8.0)
+    }
+    /// Armour levels: the upgrade plus the body parts.
+    fn armor_level(&self) -> f32 {
+        self.mods.armor.clamp(0.0, 6.0)
+    }
+    /// Fuel in a full nitro tank, in seconds.
+    fn nitro_capacity(&self) -> f32 {
+        3.0 * self.nitro_per_charge() * self.mods.nitro
     }
     /// 0..1: how much power the wheels put down (acceleration and top speed upgrades, and a
     /// burst of nitro). A stronger car digs in harder and throws more behind it.
     pub fn power(&self) -> f32 {
-        let lv = (self.upgrades.accel + self.upgrades.top_speed) as f32 / (2 * MAX_LEVEL) as f32;
-        (0.3 + 0.7 * lv + if self.boosting { 0.3 } else { 0.0 }).min(1.0)
+        let lv = ((self.mods.accel - 1.0) / 0.6 + (self.mods.top - 1.0) / 0.3) / 2.0;
+        (0.3 + 0.7 * lv.clamp(0.0, 1.0) + if self.boosting { 0.3 } else { 0.0 }).min(1.0)
     }
     pub fn top_speed(&self) -> f32 {
-        200.0 * (1.0 + 0.06 * self.upgrades.top_speed as f32)
+        200.0 * self.mods.top
     }
     fn turn_rate(&self) -> f32 {
-        2.6 * (1.0 + 0.10 * self.upgrades.tires as f32)
+        2.6 * self.mods.turn
     }
 
     /// Where the car is going, including any drift from being knocked.
@@ -525,7 +779,7 @@ impl Car {
     /// heading changes its speed; the rest becomes sideways drift. Off-centre hits add spin.
     pub fn shove(&mut self, dv: Vec2, at: Vec2) {
         let f = vec2(self.angle.cos(), self.angle.sin());
-        let dv = dv / (1.0 + 0.15 * self.upgrades.armor as f32);
+        let dv = dv / (1.0 + 0.15 * self.armor_level());
         self.set_velocity(self.velocity() + dv);
         let r = at - self.pos;
         self.spin = (self.spin + (r.x * dv.y - r.y * dv.x) * 0.04).clamp(-3.0, 3.0);
@@ -540,7 +794,7 @@ impl Car {
 
     /// Seconds of nitro one full "charge" holds.
     fn nitro_per_charge(&self) -> f32 {
-        1.5 + 0.25 * self.upgrades.boost as f32
+        1.5 + 0.25 * self.mods.boost
     }
 
     /// Nitro left, in charges (for the HUD).
@@ -596,15 +850,15 @@ impl Car {
         self.boosting = boosting;
         self.nitro_timer = (self.nitro_timer - dt).max(0.0);
 
-        // Every car obeys the same physics: only its upgrades change how it performs.
+        // Every car obeys the same physics: only its parts change how it performs.
         let mut top = self.top_speed();
         let mut acc = self.accel();
         if boosting {
-            top *= 1.4 + 0.05 * self.upgrades.boost as f32;
+            top *= 1.4 + 0.05 * self.mods.boost;
             acc *= 2.5;
         }
-        let susp = self.upgrades.suspension as f32;
-        let trac = self.upgrades.traction as f32;
+        let susp = self.mods.susp.max(0.0);
+        let trac = self.traction();
         let (surf_top, surf_acc, surf_grip) = track.surface_at(self.pos).handling();
         // Traction pulls slippery surfaces towards full grip and acceleration.
         let mut surf_grip = surf_grip + (1.0 - surf_grip).max(0.0) * 0.12 * trac;
@@ -656,7 +910,7 @@ impl Car {
             // A car crawling up a climb (say after a knock) can always pull away in first gear,
             // even on soft ground, rather than sitting stuck on the slope.
             let hill = if slope > 0.0 {
-                (1.0 - 0.12 * self.upgrades.traction as f32) * (self.speed.max(0.0) / 40.0).min(1.0)
+                (1.0 - 0.12 * trac).max(0.0) * (self.speed.max(0.0) / 40.0).min(1.0)
             } else {
                 1.0
             };
@@ -687,7 +941,9 @@ impl Car {
         if !self.air {
             // Tyres scrub off sideways motion, up to their grip: past it the car slides, and a
             // sliding tyre grips less, so a slide holds until the car straightens up.
-            let mut limit = TYRE_GRIP * surf_grip * (1.0 + 0.04 * self.upgrades.tires as f32);
+            let mut limit = TYRE_GRIP
+                * surf_grip
+                * self.mods.grip;
             if self.knock.length() > limit * dt {
                 limit *= SLIDE_GRIP;
             }
@@ -716,7 +972,7 @@ impl Car {
         }
         self.wall_hit = 0.0;
         if let Some(along) = wall.filter(|_| !self.air) {
-            let armor = 1.0 - 0.15 * self.upgrades.armor as f32;
+            let armor = (1.0 - 0.15 * self.armor_level()).max(0.1);
             // The speed into the barrier is stopped (with a little bounce back), and the impact
             // drags on the speed along it: a head-on hit costs far more than a glancing one.
             let n = push.normalize_or_zero();
@@ -728,7 +984,7 @@ impl Car {
             }
             // Scraping along it slows the car and turns it to run alongside (turning the body
             // does not turn the car's momentum).
-            v *= (-dt * armor).exp();
+            v *= (-0.4 * dt * armor).exp();
             let heading = vec2(self.angle.cos(), self.angle.sin());
             let along = if along.dot(heading) < 0.0 {
                 -along
@@ -852,7 +1108,7 @@ impl Car {
         if dt <= 0.0 {
             return;
         }
-        let soft = self.upgrades.suspension as f32;
+        let soft = self.mods.susp.max(0.0);
         let w = 19.0; // natural frequency (rad/s): a few bounces a second
         let zeta = 0.2 + 0.06 * soft; // a lively bounce that upgrades settle faster
 
@@ -935,7 +1191,7 @@ impl Car {
 
     /// Steering grip of the ground at `p` for this car (the same sums as `update`).
     fn grip_at(&self, track: &Track, p: Vec2) -> f32 {
-        let trac = self.upgrades.traction as f32;
+        let trac = self.traction();
         let g = track.surface_at(p).handling().2;
         let mut g = g + (1.0 - g).max(0.0) * 0.12 * trac;
         if track.in_puddle(p) {
@@ -1192,7 +1448,7 @@ impl Car {
             && gap_speed > self.top_speed() * 1.5
             && self.speed > 0.5 * self.top_speed()
         {
-            let boosted = self.top_speed() * (1.4 + 0.05 * self.upgrades.boost as f32);
+            let boosted = self.top_speed() * (1.4 + 0.05 * self.mods.boost);
             let clear =
                 plan(boosted * 1.2 * me.nitro_reach) > boosted * (1.1 - 0.15 * skill) / me.brave;
             if self.boosting {
@@ -1397,7 +1653,7 @@ impl Car {
         };
 
         let (parts, wheels) = model(self.kind);
-        let u = self.upgrades;
+        let u = self.look;
         // Suspension lifts the body off the wheels; bigger tyres are wider, taller and set wider apart.
         let raise = 0.5 * u.suspension as f32;
         let t = u.tires as f32;
@@ -1803,7 +2059,7 @@ fn livery_parts(parts: &[Part], stripe: usize, color: Color) -> Vec<Part> {
 /// body being raised by `raise`).
 fn upgrade_parts(
     parts: &[Part],
-    u: Upgrades,
+    u: Look,
     raise: f32,
     wheels: (f32, f32, f32, f32, f32),
 ) -> (Vec<Part>, Vec<Part>) {
@@ -2274,12 +2530,12 @@ pub fn collide(cars: &mut [Car]) -> Vec<(Vec2, f32)> {
             }
             if let Some((n, overlap, at)) = deepest {
                 // Push clear a little more than the overlap so cars do not stay locked together.
-                cars[i].pos -= n * overlap * 0.6;
-                cars[j].pos += n * overlap * 0.6;
+                cars[i].pos -= n * overlap * 0.8;
+                cars[j].pos += n * overlap * 0.8;
                 let approach = (cars[j].velocity() - cars[i].velocity()).dot(n);
                 if approach < 0.0 {
                     // equal masses, a lively bounce; slow touches still get a small kick apart
-                    let dv = n * (-approach * 0.8).max(10.0);
+                    let dv = n * (-approach * 0.8).max(25.0);
                     cars[i].shove(-dv, at);
                     cars[j].shove(dv, at);
                     hits.push((at, -approach));
@@ -2296,31 +2552,55 @@ mod tests {
     use crate::gfx::WHITE;
 
     fn car_at(pos: Vec2, angle: f32) -> Car {
-        Car::new(pos, angle, WHITE, false, Upgrades::default())
+        Car::new(pos, angle, WHITE, false)
     }
 
     #[test]
-    fn upgrades_round_trip_and_cap() {
-        let a = [0, 1, 2, 3, 4, 5, 0, 1];
-        assert_eq!(Upgrades::from_array(a).to_array(), a);
-        let mut u = Upgrades::default();
-        for _ in 0..MAX_LEVEL + 3 {
-            u.add(2);
-        }
-        assert_eq!(u.get(2), MAX_LEVEL, "levels stop at the maximum");
-        assert_eq!(u.tires, MAX_LEVEL);
-        assert_eq!(u.get(0), 0, "other upgrades are untouched");
+    fn tune_round_trips_and_clamps() {
+        let mut t = Tune::default();
+        t.buy(1, 2);
+        t.buy(3, 1);
+        t.fit(3, 0);
+        t.turn_dial(0, -9);
+        t.turn_dial(2, 2);
+        assert_eq!(Tune::from_array(t.to_array()), t);
+        assert_eq!(t.dial, [0, DIAL_MID, DIAL_MID + 2]);
+        // Garbage: unowned parts are never fitted and dials stay in range.
+        let bad = Tune::from_array([2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 99, 99, 99]);
+        assert_eq!(bad.fitted, [0; SLOTS]);
+        assert_eq!(bad.dial, [DIAL_MAX; DIALS]);
+        assert!(bad.is_owned(0, 0));
     }
 
     #[test]
-    fn upgrades_make_the_car_faster() {
-        let base = car_at(Vec2::ZERO, 0.0);
-        let u = Upgrades {
-            top_speed: 3,
-            ..Default::default()
-        };
-        let fast = Car::new(Vec2::ZERO, 0.0, WHITE, false, u);
-        assert!(fast.top_speed() > base.top_speed());
+    fn stock_tune_changes_nothing() {
+        assert_eq!(Tune::default().mods(), Mods::default());
+        let mut c = car_at(Vec2::ZERO, 0.0);
+        let (top, full) = (c.top_speed(), c.nitro_fuel);
+        Tune::default().apply(&mut c);
+        assert_eq!((c.top_speed(), c.nitro_fuel), (top, full));
+    }
+
+    #[test]
+    fn parts_and_dials_trade_off() {
+        let mut t = Tune::default();
+        t.buy(0, 1); // turbo
+        let mut c = car_at(Vec2::ZERO, 0.0);
+        let stock_top = c.top_speed();
+        t.apply(&mut c);
+        assert!(c.top_speed() > stock_top);
+        let mut short = Tune::default();
+        short.turn_dial(0, -2);
+        let (mut a, mut b) = (car_at(Vec2::ZERO, 0.0), car_at(Vec2::ZERO, 0.0));
+        short.apply(&mut a);
+        Tune::default().apply(&mut b);
+        assert!(a.accel() > b.accel() && a.top_speed() < b.top_speed());
+        // A big armour upgrade plus a roll cage cannot make walls free.
+        let mut cage = Tune::default();
+        cage.buy(4, 2);
+        let mut c = car_at(Vec2::ZERO, 0.0);
+        cage.apply(&mut c);
+        assert!(c.armor_level() > 0.0 && c.armor_level() <= 6.0);
     }
 
     #[test]

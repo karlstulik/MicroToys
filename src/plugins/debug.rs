@@ -1,7 +1,7 @@
 //! Debug helpers driven by `MICROTOYS_*` environment variables (see CLAUDE.md).
 
 use super::Frame;
-use crate::car::{Upgrades, MAX_LEVEL, UPGRADE_COUNT};
+use crate::car::{OPTIONS, SLOTS};
 use crate::career::Career;
 use crate::game::{Game, Page, State};
 use crate::ui::FLASH_TIME;
@@ -50,7 +50,7 @@ fn shot(mut commands: Commands, cfg: Res<Shot>, mut frame: Local<u32>) {
     }
 }
 
-/// Debug start-ups: MICROTOYS_START=career|menu|help|shop|race|results|cupresults jumps straight to
+/// Debug start-ups: MICROTOYS_START=career|menu|help|shop|tune|race|results|cupresults jumps straight to
 /// that screen, MICROTOYS_BUY=i replays the purchase animation in the shop, and MICROTOYS_LEVEL=n
 /// gives the player's car every upgrade at level n.
 pub fn apply_debug_start(game: &mut Game) {
@@ -70,13 +70,14 @@ pub fn apply_debug_start(game: &mut Game) {
             game.new_career();
             game.career.active = Some(0);
             game.money = 5000;
-            game.state = State::Shop;
-            // MICROTOYS_BUY=i shows the purchase animation for upgrade i.
+            game.open_shop();
+            // MICROTOYS_BUY=i shows the purchase animation for slot i (its second extra part).
             if let Some(i) = env("MICROTOYS_BUY")
                 .and_then(|s| s.parse::<usize>().ok())
-                .filter(|&i| i < UPGRADE_COUNT)
+                .filter(|&i| i < SLOTS)
             {
-                game.upgrades.add(i);
+                game.tune.buy(i, OPTIONS - 1);
+                game.tune_view[i] = OPTIONS - 1;
                 game.shop_last = i;
                 game.shop_flash = FLASH_TIME;
             }
@@ -107,24 +108,26 @@ pub fn apply_debug_start(game: &mut Game) {
             car.dirt = d.clamp(0.0, 1.0);
         }
     }
-    // Debug: MICROTOYS_LEVEL=n gives the player's car every upgrade at level n (to see the visuals).
-    if let Some(n) = env("MICROTOYS_LEVEL").and_then(|s| s.parse::<u32>().ok()) {
-        game.upgrades = Upgrades::from_array([n.min(MAX_LEVEL); UPGRADE_COUNT]);
+    // Debug: MICROTOYS_LEVEL=n fits part n (0 stock, 1, 2) in every slot (to see the visuals).
+    if let Some(n) = env("MICROTOYS_LEVEL").and_then(|s| s.parse::<usize>().ok()) {
+        for slot in 0..SLOTS {
+            game.tune.buy(slot, n.min(OPTIONS - 1));
+        }
     }
-    // Debug: MICROTOYS_UPGRADES=a,b,c,... sets individual levels in shop order (accel, top speed,
-    // tires, nitro, suspension, armor, boost, traction); missing or invalid entries are left alone.
-    if let Some(list) = env("MICROTOYS_UPGRADES") {
-        let mut a = game.upgrades.to_array();
-        for (slot, s) in a.iter_mut().zip(list.split(',')) {
-            if let Ok(n) = s.trim().parse::<u32>() {
-                *slot = n.min(MAX_LEVEL);
+    // Debug: MICROTOYS_PARTS=a,b,c,... fits an option in each slot in shop order (engine, tyres,
+    // suspension, aero, body, nitro); missing or invalid entries are left alone.
+    if let Some(list) = env("MICROTOYS_PARTS") {
+        for (slot, s) in list.split(',').enumerate().take(SLOTS) {
+            if let Ok(n) = s.trim().parse::<usize>() {
+                game.tune.buy(slot, n.min(OPTIONS - 1));
             }
         }
-        game.upgrades = Upgrades::from_array(a);
     }
-    if env("MICROTOYS_LEVEL").is_some() || env("MICROTOYS_UPGRADES").is_some() {
+    if env("MICROTOYS_LEVEL").is_some() || env("MICROTOYS_PARTS").is_some() {
+        game.tune_view = game.tune.fitted.map(|f| f as usize);
+        let tune = game.tune;
         if let Some(car) = game.cars.first_mut() {
-            car.upgrades = game.upgrades;
+            tune.apply(car);
         }
     }
 }

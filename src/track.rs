@@ -320,11 +320,19 @@ pub struct Track {
     pub textured: GMesh,
     /// Barriers and anything else in plain colours.
     pub plain: GMesh,
+    /// The tyre barriers, kept apart because cars batter them (see `batter`).
+    pub barrier: GMesh,
     /// See-through water, drawn after everything else.
     pub water: GMesh,
     /// The top-down picture of the land (LAND_W x LAND_H, RGBA).
     pub map: Vec<[u8; 4]>,
     road: Road,
+    /// Theme index, to rebuild the barriers in the same colours.
+    theme: usize,
+    /// How battered each barrier is at every road sample (`[0]` -normal side, `[1]` +normal).
+    wear: [Vec<Wear>; 2],
+    /// Set when a hit has changed the barriers and `rebuild_barrier` has yet to redraw them.
+    pub barrier_dirty: bool,
     /// Waypoints round the circuit (for the AI and lap counting), starting at the start line.
     pub points: Vec<Vec2>,
     pub half_width: f32,
@@ -545,16 +553,49 @@ impl Track {
             &mut plain,
             &mut water,
         );
-        build_road_meshes(&road, th, &mut textured, &mut plain, &mut water);
+        let wear = build_road_meshes(&road, th, &mut textured, &mut plain, &mut water);
+        let mut barrier = Builder::new();
+        build_barrier_mesh(&road, th, &wear, &mut barrier);
         Track {
             textured: textured.mesh,
             plain: plain.mesh,
+            barrier: barrier.mesh,
+            theme: ti,
+            wear,
+            barrier_dirty: false,
             water: water.mesh,
             map,
             road,
             points,
             half_width: 42.0,
         }
+    }
+
+    /// A car hit the barrier near `p` (on road segment `seg`) with `impact` px/s of speed into it:
+    /// mash the tyres there in, scuff them and scratch them. The damage is capped, and only the
+    /// look changes: the wall itself never gives way, so nothing breaks through.
+    pub fn batter(&mut self, p: Vec2, seg: usize, impact: f32) {
+        let (_, q, i, t) = self.nearest_on(p, seg);
+        let n = self.road.n();
+        let s = usize::from((p - q).dot(self.road.lerp_nrm(i, t)) > 0.0);
+        let k = (impact / 160.0).clamp(0.0, 1.0);
+        let centre = if t < 0.5 { i } else { (i + 1) % n };
+        for d in -3i32..=3 {
+            let idx = (centre as i32 + d).rem_euclid(n as i32) as usize;
+            let w = &mut self.wear[s][idx];
+            let fall = 1.0 - d.abs() as f32 / 4.0;
+            w.crush = (w.crush + 0.7 * k * fall).min(1.0);
+            w.damage = w.damage.max((w.damage + 0.3 * k * fall).min(0.78));
+        }
+        self.barrier_dirty = true;
+    }
+
+    /// Redraw the barriers after `batter` (cheaper than a whole new track).
+    pub fn rebuild_barrier(&mut self) {
+        let mut b = Builder::new();
+        build_barrier_mesh(&self.road, &THEMES[self.theme], &self.wear, &mut b);
+        self.barrier = b.mesh;
+        self.barrier_dirty = false;
     }
 
     /// Closest point on the road's centre line: (distance, point, segment, t).

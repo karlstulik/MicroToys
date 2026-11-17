@@ -1,29 +1,20 @@
 //! Screen layout, the `Hud` description of what to draw, and its pieces.
 
 mod draw;
-mod icons;
 mod screens;
 
 pub use draw::hud;
-pub use icons::{icon_image, Icons};
 
-use crate::car::UPGRADE_COUNT;
 use crate::career::CUPS;
 use crate::gfx::Color;
 use crate::track::SCREEN_W;
 use bevy::prelude::*;
 
-pub const CARD_W: f32 = 214.0;
-pub const CARD_H: f32 = 220.0;
-pub const CARD_GAP: f32 = 20.0;
 /// The showroom picture of the player's car at the top of the shop: top, width, height.
-pub const PREVIEW: (f32, f32, f32) = (40.0, 480.0, 200.0);
+pub const PREVIEW: (f32, f32, f32) = (30.0, 480.0, 200.0);
 /// How long the showroom celebrates a purchase (seconds).
 pub const FLASH_TIME: f32 = 0.9;
-/// Shop grid: 4 columns by 2 rows; the Race button is item `UPGRADE_COUNT`.
-pub const SHOP_COLS: usize = 4;
-pub const GRID_Y: f32 = 290.0;
-pub const RACE_BTN: (f32, f32) = (340.0, 60.0); // size
+pub const RACE_BTN: (f32, f32) = (340.0, 56.0); // size
 pub const NEXT_BTN: (f32, f32, f32) = (380.0, 420.0, 60.0); // results screen button: y, w, h
 
 /// Pause menu entries as (text y, text size): Resume, Quit to main menu.
@@ -33,27 +24,36 @@ pub fn in_centered_rect(p: Vec2, y: f32, w: f32, h: f32) -> bool {
     let x = (SCREEN_W - w) / 2.0;
     p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h
 }
-pub const RACE_BTN_Y: f32 = GRID_Y + 2.0 * CARD_H + CARD_GAP + 20.0;
+/// Shop rows: the part slots, then the dials; the Race button comes after them (row `TUNE_ROWS`).
+pub const TUNE_ROWS: usize = crate::car::SLOTS + crate::car::DIALS;
+/// Baseline of the first row, the pitch between rows, the extra gap before the dials, text size.
+pub const TUNE_Y: (f32, f32, f32) = (318.0, 42.0, 20.0);
+pub const TUNE_SIZE: f32 = 28.0;
+pub const TUNE_BTN_Y: f32 = 748.0;
 
-/// Top-left corner of upgrade card `i` in the grid.
-pub fn card_pos(i: usize) -> Vec2 {
-    let n = SHOP_COLS as f32;
-    let x0 = (SCREEN_W - (n * CARD_W + (n - 1.0) * CARD_GAP)) / 2.0;
-    Vec2::new(
-        x0 + (i % SHOP_COLS) as f32 * (CARD_W + CARD_GAP),
-        GRID_Y + (i / SHOP_COLS) as f32 * (CARD_H + CARD_GAP),
-    )
+/// Baseline of shop row `i`.
+pub fn tune_row_y(i: usize) -> f32 {
+    TUNE_Y.0 + TUNE_Y.1 * i as f32 + if i >= crate::car::SLOTS { TUNE_Y.2 } else { 0.0 }
 }
 
-/// Which shop item (0..=UPGRADE_COUNT) is under the point, if any.
-pub fn shop_hit(p: Vec2) -> Option<usize> {
-    for i in 0..UPGRADE_COUNT {
-        let c = card_pos(i);
-        if p.x >= c.x && p.x <= c.x + CARD_W && p.y >= c.y && p.y <= c.y + CARD_H {
-            return Some(i);
+/// What the point is over in the shop: (row, direction). Row `TUNE_ROWS` is the Race button. The
+/// direction is -1 on the left, +1 on the right and 0 in the middle of a row.
+pub fn tune_hit(p: Vec2) -> Option<(usize, i32)> {
+    let dx = p.x - SCREEN_W / 2.0;
+    for i in 0..TUNE_ROWS {
+        let y = tune_row_y(i);
+        if p.y >= y - TUNE_SIZE * 0.8 && p.y <= y + TUNE_SIZE * 0.3 && dx.abs() < 450.0 {
+            let dir = if dx < -150.0 {
+                -1
+            } else if dx > 150.0 {
+                1
+            } else {
+                0
+            };
+            return Some((i, dir));
         }
     }
-    in_centered_rect(p, RACE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some(UPGRADE_COUNT)
+    in_centered_rect(p, TUNE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some((TUNE_ROWS, 0))
 }
 
 /// Main menu entries: text baseline of item `i` and the text size.
@@ -148,6 +148,8 @@ pub enum Hud {
     },
     /// A big filled button centred horizontally, top at `y`. Brighter with a white border when selected.
     Button {
+        /// Offset of the button's centre from the middle of the window.
+        dx: f32,
         y: f32,
         w: f32,
         h: f32,
@@ -171,72 +173,25 @@ pub enum Hud {
         h: f32,
         caption: Option<(String, Color)>,
     },
-    /// A shop card for one upgrade: logo, name, level pips and price. `x`,`y` is the top-left corner.
-    Card {
-        x: f32,
-        y: f32,
-        icon: usize,
-        key: String,
-        title: String,
-        level: u32,
-        price: String,
-        col: Color,
-        can_buy: bool,
-        selected: bool,
-    },
 }
-
-pub const SHOP_NAMES: [&str; UPGRADE_COUNT] = [
-    "Acceleration",
-    "Top Speed",
-    "Tires",
-    "Nitro",
-    "Suspension",
-    "Armor",
-    "Boost",
-    "Traction",
-];
-
-pub const UPGRADE_COLORS: [Color; UPGRADE_COUNT] = [
-    Color::new(0.30, 0.85, 0.35, 1.0),
-    Color::new(0.35, 0.65, 1.0, 1.0),
-    Color::new(1.0, 0.75, 0.2, 1.0),
-    Color::new(1.0, 0.40, 0.25, 1.0),
-    Color::new(0.75, 0.50, 1.0, 1.0),
-    Color::new(0.72, 0.78, 0.88, 1.0),
-    Color::new(0.30, 0.90, 0.90, 1.0),
-    Color::new(0.85, 0.60, 0.35, 1.0),
-];
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn every_shop_card_hits_itself() {
-        for i in 0..UPGRADE_COUNT {
-            let centre = card_pos(i) + Vec2::new(CARD_W, CARD_H) / 2.0;
-            assert_eq!(shop_hit(centre), Some(i));
+    fn every_shop_row_hits_itself() {
+        for i in 0..TUNE_ROWS {
+            let y = tune_row_y(i) - TUNE_SIZE * 0.3;
+            assert_eq!(tune_hit(Vec2::new(SCREEN_W / 2.0 - 300.0, y)), Some((i, -1)));
+            assert_eq!(tune_hit(Vec2::new(SCREEN_W / 2.0, y)), Some((i, 0)));
+            assert_eq!(tune_hit(Vec2::new(SCREEN_W / 2.0 + 300.0, y)), Some((i, 1)));
         }
-        let race = Vec2::new(SCREEN_W / 2.0, RACE_BTN_Y + RACE_BTN.1 / 2.0);
-        assert_eq!(shop_hit(race), Some(UPGRADE_COUNT));
-        assert_eq!(shop_hit(Vec2::new(1.0, 1.0)), None);
-    }
-
-    #[test]
-    fn shop_cards_fit_on_screen_without_overlap() {
-        for i in 0..UPGRADE_COUNT {
-            let p = card_pos(i);
-            assert!(
-                p.x >= 0.0 && p.x + CARD_W <= SCREEN_W,
-                "card {i} off screen"
-            );
-            for j in i + 1..UPGRADE_COUNT {
-                let q = card_pos(j);
-                let apart = (p.x - q.x).abs() >= CARD_W || (p.y - q.y).abs() >= CARD_H;
-                assert!(apart, "cards {i} and {j} overlap");
-            }
-        }
+        let go = Vec2::new(SCREEN_W / 2.0, TUNE_BTN_Y + 10.0);
+        assert_eq!(tune_hit(go), Some((TUNE_ROWS, 0)));
+        assert_eq!(tune_hit(Vec2::new(2.0, 2.0)), None);
+        assert!(tune_row_y(TUNE_ROWS - 1) + 50.0 < TUNE_BTN_Y, "hint line clears the button");
+        assert!(TUNE_BTN_Y + RACE_BTN.1 + 30.0 < 896.0, "hint under the button fits the screen");
     }
 
     #[test]

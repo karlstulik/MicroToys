@@ -23,7 +23,7 @@ impl Plugin for ScenePlugin {
             Update,
             (
                 fit_view.in_set(Frame::View),
-                sync_track.in_set(Frame::Track),
+                (sync_track, sync_barrier).chain().in_set(Frame::Track),
                 render_dynamic.in_set(Frame::Dynamic),
             ),
         );
@@ -56,6 +56,28 @@ struct Dynamic {
 
 #[derive(Component)]
 struct TrackPart;
+
+/// The barrier mesh, which is redrawn in place as cars batter it.
+#[derive(Component)]
+struct BarrierPart;
+
+/// Redraw the barriers shortly after cars have dented them (batched, so a pile-up costs little).
+fn sync_barrier(
+    mut game: ResMut<Game>,
+    time: Res<Time>,
+    mut wait: Local<f32>,
+    part: Query<&Mesh3d, With<BarrierPart>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    *wait -= time.delta_secs();
+    if !game.track_dirty && game.track.barrier_dirty && *wait <= 0.0 {
+        game.track.rebuild_barrier();
+        *wait = 0.2;
+        for m in &part {
+            let _ = meshes.insert(m.0.id(), game.track.barrier.to_bevy());
+        }
+    }
+}
 
 /// The scene is drawn in screen pixels with y flipped, so the camera sits at the window's top-left
 /// corner and looks down -z. Depth comes from each vertex's z (see `track::depth_z`).
@@ -146,6 +168,13 @@ fn sync_track(
         (&t.plain, None, false, 0.0),
         (&t.water, None, true, 1.0),
     ];
+    commands.spawn((
+        Mesh3d(meshes.add(t.barrier.to_bevy())),
+        MeshMaterial3d(mats.add(unlit(None, false, 0.0, WHITE))),
+        NoFrustumCulling,
+        TrackPart,
+        BarrierPart,
+    ));
     for (mesh, tex, blend, bias) in parts {
         if mesh.idx.is_empty() {
             continue; // e.g. no water on this map

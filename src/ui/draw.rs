@@ -1,12 +1,10 @@
 //! Turns the `Hud` list into Bevy UI nodes each frame.
 
 use super::*;
-use crate::car::MAX_LEVEL;
 use crate::career;
 use crate::game::Game;
 use crate::gfx::{Color, LIGHTGRAY, WHITE, YELLOW};
 use crate::showroom::Showroom;
-use crate::track::SCREEN_W;
 
 #[derive(Component)]
 pub struct HudItem;
@@ -15,7 +13,6 @@ pub struct HudItem;
 pub fn hud(
     mut commands: Commands,
     game: Res<Game>,
-    icons: Res<Icons>,
     show: Res<Showroom>,
     old: Query<Entity, With<HudItem>>,
 ) {
@@ -75,6 +72,7 @@ pub fn hud(
                 ));
             }
             Hud::Button {
+                dx,
                 y,
                 w,
                 h,
@@ -90,7 +88,7 @@ pub fn hud(
                         Node {
                             position_type: PositionType::Absolute,
                             left: Val::Percent(50.0),
-                            margin: UiRect::left(Val::Px(-w / 2.0)),
+                            margin: UiRect::left(Val::Px(dx - w / 2.0)),
                             top: Val::Px(y),
                             width: Val::Px(w),
                             height: Val::Px(h),
@@ -397,110 +395,6 @@ pub fn hud(
                                 TextColor(col.bevy()),
                             ));
                         }
-                    });
-            }
-            Hud::Card {
-                x,
-                y,
-                icon,
-                key,
-                title,
-                level,
-                price,
-                col,
-                can_buy,
-                selected,
-            } => {
-                let dim = if can_buy || price == "MAX" { 1.0 } else { 0.45 };
-                let tint = Color::new(col.r * dim, col.g * dim, col.b * dim, 1.0);
-                let text_col = Color::new(dim, dim, dim, 1.0);
-                commands
-                    .spawn((
-                        HudItem,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Percent(50.0),
-                            margin: UiRect::left(Val::Px(x - SCREEN_W / 2.0)),
-                            top: Val::Px(y),
-                            width: Val::Px(CARD_W),
-                            height: Val::Px(CARD_H),
-                            flex_direction: FlexDirection::Column,
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::SpaceEvenly,
-                            border: UiRect::all(Val::Px(3.0)),
-                            border_radius: BorderRadius::all(Val::Px(14.0)),
-                            ..default()
-                        },
-                        BackgroundColor(
-                            if selected {
-                                Color::new(0.20, 0.22, 0.30, 0.95)
-                            } else {
-                                Color::new(0.08, 0.09, 0.12, 0.92)
-                            }
-                            .bevy(),
-                        ),
-                        BorderColor::all(if selected { WHITE } else { tint }.bevy()),
-                    ))
-                    .with_children(|c| {
-                        c.spawn((
-                            Text::new(format!("[{}]", key)),
-                            TextFont {
-                                font_size: 22.0.into(),
-                                ..default()
-                            },
-                            TextColor(text_col.bevy()),
-                        ));
-                        c.spawn((
-                            ImageNode::new(icons.0[icon].clone()).with_color(tint.bevy()),
-                            Node {
-                                width: Val::Px(80.0),
-                                height: Val::Px(80.0),
-                                ..default()
-                            },
-                        ));
-                        c.spawn((
-                            Text::new(title),
-                            TextFont {
-                                font_size: 30.0.into(),
-                                ..default()
-                            },
-                            TextColor(WHITE.bevy()),
-                        ));
-                        c.spawn(Node {
-                            flex_direction: FlexDirection::Row,
-                            column_gap: Val::Px(6.0),
-                            ..default()
-                        })
-                        .with_children(|p| {
-                            for i in 0..MAX_LEVEL {
-                                let c = if i < level {
-                                    tint
-                                } else {
-                                    Color::new(0.25, 0.26, 0.3, 1.0)
-                                };
-                                p.spawn((
-                                    Node {
-                                        width: Val::Px(26.0),
-                                        height: Val::Px(12.0),
-                                        border_radius: BorderRadius::all(Val::Px(3.0)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(c.bevy()),
-                                ));
-                            }
-                        });
-                        c.spawn((
-                            Text::new(price),
-                            TextFont {
-                                font_size: 32.0.into(),
-                                ..default()
-                            },
-                            TextColor(if can_buy {
-                                YELLOW.bevy()
-                            } else {
-                                text_col.bevy()
-                            }),
-                        ));
                     });
             }
             Hud::Center { s, size } => {

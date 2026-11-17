@@ -17,8 +17,8 @@ Debug environment variables (read in `src/main.rs`):
 - `MICROTOYS_SEED=<u64>` – fixed random map
 - `MICROTOYS_SHOT=<file.png>` – save a screenshot after `MICROTOYS_FRAMES` frames (default 60), then quit
 - `MICROTOYS_RES=<W>x<H>` – window size (default 1024x896)
-- `MICROTOYS_LEVEL=<n>` – give the player's car every upgrade at level n
-- `MICROTOYS_UPGRADES=a,b,..` – set individual upgrade levels in shop order (accel, top speed, tires, nitro, suspension, armor, boost, traction)
+- `MICROTOYS_LEVEL=<n>` – fit part n (0 stock, 1, 2) in every slot
+- `MICROTOYS_PARTS=a,b,..` – fit an option per slot in shop order (engine, tyres, suspension, aero, body, nitro)
 - `MICROTOYS_THEME=<0..4>` – force theme (meadow, racetrack, desert, snow, autumn)
 - `MICROTOYS_CROSS=none|flat|jump|bridge` – force the crossing type (ignored on paved themes)
 - `MICROTOYS_START=career|menu|help|shop|race|results|cupresults`, `MICROTOYS_BUY=<i>`, `MICROTOYS_DIRT=<0..1>`, `MICROTOYS_AUTO=1` (AI drives the player) – jump to a screen / set up a state
@@ -34,10 +34,10 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 | `main.rs` | Seeds RNG, builds the `App` from `DefaultPlugins` + `MicroToysPlugins` |
 | `plugins/` | One small plugin per concern (`logic`, `scene`, `showroom`, `hud`, `minimap`, `audio`, `window`, `debug`); per-frame order via the `Frame` system sets in `plugins/mod.rs`. Debug env vars live in `plugins/debug.rs` |
 | `game.rs` | `Game` resource, `State` (Countdown/Race/Results/Shop/CupSelect/CupResults), `Page` (Main/Career/Options/Difficulty/Help), `Mode`, rules |
-| `car.rs` | Car physics, AI, collisions, `Upgrades` (8 kinds, levels 0..=`MAX_LEVEL`), `LAPS`=4 |
+| `car.rs` | Car physics, AI, collisions, `Tune` (6 slots of swappable parts plus 3 tuning dials, applied to a car as `Mods`; `Look` is the cosmetic add-on levels derived from it), `LAPS`=4 |
 | `career.rs` | Four cups, points, standings; saves to `career.sav` (key=value text, written via tmp file + rename; gitignored) |
 | `track.rs` + `track/` | Procedural circuit: `layout` (grid cells + road shapes), `road` (smooth ribbon, banking, puddles), `terrain`, `mesh`, `scenery` (largest file), `textures` (32x32 tiles, themes) |
-| `ui/` | `Hud` description (`mod.rs`), 2D drawing (`draw.rs`), menu screens (`screens.rs`), icons |
+| `ui/` | `Hud` description (`mod.rs`), 2D drawing (`draw.rs`), menu screens and the shop (`screens.rs`) |
 | `input.rs` | Merges WASD + gamepad into the arrow/Enter/Esc keyboard input the logic reads – add new bindings here, not in game code |
 | `gfx.rs` | `Color`, `GMesh` (CPU triangle mesh uploaded to Bevy), tiny RNG (`gfx::rng`, seeded via `srand`) |
 | `fx.rs`, `sfx.rs`, `minimap.rs`, `showroom.rs` | Particles/effects, synthesised WAV sounds, corner minimap, shop turntable |
@@ -49,7 +49,7 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 - **Crossings / jump ramps**: ~60% of maps start from a figure-8 (`layout::figure_eight`) that passes through one cell twice (`crossing_cell`); that cell and its 4 neighbours stay plain straights. In `build_road` the horizontal pass gets ramps (`RAMP_H`/`RAMP_LEN`) and a trench (`GAP_HALF`; `Road::lift`/`gap`/`no_wall`) that cars leap, while the vertical pass runs along the trench floor at the same height. Lumps, puddles and mud keep clear of it.
 - **Scenery is two-phase**: `plan` runs before terrain is finalised (levels ground under big objects); `Scenery::emit` builds meshes afterwards on the final terrain.
 - **Pseudo-3D**: scene is drawn in screen pixels with y flipped; heights via `depth_z`; `FAR_SCALE` = 1.0 (no perspective). `draw_poly` / `draw_poly_shaded` are the polygon primitives.
-- **Surfaces** (`Surface`) affect car speed/grip; suspension, traction and armor upgrades soften penalties.
+- **Surfaces** (`Surface`) affect car speed/grip; suspension, tyre and body parts soften penalties.
 - **Randomness** goes through the global `gfx::rng`; don't use another RNG or seeded runs stop being reproducible.
 
 ## Conventions

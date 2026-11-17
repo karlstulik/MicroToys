@@ -4,7 +4,8 @@ use crate::car::Car;
 use crate::game::{Game, State};
 use crate::gfx::{Color, GMesh};
 use crate::track::{self, SCREEN_H, SCREEN_W};
-use crate::ui::{FLASH_TIME, UPGRADE_COLORS};
+use crate::car::SLOT_COLORS;
+use crate::ui::FLASH_TIME;
 use bevy::prelude::*;
 
 /// Where the showroom car stands in the world (any spot works: it is on its own render layer),
@@ -61,7 +62,7 @@ pub fn showroom(
             .collect()
     };
     let rim = if k > 0.0 {
-        let c = UPGRADE_COLORS[game.shop_last];
+        let c = SLOT_COLORS[game.shop_last];
         let m = 0.35 + 0.65 * k;
         Color::new(
             0.3 + (c.r - 0.3) * m,
@@ -76,13 +77,14 @@ pub fn showroom(
     track::draw_poly(opaque, &disc(25.0, -0.2), Color::new(0.14, 0.15, 0.19, 1.0));
 
     let player = &game.cars[0];
-    let mut car = Car::new(SHOW_POS, *spin, player.color, true, game.upgrades);
+    let mut car = Car::new(SHOW_POS, *spin, player.color, true);
     game.livery.apply(&mut car);
+    game.tune.apply(&mut car);
     car.dirt = player.dirt;
     car.stain = player.stain;
     car.z = 7.0 * (k * std::f32::consts::PI).sin().max(0.0);
     // Show the flame off when it was the nitro or boost that just got better.
-    if k > 0.0 && matches!(game.shop_last, 3 | 6) {
+    if k > 0.0 && game.shop_last == 5 {
         car.nitro_timer = game.shop_flash;
     }
     car.draw_on(&|_| 0.0, opaque, alpha);

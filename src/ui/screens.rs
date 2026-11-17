@@ -182,9 +182,14 @@ impl Game {
         let pos = order.iter().position(|&i| i == 0).map_or(1, |p| p + 1);
         if matches!(
             self.state,
-            State::Results | State::Shop | State::Garage | State::CupSelect | State::CupResults
+            State::Results
+                | State::Shop
+                | State::Garage
+                | State::CupSelect
+                | State::CupResults
         ) {
-            out.push(Hud::Dim(0.65));
+            // The shop has a lot of small text, so it dims the track more.
+            out.push(Hud::Dim(if matches!(self.state, State::Shop) { 0.85 } else { 0.65 }));
         }
         let career_cup = if self.mode == Mode::Career {
             self.career.active
@@ -343,6 +348,7 @@ impl Game {
                     "Continue to Shop"
                 };
                 out.push(Hud::Button {
+                    dx: 0.0,
                     y: by,
                     w: NEXT_BTN.1,
                     h: NEXT_BTN.2,
@@ -372,6 +378,7 @@ impl Game {
                 }
                 self.career_table(&mut out, 420.0);
                 out.push(Hud::Button {
+                    dx: 0.0,
                     y: 560.0,
                     w: NEXT_BTN.1,
                     h: NEXT_BTN.2,
@@ -437,6 +444,7 @@ impl Game {
                     });
                 }
                 out.push(Hud::Button {
+                    dx: 0.0,
                     y: GARAGE_BTN_Y,
                     w: RACE_BTN.0,
                     h: RACE_BTN.1,
@@ -473,6 +481,7 @@ impl Game {
                     });
                 }
                 out.push(Hud::Button {
+                    dx: 0.0,
                     y: CUP_BACK_Y,
                     w: 400.0,
                     h: 56.0,
@@ -494,16 +503,15 @@ impl Game {
                 });
             }
             State::Shop => {
-                // Name the upgrade just bought under the car, fading out.
+                // Name the part just bought under the car, fading out.
                 let caption = (self.shop_flash > 0.0).then(|| {
                     let i = self.shop_last;
-                    let c = UPGRADE_COLORS[i];
+                    let c = SLOT_COLORS[i];
                     let a = (self.shop_flash / FLASH_TIME * 2.0).min(1.0);
                     (
                         format!(
-                            "{} UPGRADED!  Lv {}",
-                            SHOP_NAMES[i].to_uppercase(),
-                            self.upgrades.get(i)
+                            "{} FITTED!",
+                            PARTS[i][self.tune.fitted[i] as usize].name.to_uppercase()
                         ),
                         Color::new(c.r, c.g, c.b, a),
                     )
@@ -516,48 +524,99 @@ impl Game {
                 });
                 out.push(Hud::CenterAt {
                     s: format!("Cash: ${}", self.money),
-                    y: GRID_Y - 12.0,
-                    size: 30.0,
+                    y: tune_row_y(0) - 36.0,
+                    size: 26.0,
                     col: YELLOW,
                 });
-                let u = &self.upgrades;
-                let items: Vec<(&str, u32)> = SHOP_NAMES
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| (*n, u.get(i)))
-                    .collect();
-                for (i, (name, lvl)) in items.iter().enumerate() {
-                    let maxed = *lvl >= MAX_LEVEL;
-                    let price = if maxed {
-                        "MAX".to_string()
+                let green = Color::new(0.45, 0.95, 0.5, 1.0);
+                for slot in 0..SLOTS {
+                    let sel = self.shop_sel == slot;
+                    let v = self.tune_view[slot];
+                    let p = &PARTS[slot][v];
+                    let fitted = self.tune.fitted[slot] as usize == v;
+                    let (tag, col) = if fitted {
+                        ("FITTED".to_string(), green)
+                    } else if self.tune.is_owned(slot, v) {
+                        ("owned".to_string(), LIGHTGRAY)
+                    } else if self.money >= p.price {
+                        (format!("${} - Enter to buy", p.price), YELLOW)
                     } else {
-                        format!("${}", self.cost(*lvl))
+                        (
+                            format!("${} - not enough cash", p.price),
+                            Color::new(0.9, 0.4, 0.35, 1.0),
+                        )
                     };
-                    out.push(Hud::Card {
-                        x: card_pos(i).x,
-                        y: card_pos(i).y,
-                        selected: self.shop_sel == i,
-                        icon: i,
-                        key: format!("{}", i + 1),
-                        title: name.to_string(),
-                        level: *lvl,
-                        price,
-                        col: UPGRADE_COLORS[i],
-                        can_buy: !maxed && self.money >= self.cost(*lvl),
+                    let col = if sel {
+                        col
+                    } else {
+                        Color::new(col.r * 0.75, col.g * 0.75, col.b * 0.75, 1.0)
+                    };
+                    let s = if sel {
+                        format!("> {}:  < {} >   {}", SLOT_NAMES[slot], p.name, tag)
+                    } else {
+                        format!("{}:  {}   {}", SLOT_NAMES[slot], p.name, tag)
+                    };
+                    out.push(Hud::CenterAt {
+                        s,
+                        y: tune_row_y(slot),
+                        size: TUNE_SIZE,
+                        col,
                     });
                 }
-                let sel = self.shop_sel == UPGRADE_COUNT;
+                for d in 0..DIALS {
+                    let row = SLOTS + d;
+                    let sel = self.shop_sel == row;
+                    let bar: String = (0..=DIAL_MAX)
+                        .map(|i| if i == self.tune.dial[d] { "#" } else { "-" })
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let (lo, hi) = DIAL_ENDS[d];
+                    let s = if sel {
+                        format!("> {}   {lo}  < {bar} >  {hi}", DIAL_NAMES[d])
+                    } else {
+                        format!("{}   {lo}  {bar}  {hi}", DIAL_NAMES[d])
+                    };
+                    out.push(Hud::CenterAt {
+                        s,
+                        y: tune_row_y(row),
+                        size: TUNE_SIZE,
+                        col: if sel { WHITE } else { LIGHTGRAY },
+                    });
+                }
+                // What the selected part does, or the net effect of everything fitted.
+                let hint = if self.shop_sel < SLOTS {
+                    PARTS[self.shop_sel][self.tune_view[self.shop_sel]]
+                        .hint
+                        .to_string()
+                } else {
+                    let m = self.tune.mods();
+                    let pc = |x: f32| format!("{:+.0}%", (x - 1.0) * 100.0);
+                    format!(
+                        "Acceleration {}   Top speed {}   Grip {}   Steering {}",
+                        pc(m.accel),
+                        pc(m.top),
+                        pc(m.grip),
+                        pc(m.turn)
+                    )
+                };
+                out.push(Hud::CenterAt {
+                    s: hint,
+                    y: tune_row_y(TUNE_ROWS - 1) + 52.0,
+                    size: 24.0,
+                    col: WHITE,
+                });
                 out.push(Hud::Button {
-                    y: RACE_BTN_Y,
+                    dx: 0.0,
+                    y: TUNE_BTN_Y,
                     w: RACE_BTN.0,
                     h: RACE_BTN.1,
                     label: "START RACE".into(),
                     col: Color::new(0.1, 0.65, 0.25, 1.0),
-                    selected: sel,
+                    selected: self.shop_sel == TUNE_ROWS,
                 });
                 out.push(Hud::CenterAt {
-                    s: "Arrows / mouse: select   Enter / click: buy".into(),
-                    y: RACE_BTN_Y + RACE_BTN.1 + 28.0,
+                    s: "Up/Down: choose   Left/Right: swap part or turn dial   Enter: buy".into(),
+                    y: TUNE_BTN_Y + RACE_BTN.1 + 30.0,
                     size: 22.0,
                     col: LIGHTGRAY,
                 });

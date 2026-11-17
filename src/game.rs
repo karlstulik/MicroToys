@@ -94,7 +94,10 @@ pub struct Game {
     pub track: Track,
     pub cars: Vec<Car>, // cars[0] is the player
     pub state: State,
-    pub upgrades: Upgrades,
+    /// Parts owned and fitted, and the tuning dials.
+    pub tune: Tune,
+    /// The option each slot is showing in the tuning screen (it may not be owned yet).
+    pub tune_view: [usize; SLOTS],
     pub money: u32,
     pub race_no: u32,
     pub next_place: usize,
@@ -137,9 +140,9 @@ pub struct Game {
     /// finger touches the screen (see `touch::touch_device`).
     pub touch: bool,
     pub display_dirty: bool,
-    /// Shop selection: 0..=3 are the upgrade cards (2x2 grid), 4 is the Race button.
+    /// Shop selection: the part slots, then the dials, then the Race button (`TUNE_ROWS`).
     pub shop_sel: usize,
-    /// Seconds left of the "just upgraded" animation in the shop's showroom, and which upgrade.
+    /// Seconds left of the "part just bought" animation in the shop's showroom, and which slot.
     pub shop_flash: f32,
     pub shop_last: usize,
     /// Mouse position in game (UI) pixels, and whether the left button was clicked this frame.
@@ -219,7 +222,8 @@ impl Game {
             track: Track::generate(),
             cars: vec![],
             state: State::Shop,
-            upgrades: Upgrades::default(),
+            tune: Tune::default(),
+            tune_view: [0; SLOTS],
             money: 0,
             race_no: 0,
             next_place: 1,
@@ -277,7 +281,7 @@ impl Game {
         self.mode = Mode::Quick;
         self.menu = None;
         self.livery = Livery::default();
-        self.upgrades = Upgrades::default();
+        self.tune = Tune::default();
         self.money = 0;
         self.race_no = 0;
         self.last_prize = 0;
@@ -290,7 +294,7 @@ impl Game {
         self.career = Career::new();
         self.livery = Livery::default();
         self.garage_sel = 0;
-        self.upgrades = Upgrades::default();
+        self.tune = Tune::default();
         self.money = 0;
         self.race_no = 0;
         self.last_prize = 0;
@@ -307,7 +311,7 @@ impl Game {
             return self.new_career();
         };
         self.mode = Mode::Career;
-        self.upgrades = Upgrades::from_array(c.upgrades);
+        self.tune = Tune::from_array(c.tune);
         self.livery = Livery::from_array(c.livery);
         self.money = c.money;
         self.race_no = 0;
@@ -322,6 +326,9 @@ impl Game {
         } else {
             State::CupSelect
         };
+        if matches!(self.state, State::Shop) {
+            self.open_shop();
+        }
         if self
             .career
             .active
@@ -333,7 +340,7 @@ impl Game {
 
     pub fn save_career(&mut self) {
         self.career.money = self.money;
-        self.career.upgrades = self.upgrades.to_array();
+        self.career.tune = self.tune.to_array();
         self.career.livery = self.livery.to_array();
         if let Err(e) = self.career.save() {
             warn!("could not save the career: {e}");
@@ -541,8 +548,9 @@ impl Game {
         // Every road starts differently worn: anywhere from untouched to churned up.
         self.fx
             .lay_old_tracks(&self.track, crate::gfx::rng::gen_range(0.0, 1.0));
-        let mut player = Car::new(slot(3), angle, self.livery.color(), true, self.upgrades);
+        let mut player = Car::new(slot(3), angle, self.livery.color(), true);
         self.livery.apply(&mut player);
+        self.tune.apply(&mut player);
         self.cars.push(player);
         // Rivals drive the other designs, so nobody shares the player's.
         let other_kinds: Vec<usize> = (0..car::KINDS).filter(|&k| k != self.livery.kind).collect();
@@ -561,7 +569,7 @@ impl Game {
                 }
             };
             let paint = rival_paints[i];
-            let mut rival = Car::new(slot(i), angle, PAINTS[paint].1, false, Upgrades::default());
+            let mut rival = Car::new(slot(i), angle, PAINTS[paint].1, false);
             rival.stripe = RIVAL_STRIPES[i];
             rival.stripe_color = PAINTS[contrast_paint(paint)].1;
             rival.logo = RIVAL_LOGOS[i];
@@ -595,12 +603,12 @@ impl Game {
         if let Some(sel) = self.menu {
             return self.update_menu(sel, dt, keys);
         }
-        // Debug cheat (debug builds only): F6 opens the upgrade shop and grants 100000 money.
+        // Debug cheat (debug builds only): F6 opens the shop and grants 100000 money.
         if cfg!(debug_assertions) && keys.just_pressed(KeyCode::F6) {
             self.money += 100_000;
             self.paused = false;
             self.shop_sel = 0;
-            self.state = State::Shop;
+            self.open_shop();
             return false;
         }
         if keys.just_pressed(KeyCode::Escape) {
@@ -663,7 +671,7 @@ impl Game {
                     if cup_done {
                         self.finish_cup();
                     } else {
-                        self.state = State::Shop;
+                        self.open_shop();
                     }
                 }
             }
@@ -700,92 +708,11 @@ impl Game {
                         self.career.points = [0; 4];
                         self.shop_sel = 0;
                         self.save_career();
-                        self.state = State::Shop;
+                        self.open_shop();
                     }
                 }
             }
-            State::Shop => {
-                let digits = [
-                    KeyCode::Digit1,
-                    KeyCode::Digit2,
-                    KeyCode::Digit3,
-                    KeyCode::Digit4,
-                    KeyCode::Digit5,
-                    KeyCode::Digit6,
-                    KeyCode::Digit7,
-                    KeyCode::Digit8,
-                ];
-                let mut buy = None;
-                let mut go = false;
-                // Arrow keys move through the grid; Down from the bottom row reaches the Race button.
-                let s = self.shop_sel;
-                if keys.just_pressed(KeyCode::ArrowLeft)
-                    && s < UPGRADE_COUNT
-                    && !s.is_multiple_of(SHOP_COLS)
-                {
-                    self.shop_sel = s - 1;
-                }
-                if keys.just_pressed(KeyCode::ArrowRight)
-                    && s < UPGRADE_COUNT
-                    && s % SHOP_COLS < SHOP_COLS - 1
-                {
-                    self.shop_sel = s + 1;
-                }
-                if keys.just_pressed(KeyCode::ArrowDown) {
-                    self.shop_sel = if s + SHOP_COLS < UPGRADE_COUNT {
-                        s + SHOP_COLS
-                    } else {
-                        UPGRADE_COUNT
-                    };
-                }
-                if keys.just_pressed(KeyCode::ArrowUp) {
-                    self.shop_sel = if s == UPGRADE_COUNT {
-                        UPGRADE_COUNT - SHOP_COLS
-                    } else if s >= SHOP_COLS {
-                        s - SHOP_COLS
-                    } else {
-                        s
-                    };
-                }
-                for (i, key) in digits.iter().enumerate() {
-                    if keys.just_pressed(*key) {
-                        self.shop_sel = i;
-                        buy = Some(i);
-                    }
-                }
-                if let Some(hit) = self.pointer().and_then(shop_hit) {
-                    self.shop_sel = hit;
-                    if self.click {
-                        if hit == UPGRADE_COUNT {
-                            go = true
-                        } else {
-                            buy = Some(hit)
-                        }
-                    }
-                }
-                if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
-                    if self.shop_sel == UPGRADE_COUNT {
-                        go = true
-                    } else {
-                        buy = Some(self.shop_sel)
-                    }
-                }
-                if let Some(i) = buy {
-                    let level = self.upgrades.get(i);
-                    let cost = self.cost(level);
-                    if level < MAX_LEVEL && self.money >= cost {
-                        self.money -= cost;
-                        self.upgrades.add(i);
-                        self.shop_flash = FLASH_TIME;
-                        self.shop_last = i;
-                    }
-                }
-                if go {
-                    self.race_no += 1;
-                    self.shop_sel = 0;
-                    self.start_race();
-                }
-            }
+            State::Shop => self.update_shop(keys),
         }
         false
     }
@@ -799,6 +726,70 @@ impl Game {
             PAINTS[r[1]].1,
             PAINTS[r[2]].1,
         ]
+    }
+
+    /// Show the shop, with every slot showing the part that is fitted.
+    pub fn open_shop(&mut self) {
+        self.state = State::Shop;
+        self.shop_sel = 0;
+        self.tune_view = self.tune.fitted.map(|f| f as usize);
+    }
+
+    /// Shop input: Up/Down pick a row. On a part row Left/Right browse the options (an owned one
+    /// is fitted at once) and Enter buys the one showing; on a dial row Left/Right turn it; the
+    /// last row starts the race.
+    fn update_shop(&mut self, keys: &ButtonInput<KeyCode>) {
+        let n = TUNE_ROWS + 1;
+        let mut dir = keys.just_pressed(KeyCode::ArrowRight) as i32
+            - keys.just_pressed(KeyCode::ArrowLeft) as i32;
+        let mut act = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+        if keys.just_pressed(KeyCode::ArrowDown) {
+            self.shop_sel = (self.shop_sel + 1) % n;
+        }
+        if keys.just_pressed(KeyCode::ArrowUp) {
+            self.shop_sel = (self.shop_sel + n - 1) % n;
+        }
+        if let Some((row, d)) = self.pointer().and_then(tune_hit) {
+            self.shop_sel = row;
+            if self.click {
+                dir = d;
+                act |= d == 0;
+            }
+        }
+        let row = self.shop_sel;
+        if row == TUNE_ROWS {
+            if act {
+                self.race_no += 1;
+                self.shop_sel = 0;
+                self.save_career();
+                self.start_race();
+            }
+            return;
+        }
+        if row >= SLOTS {
+            // A dial: Enter nudges it up, wrapping back to the bottom.
+            let d = row - SLOTS;
+            if act {
+                dir = if self.tune.dial[d] >= DIAL_MAX {
+                    -(DIAL_MAX as i32)
+                } else {
+                    1
+                };
+            }
+            self.tune.turn_dial(d, dir);
+            return;
+        }
+        let view = &mut self.tune_view[row];
+        *view = (*view as i32 + dir).rem_euclid(OPTIONS as i32) as usize;
+        let view = *view;
+        if self.tune.is_owned(row, view) {
+            self.tune.fit(row, view);
+        } else if act && self.money >= PARTS[row][view].price {
+            self.money -= PARTS[row][view].price;
+            self.tune.buy(row, view);
+            self.shop_flash = FLASH_TIME;
+            self.shop_last = row;
+        }
     }
 
     /// Garage input: Up/Down pick a row, Left/Right (or clicking either half of a row) change it,
@@ -857,10 +848,6 @@ impl Game {
     pub fn next_btn_y(&self) -> f32 {
         // Pinned to the bottom of the screen, leaving room for the hint line beneath.
         SCREEN_H - NEXT_BTN.2 - 60.0
-    }
-
-    pub fn cost(&self, level: u32) -> u32 {
-        200 * (level + 1)
     }
 
     /// E / Q (or the gamepad bumpers) zoom the race camera in and out.
@@ -948,6 +935,12 @@ impl Game {
             }
             // A real knock into a barrier (not just scraping along it) clunks and kicks up dust.
             let hit = self.cars[i].wall_hit;
+            // Even a scrape wears the barrier a little; harder knocks mash it in.
+            if hit > 6.0 {
+                if let Some(seg) = self.cars[i].seg {
+                    self.track.batter(self.cars[i].pos, seg, hit);
+                }
+            }
             if hit > 40.0 {
                 let at = self.cars[i].pos;
                 let vol = self.loudness(at);
@@ -958,6 +951,10 @@ impl Game {
                 let z = self.track.height_at(at);
                 let col = Color::from_rgba(215, 205, 190, 255);
                 self.fx.burst(at, z + 3.0, hit * 1.5, col);
+                if hit > 90.0 {
+                    // Chunks of black rubber fly off a hard hit.
+                    self.fx.burst(at, z + 4.0, hit * 2.0, Color::from_rgba(35, 33, 32, 255));
+                }
             }
         }
         self.knock_cd -= dt;
