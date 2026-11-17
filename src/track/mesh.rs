@@ -639,25 +639,33 @@ pub(super) fn build_road_meshes(
         } else {
             0.3 + 0.7 * u.depth
         };
+        // The surface of a deep pool stands above the road in the middle (a car wading through
+        // is partly under it), easing down to road level at the rim.
+        let lift = u.kind.lift() * u.depth;
         let shrunk = |s: f32, dz: f32| -> Vec<Vec3> {
+            let rise = lift * shoal(s * s);
             ring.iter()
                 .map(|p| {
                     vec3(
                         u.c.x + (p.x - u.c.x) * s,
                         u.c.y + (p.y - u.c.y) * s,
-                        p.z + dz,
+                        p.z + dz + rise,
                     )
                 })
                 .collect()
         };
-        let layer = |a: f32| Color::new(col.r, col.g, col.b, (col.a * dp * a).min(1.0));
         if u.kind == Liquid::Ice {
             water.poly(&ring, col);
         } else {
-            water.poly(&ring, layer(0.4));
-            water.poly(&shrunk(0.78, 0.03), layer(0.4));
-            water.poly(&shrunk(0.55, 0.06), layer(0.45));
-            water.poly(&shrunk(0.3, 0.09), layer(0.45));
+            // How opaque the middle is: thin liquids (clear water) stay see-through even when
+            // deep, thick ones (mud) turn solid as they get deeper. The rings stack up to that.
+            let target = (u.kind.opacity() * (0.35 + 0.65 * u.depth)).min(0.97);
+            let per = 1.0 - (1.0 - target).powf(0.25);
+            let layer = Color::new(col.r, col.g, col.b, per);
+            water.poly(&ring, layer);
+            water.poly(&shrunk(0.78, 0.03), layer);
+            water.poly(&shrunk(0.55, 0.06), layer);
+            water.poly(&shrunk(0.3, 0.09), layer);
         }
         // A lighter patch gives the surface a sheen (for ice a frosty centre, for mud a wet gloss).
         let (shine, shrink) = match u.kind {

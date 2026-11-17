@@ -209,7 +209,9 @@ impl Road {
 
     /// Water surface height if `p` is in a puddle.
     pub(super) fn puddle_at(&self, p: Vec2) -> Option<f32> {
-        self.liquid_at(p).map(|u| u.z)
+        // (deep pools stand proud of the road, so cars wade rather than skim over them)
+        self.liquid_at(p)
+            .map(|u| u.z + u.kind.lift() * u.depth * shoal(Self::puddle_d2(u, p)))
     }
 
     /// The liquid puddle containing `p` (a frozen one is just slick road, not a puddle).

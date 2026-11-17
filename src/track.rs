@@ -132,6 +132,37 @@ pub enum Liquid {
     Ice,
 }
 
+impl Liquid {
+    /// How high (px) the surface of this liquid stands above the road in the middle of the
+    /// deepest pool, so a car wading through is partly under it.
+    pub fn lift(self) -> f32 {
+        match self {
+            Liquid::Clear => 3.0,
+            Liquid::Dirty => 3.5,
+            Liquid::Mud => 4.5,
+            Liquid::Ice => 0.0,
+        }
+    }
+
+    /// How see-through a deep pool of this liquid is, 0 (clear glass) .. 1 (fully opaque): thin
+    /// clean water shows everything under it, thick mud hides it completely.
+    pub fn opacity(self) -> f32 {
+        match self {
+            Liquid::Clear => 0.5,
+            Liquid::Dirty => 0.88,
+            Liquid::Mud => 1.0,
+            Liquid::Ice => 0.92,
+        }
+    }
+}
+
+/// The depth profile of a pool towards its rim: 1 over most of the pool, easing to 0 where it
+/// meets the solid road. `d2` is the squared distance from the centre in units of the radii.
+pub fn shoal(d2: f32) -> f32 {
+    let t = ((1.0 - d2) / 0.55).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// A puddle's shape, for effects drawn over it.
 #[derive(Clone, Copy, Debug)]
 pub struct PuddleView {
@@ -141,6 +172,8 @@ pub struct PuddleView {
     pub ry: f32,
     pub z: f32,
     pub depth: f32,
+    /// How far the middle of the surface stands above `z`.
+    pub lift: f32,
 }
 
 /// Surfaces soft enough to wear wheel ruts.
@@ -760,6 +793,7 @@ impl Track {
                 ry: u.ry,
                 z: u.z,
                 depth: u.depth,
+                lift: u.kind.lift() * u.depth,
             })
             .collect()
     }

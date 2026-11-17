@@ -1,6 +1,6 @@
 use crate::car::{Car, MUD_STAIN};
 use crate::gfx::{rng as rand, Color, GMesh};
-use crate::track::{draw_poly, draw_poly_shaded, Liquid, PuddleView, Surface, Track};
+use crate::track::{draw_poly, draw_poly_shaded, shoal, Liquid, PuddleView, Surface, Track};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 use std::collections::VecDeque;
 
@@ -51,6 +51,9 @@ struct Plough {
     col: Color,
     /// Fluids (mud, slush, water) slop into a smooth wave instead of a lumpy drift.
     fluid: bool,
+    /// 0..1: how deep in liquid mud the car is. Above about a third the mud rises right round
+    /// it and, at the deepest spots, all but covers it.
+    bury: f32,
 }
 
 /// A droplet thrown up from a puddle: flies on an arc, then lands as a ripple or a wet spot.
@@ -849,13 +852,19 @@ impl Fx {
                     // (hard-baked or very shallow mud hardly lets the car sink)
                     (
                         Surface::Mud,
-                        sink_depth(Surface::Mud) * (1.0 - 0.9 * track.mud_firm(car.pos)),
+                        sink_depth(Surface::Mud)
+                            * (1.0 - 0.9 * track.mud_firm(car.pos))
+                            * (1.0 + 0.6 * track.mud_liquidity(car.pos)),
                     )
                 } else {
                     (surf, sink_depth(surf))
                 };
                 if track.in_puddle(car.pos) {
-                    depth = depth.max(2.0 * track.puddle_depth(car.pos));
+                    // Wading: the car settles until its wheels are under the liquid's surface.
+                    let lift = track
+                        .puddle_liquid(car.pos)
+                        .map_or(0.0, |l| l.lift() * track.puddle_depth(car.pos));
+                    depth = depth.max(2.0 * track.puddle_depth(car.pos)).max(0.85 * lift);
                 }
                 let speed = (car.speed.abs() / 230.0).min(1.3);
                 // (A suspension upgrade helps a little; sinking is deepest when nearly stopped
@@ -864,7 +873,22 @@ impl Fx {
                 car.wallow += (target - car.wallow) * (1.0 - (-6.0 * dt).exp());
                 if !car.air && depth > 0.5 {
                     let water = track.in_puddle(car.pos) && !mud_patch;
+                    // How deep in mud: the middle of a soupy patch (surging up and down as it
+                    // slops about, so the car is only buried at some points) or a mud pool.
+                    let surge = 0.55
+                        + 0.45 * (self.clock * 1.1 + car.pos.x * 0.045 + car.pos.y * 0.06).sin();
+                    let bury = if mud_patch {
+                        ((1.0 - track.mud_firm(car.pos))
+                            * (0.25 + 0.75 * track.mud_liquidity(car.pos))
+                            * (0.5 + 0.8 * surge))
+                            .clamp(0.0, 1.0)
+                    } else if track.puddle_liquid(car.pos) == Some(Liquid::Mud) {
+                        (track.puddle_depth(car.pos) * (0.6 + 0.6 * surge)).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
                     self.ploughs.push(Plough {
+                        bury,
                         pos: car.pos,
                         angle: car.angle,
                         z: track.height_near(car.pos, car.seg),
@@ -1341,6 +1365,11 @@ impl Fx {
                 let base = pl.sink + 1.5 + 3.5 * pl.soft;
                 let mut h = base * (0.55 + 0.45 * flank)
                     + front * front * (1.0 + 5.0 * k) * (0.5 + pl.soft);
+                // Deep in liquid mud it rises all the way round the car, a swollen collar that
+                // is highest along the flanks and bow, and still well up behind.
+                let deep = pl.bury * pl.bury;
+                h += pl.bury * (3.0 + 5.0 * flank + 3.0 * front * (0.6 + k))
+                    + deep * (3.0 + 4.0 * k);
                 // Lumps (drifts) or slop (swells), travelling back along the car.
                 let wob = if pl.fluid {
                     0.12 * (self.clock * 5.0 + th * 3.0 + seed).sin()
@@ -1349,7 +1378,7 @@ impl Fx {
                         + 0.15 * (th * 11.0 + seed).sin()
                 };
                 h *= 1.0 + wob * (0.4 + 0.6 * k);
-                *c = (vec2(ct, st), h.min(11.0));
+                *c = (vec2(ct, st), h.min(11.0 + 8.0 * pl.bury));
             }
             let ring = |i: usize, grow: f32| -> Vec2 {
                 let (d, _) = crest[i % N];
@@ -1368,26 +1397,58 @@ impl Fx {
                     a,
                 )
             };
-            let foot = 5.0 + 7.0 * pl.soft;
+            let foot = 5.0 + 7.0 * pl.soft + 4.0 * pl.bury;
+            // Soupy mud has a glossy sheen on its crest.
+            let gloss = if pl.fluid { 0.12 } else { 0.0 };
+            // Almost buried: the mud closes over the car, a cap inside the collar that gets
+            // more solid the deeper it is.
+            if pl.bury > 0.4 {
+                let a = ((pl.bury - 0.4) / 0.6).clamp(0.0, 1.0) * 0.93;
+                let cap: Vec<Vec3> = (0..N)
+                    .map(|i| {
+                        let p = ring(i, -1.5);
+                        vec3(p.x, p.y, pl.z + crest[i].1 * 0.78)
+                    })
+                    .collect();
+                let cols: Vec<Color> = (0..N).map(|i| shade(crest[i].0, 0.95, a)).collect();
+                draw_poly_shaded(out, &cap, &cols);
+            }
             for i in 0..N {
                 let j = (i + 1) % N;
                 let (di, hi) = crest[i];
                 let (dj, hj) = crest[j];
                 let z = pl.z;
-                // Outer slope: crest (opaque) down to a feathered foot.
+                // Outer slope: crest (opaque) down to a feathered foot, through a shoulder
+                // part-way down so the heap bulges and falls away in a curve.
                 let (ci, cj) = (ring(i, 1.0), ring(j, 1.0));
+                let (si, sj) = (ring(i, 1.0 + foot * 0.35), ring(j, 1.0 + foot * 0.35));
                 let (fi, fj) = (ring(i, foot), ring(j, foot));
                 draw_poly_shaded(
                     out,
                     &[
                         vec3(ci.x, ci.y, z + hi),
                         vec3(cj.x, cj.y, z + hj),
+                        vec3(sj.x, sj.y, z + hj * 0.55),
+                        vec3(si.x, si.y, z + hi * 0.55),
+                    ],
+                    &[
+                        shade(di, 1.05 + gloss, 0.97),
+                        shade(dj, 1.05 + gloss, 0.97),
+                        shade(dj, 0.98, 0.95),
+                        shade(di, 0.98, 0.95),
+                    ],
+                );
+                draw_poly_shaded(
+                    out,
+                    &[
+                        vec3(si.x, si.y, z + hi * 0.55),
+                        vec3(sj.x, sj.y, z + hj * 0.55),
                         vec3(fj.x, fj.y, z + 0.2),
                         vec3(fi.x, fi.y, z + 0.2),
                     ],
                     &[
-                        shade(di, 1.05, 0.97),
-                        shade(dj, 1.05, 0.97),
+                        shade(di, 0.98, 0.95),
+                        shade(dj, 0.98, 0.95),
                         shade(dj, 0.9, 0.0),
                         shade(di, 0.9, 0.0),
                     ],
@@ -1517,7 +1578,11 @@ impl Fx {
                         let p = v.c
                             + v.dir * (t.cos() * v.rx * scale)
                             + side * (t.sin() * v.ry * scale);
-                        vec3(p.x, p.y, v.z + 0.35 + 0.03 * k as f32)
+                        vec3(
+                            p.x,
+                            p.y,
+                            v.z + v.lift * shoal(scale * scale) + 0.35 + 0.03 * k as f32,
+                        )
                     })
                     .collect();
                 draw_poly(out, &ring, Color::new(r, g, b, a * al));

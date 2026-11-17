@@ -16,6 +16,10 @@ pub const RIVALS: [(&str, usize, Personality); 3] = [
 ];
 
 /// Stripe design (index into `STRIPES`) and side logo (index into `LOGOS`) each rival wears.
+/// Keyboard steering: how fast (per second) the steer builds towards full lock, and how fast it
+/// returns to centre.
+const STEER_RISE: f32 = 3.5;
+const STEER_RETURN: f32 = 7.0;
 const RIVAL_STRIPES: [usize; 3] = [3, 2, 4];
 const RIVAL_LOGOS: [usize; 3] = [3, 2, 6];
 
@@ -145,6 +149,8 @@ pub struct Game {
     pub mouse_moved: bool,
     /// Race camera: zoom factor (1 = whole map) and the view centre in screen pixels.
     pub zoom: f32,
+    /// The player's smoothed steering (-1..=1): keys are on/off, so this eases towards them.
+    pub steer_input: f32,
     /// The zoom actually shown: eases towards `zoom` (or the title-screen demo zoom) so the view
     /// glides in and out instead of jumping.
     pub view_zoom: f32,
@@ -245,6 +251,7 @@ impl Game {
             mouse: None,
             click: false,
             mouse_moved: false,
+            steer_input: 0.0,
             zoom: 2.0, // races start zoomed in half way (range 1..=3)
             view_zoom: 1.0,
             cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
@@ -871,8 +878,14 @@ impl Game {
         } else {
             0.0
         };
-        let steer = keys.pressed(KeyCode::ArrowRight) as i32 as f32
+        let target = keys.pressed(KeyCode::ArrowRight) as i32 as f32
             - keys.pressed(KeyCode::ArrowLeft) as i32 as f32;
+        // Ease the on/off keys into a progressive steer: a tap nudges, a hold reaches full lock in
+        // ~0.3 s, and letting go (or reversing) re-centres faster than it builds.
+        let rate = if target == 0.0 || target * self.steer_input < 0.0 { STEER_RETURN } else { STEER_RISE };
+        let max_step = rate * dt;
+        self.steer_input += (target - self.steer_input).clamp(-max_step, max_step);
+        let steer = self.steer_input;
         // Nitro burns only while Shift is held, so a quick tap spends just a little.
         let shift = |k: &ButtonInput<KeyCode>| {
             k.pressed(KeyCode::ShiftLeft) || k.pressed(KeyCode::ShiftRight)
