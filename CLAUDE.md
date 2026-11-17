@@ -40,7 +40,7 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 | `ui/` | `Hud` description (`mod.rs`), 2D drawing (`draw.rs`), menu screens and the shop (`screens.rs`) |
 | `input.rs` | Merges WASD + gamepad into the arrow/Enter/Esc keyboard input the logic reads – add new bindings here, not in game code |
 | `gfx.rs` | `Color`, `GMesh` (CPU triangle mesh uploaded to Bevy), tiny RNG (`gfx::rng`, seeded via `srand`) |
-| `fx.rs`, `sfx.rs`, `minimap.rs`, `showroom.rs` | Particles/effects, synthesised WAV sounds, corner minimap, shop turntable |
+| `fx.rs`, `sfx.rs`, `minimap.rs`, `showroom.rs` | Particles/effects, synthesised WAV sounds, corner minimap, shop test-drive camera / garage turntable |
 
 ## Key concepts
 

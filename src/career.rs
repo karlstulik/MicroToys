@@ -1,6 +1,5 @@
 //! Career mode: four cups of increasing difficulty, points per race, cup standings, progress saved to disk.
 
-
 /// Decoration style on the right of a cup's banner.
 #[derive(Clone, Copy)]
 pub enum Deco {

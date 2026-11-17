@@ -446,7 +446,8 @@ pub(super) fn paint_map(
                         };
                         // Shallow or hard mud is a paler, sun-baked crust cracked into plates.
                         let firm = road.mud_firm_at(p);
-                        let crust = if (gx % 7 == 0 || gy % 6 == 0) && hash01(gx / 2, gy / 2) < 0.7 {
+                        let crust = if (gx % 7 == 0 || gy % 6 == 0) && hash01(gx / 2, gy / 2) < 0.7
+                        {
                             rgb((104, 76, 52), 5) // cracks
                         } else {
                             rgb((158, 122, 86), 7)

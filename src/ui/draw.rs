@@ -5,6 +5,7 @@ use crate::career;
 use crate::game::Game;
 use crate::gfx::{Color, LIGHTGRAY, WHITE, YELLOW};
 use crate::showroom::Showroom;
+use crate::track::SCREEN_W;
 
 #[derive(Component)]
 pub struct HudItem;
@@ -19,11 +20,14 @@ pub fn hud(
     for e in &old {
         commands.entity(e).despawn();
     }
+    // Boxes can overlap, and root nodes do not stack in spawn order, so each gets its own layer.
+    let mut layer = 0;
     for item in game.hud() {
         match item {
             Hud::Dim(a) => {
                 commands.spawn((
                     HudItem,
+                    GlobalZIndex(-1),
                     Node {
                         position_type: PositionType::Absolute,
                         width: Val::Percent(100.0),
@@ -371,25 +375,63 @@ pub fn hud(
                             justify_content: JustifyContent::Center,
                             ..default()
                         };
-                        p.spawn(Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(16.0),
-                            top: Val::Px(8.0),
-                            ..default()
-                        })
-                        .with_child((
-                            Text::new("SHOP"),
-                            TextFont {
-                                font_size: 30.0.into(),
-                                ..default()
-                            },
-                            TextColor(WHITE.bevy()),
-                        ));
                         if let Some((s, col)) = caption {
                             p.spawn(at(h - 40.0)).with_child((
                                 Text::new(s),
                                 TextFont {
                                     font_size: 26.0.into(),
+                                    ..default()
+                                },
+                                TextColor(col.bevy()),
+                            ));
+                        }
+                    });
+            }
+            Hud::Rect {
+                x,
+                y,
+                w,
+                h,
+                fill,
+                border,
+                radius,
+                align,
+                lines,
+            } => {
+                let (bcol, bw) = border.unwrap_or((fill, 0.0));
+                layer += 1;
+                commands
+                    .spawn((
+                        HudItem,
+                        GlobalZIndex(layer),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Percent(50.0),
+                            margin: UiRect::left(Val::Px(x - SCREEN_W / 2.0)),
+                            top: Val::Px(y),
+                            width: Val::Px(w),
+                            height: Val::Px(h),
+                            flex_direction: FlexDirection::Column,
+                            justify_content: JustifyContent::Center,
+                            align_items: match align {
+                                a if a < 0 => AlignItems::FlexStart,
+                                0 => AlignItems::Center,
+                                _ => AlignItems::FlexEnd,
+                            },
+                            padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
+                            border: UiRect::all(Val::Px(bw)),
+                            border_radius: BorderRadius::all(Val::Px(radius)),
+                            ..default()
+                        },
+                        BackgroundColor(fill.bevy()),
+                        BorderColor::all(bcol.bevy()),
+                    ))
+                    .with_children(|p| {
+                        for (s, size, col) in lines {
+                            p.spawn((
+                                Text::new(s),
+                                TextFont {
+                                    font_size: size.into(),
                                     ..default()
                                 },
                                 TextColor(col.bevy()),

@@ -350,6 +350,52 @@ struct Layout {
 }
 
 impl Layout {
+    /// How much there is to drive over: the more kinds of road surface, puddles, mud, hills, a
+    /// jump or a bridge and the more switches between left and right bends, the higher the score.
+    fn variety(&self) -> f32 {
+        let r = &self.road;
+        let mut kinds: Vec<Surface> = vec![];
+        for &s in &r.surface {
+            if !kinds.contains(&s) {
+                kinds.push(s);
+            }
+        }
+        let mut score = 1.5 * kinds.len().min(4) as f32;
+        score += 1.0 * !r.puddles.is_empty() as u32 as f32;
+        score += 1.5 * !r.mud.is_empty() as u32 as f32;
+        score += 1.0 * !r.lumps.is_empty() as u32 as f32;
+        score += if r.gap.iter().any(|&g| g) {
+            3.0 // a jump
+        } else if r.bridge {
+            2.0
+        } else if r.cross.is_some() {
+            1.0
+        } else {
+            0.0
+        };
+        let (lo, hi) =
+            r.h.iter()
+                .fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        score += ((hi - lo) / 15.0).clamp(0.0, 2.0);
+        // Bends: count the turns that change direction, sampled along the whole circuit.
+        let step = 12;
+        let mut last = 0.0f32;
+        let mut flips = 0;
+        for i in (0..r.n()).step_by(step) {
+            let a = r.pos[i];
+            let b = r.pos[(i + step) % r.n()];
+            let c = r.pos[(i + 2 * step) % r.n()];
+            let turn = (b - a).perp_dot(c - b);
+            if turn.abs() > 30.0 {
+                if last * turn < 0.0 {
+                    flips += 1;
+                }
+                last = turn;
+            }
+        }
+        score + 0.25 * flips.min(10) as f32
+    }
+
     /// Pick a random theme and loop, cover it with road shapes and lay the road.
     fn random() -> Self {
         /// A candidate loop: its path, the planned shapes and their score.
@@ -525,6 +571,24 @@ impl Layout {
 impl Track {
     /// Build a fresh random circuit.
     pub fn generate() -> Self {
+        Self::from_layout(Layout::random())
+    }
+
+    /// Build the most varied of `tries` random circuits: several surfaces, puddles and mud,
+    /// hills, a jump or bridge, and a mix of bends (see `Layout::variety`).
+    pub fn generate_varied(tries: usize) -> Self {
+        let best = (0..tries.max(1))
+            .map(|_| {
+                let l = Layout::random();
+                (l.variety(), l)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, l)| l)
+            .expect("at least one candidate");
+        Self::from_layout(best)
+    }
+
+    fn from_layout(layout: Layout) -> Self {
         let Layout {
             theme: ti,
             parts,
@@ -532,7 +596,7 @@ impl Track {
             pit_cells,
             land,
             road,
-        } = Layout::random();
+        } = layout;
         let th = &THEMES[ti];
 
         // Waypoints for the AI and lap counting: every 40px along the road from the start line.

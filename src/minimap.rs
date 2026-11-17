@@ -11,6 +11,8 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 pub const MINI_LO: Vec2 = Vec2::new(-32.0, -32.0);
 pub const MINI_HI: Vec2 = Vec2::new(SCREEN_W + 32.0, SCREEN_H + 32.0);
 pub const MINI_SCALE: f32 = 0.2;
+/// The map's scale in the shop, where it is smaller.
+pub const MINI_SHOP_SCALE: f32 = 0.15;
 /// The map picture is shrunk by this factor (box filtered); the UI scales the rest.
 pub const MINI_DOWN: usize = 4;
 
@@ -63,16 +65,29 @@ pub fn minimap_image(t: &Track) -> Image {
 /// Show the aerial map while racing and move the car markers.
 pub fn minimap(
     game: Res<Game>,
-    mut map: Query<&mut Visibility, With<MiniMap>>,
+    mut map: Query<(&mut Visibility, &mut Node), With<MiniMap>>,
     mut dots: Query<(&MiniDot, &mut Node, &mut ImageNode, &mut UiTransform), Without<MiniMap>>,
 ) {
-    let show = game.menu.is_none() && matches!(game.state, State::Countdown(_) | State::Race);
-    for mut v in &mut map {
+    // In the shop the map shows the next track, smaller and pushed clear of the shop's panels.
+    let shop = game.menu.is_none() && matches!(game.state, State::Shop);
+    let show =
+        shop || (game.menu.is_none() && matches!(game.state, State::Countdown(_) | State::Race));
+    let (scale, margin) = if shop {
+        (MINI_SHOP_SCALE, 12.0)
+    } else {
+        (MINI_SCALE, 10.0)
+    };
+    let size = (MINI_HI - MINI_LO) * scale;
+    for (mut v, mut node) in &mut map {
         *v = if show {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
+        node.left = Val::Px(margin);
+        node.bottom = Val::Px(margin);
+        node.width = Val::Px(size.x);
+        node.height = Val::Px(size.y);
     }
     // Each marker is a triangle pointing the way its car faces; the player's is bigger.
     for (dot, mut node, mut img, mut tf) in &mut dots {
@@ -80,7 +95,7 @@ pub fn minimap(
             continue;
         };
         let r = if car.is_player { 7.0 } else { 5.5 };
-        let p = (car.pos - MINI_LO) * MINI_SCALE;
+        let p = (car.pos - MINI_LO) * scale;
         node.left = Val::Px(p.x - r);
         node.top = Val::Px(p.y - r);
         node.width = Val::Px(r * 2.0);

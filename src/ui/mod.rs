@@ -11,7 +11,7 @@ use crate::track::SCREEN_W;
 use bevy::prelude::*;
 
 /// The showroom picture of the player's car at the top of the shop: top, width, height.
-pub const PREVIEW: (f32, f32, f32) = (30.0, 480.0, 200.0);
+pub const PREVIEW: (f32, f32, f32) = (16.0, 480.0, 200.0);
 /// How long the showroom celebrates a purchase (seconds).
 pub const FLASH_TIME: f32 = 0.9;
 pub const RACE_BTN: (f32, f32) = (340.0, 56.0); // size
@@ -24,36 +24,79 @@ pub fn in_centered_rect(p: Vec2, y: f32, w: f32, h: f32) -> bool {
     let x = (SCREEN_W - w) / 2.0;
     p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h
 }
-/// Shop rows: the part slots, then the dials; the Race button comes after them (row `TUNE_ROWS`).
+/// Shop rows for the keyboard: the part slots, then the dials; the Race button comes after them
+/// (row `TUNE_ROWS`).
 pub const TUNE_ROWS: usize = crate::car::SLOTS + crate::car::DIALS;
-/// Baseline of the first row, the pitch between rows, the extra gap before the dials, text size.
-pub const TUNE_Y: (f32, f32, f32) = (318.0, 42.0, 20.0);
-pub const TUNE_SIZE: f32 = 28.0;
-pub const TUNE_BTN_Y: f32 = 748.0;
 
-/// Baseline of shop row `i`.
-pub fn tune_row_y(i: usize) -> f32 {
-    TUNE_Y.0 + TUNE_Y.1 * i as f32 + if i >= crate::car::SLOTS { TUNE_Y.2 } else { 0.0 }
+/// Shop layout. The part slots are panels in two columns (width, height, column gap, row gap),
+/// each holding one chip per option; the dials are sliders below them.
+pub const PANEL: (f32, f32, f32, f32) = (492.0, 100.0, 16.0, 10.0);
+pub const PANEL_Y: f32 = 232.0;
+/// Chip size and gap inside a panel; the chips start this far below the panel's top.
+pub const CHIP: (f32, f32, f32) = (152.0, 62.0, 8.0);
+pub const CHIP_TOP: f32 = 30.0;
+/// First dial row's top, the pitch between rows and a row's height.
+pub const DIAL_Y: (f32, f32, f32) = (570.0, 50.0, 40.0);
+/// The slider track runs from `DIAL_X.0` for `DIAL_X.1` pixels.
+pub const DIAL_X: (f32, f32) = (330.0, 364.0);
+pub const RACE_BTN_Y: f32 = 730.0;
+
+/// Top-left corner of the panel of slot `s`.
+pub fn panel_pos(s: usize) -> Vec2 {
+    let x0 = (SCREEN_W - (2.0 * PANEL.0 + PANEL.2)) / 2.0;
+    Vec2::new(
+        x0 + (s % 2) as f32 * (PANEL.0 + PANEL.2),
+        PANEL_Y + (s / 2) as f32 * (PANEL.1 + PANEL.3),
+    )
 }
 
-/// What the point is over in the shop: (row, direction). Row `TUNE_ROWS` is the Race button. The
-/// direction is -1 on the left, +1 on the right and 0 in the middle of a row.
-pub fn tune_hit(p: Vec2) -> Option<(usize, i32)> {
-    let dx = p.x - SCREEN_W / 2.0;
-    for i in 0..TUNE_ROWS {
-        let y = tune_row_y(i);
-        if p.y >= y - TUNE_SIZE * 0.8 && p.y <= y + TUNE_SIZE * 0.3 && dx.abs() < 450.0 {
-            let dir = if dx < -150.0 {
-                -1
-            } else if dx > 150.0 {
-                1
-            } else {
-                0
-            };
-            return Some((i, dir));
+/// Top-left corner of the chip for option `o` of slot `s`.
+pub fn chip_pos(s: usize, o: usize) -> Vec2 {
+    panel_pos(s) + Vec2::new(10.0 + o as f32 * (CHIP.0 + CHIP.2), CHIP_TOP)
+}
+
+/// Top of dial row `d`.
+pub fn dial_y(d: usize) -> f32 {
+    DIAL_Y.0 + DIAL_Y.1 * d as f32
+}
+
+/// X of notch `v` on a dial's track.
+pub fn dial_notch_x(v: u32) -> f32 {
+    DIAL_X.0 + DIAL_X.1 * v as f32 / crate::car::DIAL_MAX as f32
+}
+
+/// What the pointer is over in the shop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShopHit {
+    /// Option `.1` of slot `.0`.
+    Chip(usize, usize),
+    /// Dial `.0`; the value is set when the pointer is on the track, at that notch.
+    Dial(usize, Option<u32>),
+    Race,
+}
+
+pub fn shop_hit(p: Vec2) -> Option<ShopHit> {
+    for s in 0..crate::car::SLOTS {
+        for o in 0..crate::car::OPTIONS {
+            let c = chip_pos(s, o);
+            if p.x >= c.x && p.x <= c.x + CHIP.0 && p.y >= c.y && p.y <= c.y + CHIP.1 {
+                return Some(ShopHit::Chip(s, o));
+            }
         }
     }
-    in_centered_rect(p, TUNE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some((TUNE_ROWS, 0))
+    for d in 0..crate::car::DIALS {
+        let y = dial_y(d);
+        if p.y >= y && p.y <= y + DIAL_Y.2 && p.x >= 40.0 && p.x <= SCREEN_W - 40.0 {
+            let t = (p.x - (DIAL_X.0 - 14.0)) / (DIAL_X.1 + 28.0);
+            let v = ((p.x - DIAL_X.0) / DIAL_X.1 * crate::car::DIAL_MAX as f32).round();
+            let on_track = (0.0..=1.0).contains(&t);
+            return Some(ShopHit::Dial(
+                d,
+                on_track.then(|| v.clamp(0.0, crate::car::DIAL_MAX as f32) as u32),
+            ));
+        }
+    }
+    in_centered_rect(p, RACE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some(ShopHit::Race)
 }
 
 /// Main menu entries: text baseline of item `i` and the text size.
@@ -165,6 +208,19 @@ pub enum Hud {
         best: u32,
         selected: bool,
     },
+    /// A rounded box with optional border, and lines of text inside it, stacked and centred
+    /// vertically. `align` is -1 / 0 / 1 for left / centre / right. `x`,`y` is the top-left corner.
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fill: Color,
+        border: Option<(Color, f32)>,
+        radius: f32,
+        align: i32,
+        lines: Vec<(String, f32, Color)>,
+    },
     /// The showroom picture of the player's car, centred horizontally, top at `y`, with an optional
     /// caption along its bottom.
     Preview {
@@ -180,18 +236,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_shop_row_hits_itself() {
-        for i in 0..TUNE_ROWS {
-            let y = tune_row_y(i) - TUNE_SIZE * 0.3;
-            assert_eq!(tune_hit(Vec2::new(SCREEN_W / 2.0 - 300.0, y)), Some((i, -1)));
-            assert_eq!(tune_hit(Vec2::new(SCREEN_W / 2.0, y)), Some((i, 0)));
-            assert_eq!(tune_hit(Vec2::new(SCREEN_W / 2.0 + 300.0, y)), Some((i, 1)));
+    fn every_shop_item_hits_itself() {
+        use crate::car::{DIALS, DIAL_MAX, OPTIONS, SLOTS};
+        for s in 0..SLOTS {
+            for o in 0..OPTIONS {
+                let c = chip_pos(s, o) + Vec2::new(CHIP.0, CHIP.1) / 2.0;
+                assert_eq!(shop_hit(c), Some(ShopHit::Chip(s, o)));
+            }
         }
-        let go = Vec2::new(SCREEN_W / 2.0, TUNE_BTN_Y + 10.0);
-        assert_eq!(tune_hit(go), Some((TUNE_ROWS, 0)));
-        assert_eq!(tune_hit(Vec2::new(2.0, 2.0)), None);
-        assert!(tune_row_y(TUNE_ROWS - 1) + 50.0 < TUNE_BTN_Y, "hint line clears the button");
-        assert!(TUNE_BTN_Y + RACE_BTN.1 + 30.0 < 896.0, "hint under the button fits the screen");
+        for d in 0..DIALS {
+            let y = dial_y(d) + DIAL_Y.2 / 2.0;
+            for v in 0..=DIAL_MAX {
+                assert_eq!(
+                    shop_hit(Vec2::new(dial_notch_x(v), y)),
+                    Some(ShopHit::Dial(d, Some(v)))
+                );
+            }
+            assert_eq!(shop_hit(Vec2::new(100.0, y)), Some(ShopHit::Dial(d, None)));
+        }
+        let go = Vec2::new(SCREEN_W / 2.0, RACE_BTN_Y + 10.0);
+        assert_eq!(shop_hit(go), Some(ShopHit::Race));
+        assert_eq!(shop_hit(Vec2::new(2.0, 2.0)), None);
+    }
+
+    #[test]
+    fn shop_fits_on_screen_without_overlap() {
+        use crate::car::{DIALS, OPTIONS, SLOTS};
+        let last = chip_pos(SLOTS - 1, OPTIONS - 1);
+        assert!(last.x + CHIP.0 <= SCREEN_W && last.y + CHIP.1 < dial_y(0));
+        assert!(
+            chip_pos(0, OPTIONS - 1).x + CHIP.0 < panel_pos(1).x + 2.0,
+            "chips stay inside their panel"
+        );
+        assert!(dial_y(DIALS - 1) + DIAL_Y.2 < RACE_BTN_Y);
+        assert!(
+            RACE_BTN_Y + RACE_BTN.1 + 40.0 < 896.0,
+            "hint under the button fits"
+        );
     }
 
     #[test]

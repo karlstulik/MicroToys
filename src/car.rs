@@ -54,32 +54,68 @@ pub const PARTS: [[PartInfo; OPTIONS]; SLOTS] = [
     [
         part("Stock", "Standard engine", 0),
         part("Turbo", "Higher top speed, slower to spool up", 1000),
-        part("Race Engine", "Strong everywhere, but thirsty: less nitro", 1400),
+        part(
+            "Race Engine",
+            "Strong everywhere, but thirsty: less nitro",
+            1400,
+        ),
     ],
     [
         part("Stock", "Balanced all-rounders", 0),
-        part("Off-road", "Bite on mud, sand and snow; less grip on tarmac", 600),
-        part("Slicks", "Much more grip on tarmac; poor on loose ground", 800),
+        part(
+            "Off-road",
+            "Bite on mud, sand and snow; less grip on tarmac",
+            600,
+        ),
+        part(
+            "Slicks",
+            "Much more grip on tarmac; poor on loose ground",
+            800,
+        ),
     ],
     [
         part("Stock", "Standard springs", 0),
-        part("Rally", "Raised: mud, water and verges slow you far less", 600),
-        part("Sport", "Lowered: sharper turn-in, but rough ground hurts", 600),
+        part(
+            "Rally",
+            "Raised: mud, water and verges slow you far less",
+            600,
+        ),
+        part(
+            "Sport",
+            "Lowered: sharper turn-in, but rough ground hurts",
+            600,
+        ),
     ],
     [
         part("Stock", "No wings", 0),
         part("Spoiler", "More grip in corners, a little slower", 500),
-        part("Big Wing", "Lots of grip and turn-in, slower on the straights", 900),
+        part(
+            "Big Wing",
+            "Lots of grip and turn-in, slower on the straights",
+            900,
+        ),
     ],
     [
         part("Stock", "Standard body", 0),
-        part("Lightweight", "Quicker acceleration, but knocks hurt more", 700),
-        part("Roll Cage", "Shrugs off hits, but heavy and slower to accelerate", 700),
+        part(
+            "Lightweight",
+            "Quicker acceleration, but knocks hurt more",
+            700,
+        ),
+        part(
+            "Roll Cage",
+            "Shrugs off hits, but heavy and slower to accelerate",
+            700,
+        ),
     ],
     [
         part("Stock", "Standard nitro tank", 0),
         part("Big Tank", "A much bigger tank of nitro", 800),
-        part("Hot Mix", "Nitro pushes harder and lasts longer, smaller tank", 1000),
+        part(
+            "Hot Mix",
+            "Nitro pushes harder and lasts longer, smaller tank",
+            1000,
+        ),
     ],
 ];
 
@@ -134,6 +170,33 @@ impl Default for Mods {
             boost: 0.0,
             nitro: 1.0,
         }
+    }
+}
+
+/// Names of the bars `Mods::stats` fills in the shop.
+pub const STAT_NAMES: [&str; 7] = [
+    "Acceleration",
+    "Top speed",
+    "Grip",
+    "Steering",
+    "Toughness",
+    "Off-road",
+    "Nitro",
+];
+
+impl Mods {
+    /// How good the car is at each of `STAT_NAMES`, 0..=1, with the stock car at 0.5.
+    pub fn stats(&self) -> [f32; 7] {
+        let at = |v: f32| (0.5 + v).clamp(0.0, 1.0);
+        [
+            at((self.accel - 1.0) / 0.8),
+            at((self.top - 1.0) / 0.4),
+            at((self.grip - 1.0) / 0.8),
+            at((self.turn - 1.0) / 0.5),
+            at(self.armor / 6.0),
+            at((self.susp + self.traction) / 10.0),
+            at((self.nitro * (1.0 + 0.15 * self.boost) - 1.0) / 1.4),
+        ]
     }
 }
 
@@ -296,6 +359,15 @@ impl Tune {
             boost: [0, 0, 4][f[5]],
             traction: 0,
         }
+    }
+
+    /// Change a car that is already driving to this tune, keeping its nitro tank as full as it
+    /// was. Everything takes effect at once, mid-corner if need be.
+    pub fn retune(&self, car: &mut Car) {
+        let fill = car.nitro_fuel / car.nitro_capacity().max(0.01);
+        car.mods = self.mods();
+        car.look = self.look();
+        car.nitro_fuel = fill * car.nitro_capacity();
     }
 
     /// Give `car` this tune (call on a fresh car: it also resets the nitro tank to the right size).
@@ -745,7 +817,7 @@ impl Car {
         self.mods.armor.clamp(0.0, 6.0)
     }
     /// Fuel in a full nitro tank, in seconds.
-    fn nitro_capacity(&self) -> f32 {
+    pub fn nitro_capacity(&self) -> f32 {
         3.0 * self.nitro_per_charge() * self.mods.nitro
     }
     /// 0..1: how much power the wheels put down (acceleration and top speed upgrades, and a
@@ -941,9 +1013,7 @@ impl Car {
         if !self.air {
             // Tyres scrub off sideways motion, up to their grip: past it the car slides, and a
             // sliding tyre grips less, so a slide holds until the car straightens up.
-            let mut limit = TYRE_GRIP
-                * surf_grip
-                * self.mods.grip;
+            let mut limit = TYRE_GRIP * surf_grip * self.mods.grip;
             if self.knock.length() > limit * dt {
                 limit *= SLIDE_GRIP;
             }
@@ -2570,6 +2640,15 @@ mod tests {
         assert_eq!(bad.fitted, [0; SLOTS]);
         assert_eq!(bad.dial, [DIAL_MAX; DIALS]);
         assert!(bad.is_owned(0, 0));
+    }
+
+    #[test]
+    fn stock_stats_sit_in_the_middle() {
+        assert_eq!(Mods::default().stats(), [0.5; 7]);
+        let mut t = Tune::default();
+        t.buy(4, 2); // roll cage: tougher, slower to accelerate
+        let s = t.mods().stats();
+        assert!(s[4] > 0.5 && s[0] < 0.5);
     }
 
     #[test]

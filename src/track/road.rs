@@ -251,7 +251,12 @@ impl Road {
         self.mud
             .iter()
             .filter(|u| u.waves <= 0.0)
-            .map(|u| (((1.5 - Self::puddle_d2(u, p)) / 0.5).clamp(0.0, 1.0), u.firm))
+            .map(|u| {
+                (
+                    ((1.5 - Self::puddle_d2(u, p)) / 0.5).clamp(0.0, 1.0),
+                    u.firm,
+                )
+            })
             .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a })
             .1
     }

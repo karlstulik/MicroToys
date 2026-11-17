@@ -140,6 +140,10 @@ pub struct Game {
     /// finger touches the screen (see `touch::touch_device`).
     pub touch: bool,
     pub display_dirty: bool,
+    /// `track` was made in the shop for the next race, so `start_race` keeps it.
+    pub track_ready: bool,
+    /// How long the shop's test car has been (nearly) stopped, to put it back on the road.
+    pub test_stuck: f32,
     /// Shop selection: the part slots, then the dials, then the Race button (`TUNE_ROWS`).
     pub shop_sel: usize,
     /// Seconds left of the "part just bought" animation in the shop's showroom, and which slot.
@@ -250,6 +254,8 @@ impl Game {
             touch: crate::touch::touch_device(),
             display_dirty: false,
             shop_sel: 0,
+            track_ready: false,
+            test_stuck: 0.0,
             shop_flash: 0.0,
             shop_last: 0,
             mouse: None,
@@ -270,6 +276,7 @@ impl Game {
 
     /// Back to the intro menu, with a fresh demo race running behind it.
     pub fn open_menu(&mut self) {
+        self.track_ready = false;
         self.menu = Some(0);
         self.menu_open = true;
         self.page = Page::Main;
@@ -278,6 +285,7 @@ impl Game {
     }
 
     pub fn new_game(&mut self) {
+        self.track_ready = false;
         self.mode = Mode::Quick;
         self.menu = None;
         self.livery = Livery::default();
@@ -290,6 +298,7 @@ impl Game {
 
     /// Start a fresh career in the garage, where the player picks their car.
     pub fn new_career(&mut self) {
+        self.track_ready = false;
         self.mode = Mode::Career;
         self.career = Career::new();
         self.livery = Livery::default();
@@ -310,6 +319,7 @@ impl Game {
         let Some(c) = Career::load() else {
             return self.new_career();
         };
+        self.track_ready = false;
         self.mode = Mode::Career;
         self.tune = Tune::from_array(c.tune);
         self.livery = Livery::from_array(c.livery);
@@ -532,7 +542,10 @@ impl Game {
     }
 
     pub fn start_race(&mut self) {
-        self.track = Track::generate(); // a new random map every race
+        // A new random map every race (unless the shop already made the next one).
+        if !std::mem::take(&mut self.track_ready) {
+            self.track = Track::generate();
+        }
         self.track_dirty = true;
         let p0 = self.track.points[0];
         let dir = (self.track.points[1] - p0).normalize();
@@ -712,7 +725,10 @@ impl Game {
                     }
                 }
             }
-            State::Shop => self.update_shop(keys),
+            State::Shop => {
+                self.drive_test(dt);
+                self.update_shop(keys);
+            }
         }
         false
     }
@@ -728,67 +744,175 @@ impl Game {
         ]
     }
 
-    /// Show the shop, with every slot showing the part that is fitted.
+    /// Show the shop, with every slot showing the part that is fitted. The next race's track is
+    /// made now, picked for variety: the shop's test car drives round it and the race reuses it.
     pub fn open_shop(&mut self) {
         self.state = State::Shop;
         self.shop_sel = 0;
         self.tune_view = self.tune.fitted.map(|f| f as usize);
+        self.track = Track::generate_varied(4);
+        self.track_ready = true;
+        self.track_dirty = true;
+        self.fx.clear();
+        self.fx
+            .lay_old_tracks(&self.track, crate::gfx::rng::gen_range(0.0, 1.0));
+        self.place_test_car(0);
     }
 
-    /// Shop input: Up/Down pick a row. On a part row Left/Right browse the options (an owned one
-    /// is fitted at once) and Enter buys the one showing; on a dial row Left/Right turn it; the
-    /// last row starts the race.
-    fn update_shop(&mut self, keys: &ButtonInput<KeyCode>) {
-        let n = TUNE_ROWS + 1;
-        let mut dir = keys.just_pressed(KeyCode::ArrowRight) as i32
-            - keys.just_pressed(KeyCode::ArrowLeft) as i32;
-        let mut act = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
-        if keys.just_pressed(KeyCode::ArrowDown) {
-            self.shop_sel = (self.shop_sel + 1) % n;
+    /// Put the player's car (alone) on the road at waypoint `wp`, facing along it, fitted with
+    /// what is bolted on now.
+    fn place_test_car(&mut self, wp: usize) {
+        let n = self.track.points.len();
+        let (a, b) = (self.track.points[wp % n], self.track.points[(wp + 1) % n]);
+        let dir = (b - a).normalize_or_zero();
+        let mut car = Car::new(
+            a - dir * 20.0,
+            dir.y.atan2(dir.x),
+            self.livery.color(),
+            true,
+        );
+        self.livery.apply(&mut car);
+        self.tune.apply(&mut car);
+        car.next_wp = (wp + 1) % n;
+        if let Some(old) = self.cars.first() {
+            car.dirt = old.dirt;
+            car.stain = old.stain;
+            car.lap = old.lap;
         }
-        if keys.just_pressed(KeyCode::ArrowUp) {
-            self.shop_sel = (self.shop_sel + n - 1) % n;
-        }
-        if let Some((row, d)) = self.pointer().and_then(tune_hit) {
-            self.shop_sel = row;
-            if self.click {
-                dir = d;
-                act |= d == 0;
-            }
-        }
-        let row = self.shop_sel;
-        if row == TUNE_ROWS {
-            if act {
-                self.race_no += 1;
-                self.shop_sel = 0;
-                self.save_career();
-                self.start_race();
-            }
+        self.cars = vec![car];
+        self.test_stuck = 0.0;
+    }
+
+    /// The shop's test drive: the player's car races round the next track on its own, alone.
+    /// It is retuned every frame to what the cursor shows, so a part takes effect at once.
+    fn drive_test(&mut self, dt: f32) {
+        if self.cars.is_empty() {
             return;
         }
-        if row >= SLOTS {
-            // A dial: Enter nudges it up, wrapping back to the bottom.
-            let d = row - SLOTS;
-            if act {
-                dir = if self.tune.dial[d] >= DIAL_MAX {
-                    -(DIAL_MAX as i32)
-                } else {
-                    1
-                };
-            }
-            self.tune.turn_dial(d, dir);
-            return;
+        self.preview_tune().retune(&mut self.cars[0]);
+        let ai = self.cars[0].ai_controls(&self.track, &self.cars);
+        let car = &mut self.cars[0];
+        if ai.brake {
+            car.brake(dt);
         }
-        let view = &mut self.tune_view[row];
-        *view = (*view as i32 + dir).rem_euclid(OPTIONS as i32) as usize;
-        let view = *view;
-        if self.tune.is_owned(row, view) {
-            self.tune.fit(row, view);
-        } else if act && self.money >= PARTS[row][view].price {
-            self.money -= PARTS[row][view].price;
-            self.tune.buy(row, view);
+        if ai.nitro {
+            car.burn_nitro(dt);
+        }
+        car.update(dt, ai.throttle, ai.steer, &self.track);
+        // The tank refills slowly, so the nitro flame keeps showing.
+        let cap = car.nitro_capacity();
+        car.nitro_fuel = (car.nitro_fuel + dt * cap * 0.2).min(cap);
+        self.test_stuck = if car.speed.abs() < 8.0 {
+            self.test_stuck + dt
+        } else {
+            0.0
+        };
+        if self.test_stuck > 2.5 {
+            // Wedged against something: back onto the road.
+            let wp = car.next_wp + self.track.points.len() - 1;
+            self.place_test_car(wp);
+        }
+        self.fx.update(dt, &mut self.cars, &self.track);
+    }
+
+    /// The tune to show on the showroom car: what is fitted, plus the part under the cursor so it
+    /// can be tried on before buying.
+    pub fn preview_tune(&self) -> Tune {
+        let mut t = self.tune;
+        if matches!(self.state, State::Shop) && self.shop_sel < SLOTS {
+            t.fitted[self.shop_sel] = self.tune_view[self.shop_sel] as u32;
+        }
+        t
+    }
+
+    /// Fit the part under the cursor, buying it first if it is not owned yet and affordable.
+    fn use_part(&mut self, slot: usize, option: usize) {
+        if self.tune.is_owned(slot, option) {
+            self.tune.fit(slot, option);
+        } else if self.money >= PARTS[slot][option].price {
+            self.money -= PARTS[slot][option].price;
+            self.tune.buy(slot, option);
             self.shop_flash = FLASH_TIME;
-            self.shop_last = row;
+            self.shop_last = slot;
+        }
+    }
+
+    /// Shop input. The cursor sits on a part chip, a dial or the Race button. Arrows move it
+    /// (Left/Right turn a dial), Enter fits the part under it or buys it, and the mouse does the
+    /// same by hovering and clicking.
+    fn update_shop(&mut self, keys: &ButtonInput<KeyCode>) {
+        let pressed = |k| keys.just_pressed(k);
+        let sel = self.shop_sel;
+        let mut act = pressed(KeyCode::Enter) || pressed(KeyCode::Space);
+        let mut go = false;
+        let dir = pressed(KeyCode::ArrowRight) as i32 - pressed(KeyCode::ArrowLeft) as i32;
+        if sel < SLOTS {
+            // Chips run left to right across the panel, then on into the next panel.
+            let view = self.tune_view[sel] as i32 + dir;
+            if (0..OPTIONS as i32).contains(&view) {
+                self.tune_view[sel] = view as usize;
+            } else if dir > 0 && sel.is_multiple_of(2) && sel + 1 < SLOTS {
+                self.shop_sel = sel + 1;
+                self.tune_view[sel + 1] = 0;
+            } else if dir < 0 && sel % 2 == 1 {
+                self.shop_sel = sel - 1;
+                self.tune_view[sel - 1] = OPTIONS - 1;
+            }
+        } else if sel < TUNE_ROWS {
+            self.tune.turn_dial(sel - SLOTS, dir);
+        }
+        if pressed(KeyCode::ArrowDown) {
+            self.shop_sel = if sel + 2 < SLOTS {
+                sel + 2
+            } else if sel < SLOTS {
+                SLOTS
+            } else {
+                (sel + 1).min(TUNE_ROWS)
+            };
+        }
+        if pressed(KeyCode::ArrowUp) {
+            self.shop_sel = if sel > SLOTS {
+                sel - 1
+            } else if sel == SLOTS {
+                SLOTS - 2
+            } else if sel >= 2 {
+                sel - 2
+            } else {
+                sel
+            };
+        }
+        if let Some(hit) = self.pointer().and_then(shop_hit) {
+            match hit {
+                ShopHit::Chip(s, o) => {
+                    self.shop_sel = s;
+                    self.tune_view[s] = o;
+                    // A click fits or buys straight away.
+                    act |= self.click;
+                }
+                ShopHit::Dial(d, v) => {
+                    self.shop_sel = SLOTS + d;
+                    if let Some(v) = v.filter(|_| self.click) {
+                        self.tune.dial[d] = v;
+                    }
+                    act = false;
+                }
+                ShopHit::Race => {
+                    self.shop_sel = TUNE_ROWS;
+                    go = self.click;
+                }
+            }
+        }
+        if act && self.shop_sel < SLOTS {
+            let (s, o) = (self.shop_sel, self.tune_view[self.shop_sel]);
+            self.use_part(s, o);
+        } else if act && self.shop_sel == TUNE_ROWS {
+            go = true;
+        }
+        if go {
+            self.race_no += 1;
+            self.shop_sel = 0;
+            self.save_career();
+            self.start_race();
         }
     }
 
@@ -869,7 +993,11 @@ impl Game {
             - keys.pressed(KeyCode::ArrowLeft) as i32 as f32;
         // Ease the on/off keys into a progressive steer: a tap nudges, a hold reaches full lock in
         // ~0.3 s, and letting go (or reversing) re-centres faster than it builds.
-        let rate = if target == 0.0 || target * self.steer_input < 0.0 { STEER_RETURN } else { STEER_RISE };
+        let rate = if target == 0.0 || target * self.steer_input < 0.0 {
+            STEER_RETURN
+        } else {
+            STEER_RISE
+        };
         let max_step = rate * dt;
         self.steer_input += (target - self.steer_input).clamp(-max_step, max_step);
         let steer = self.steer_input;
@@ -953,7 +1081,8 @@ impl Game {
                 self.fx.burst(at, z + 3.0, hit * 1.5, col);
                 if hit > 90.0 {
                     // Chunks of black rubber fly off a hard hit.
-                    self.fx.burst(at, z + 4.0, hit * 2.0, Color::from_rgba(35, 33, 32, 255));
+                    self.fx
+                        .burst(at, z + 4.0, hit * 2.0, Color::from_rgba(35, 33, 32, 255));
                 }
             }
         }

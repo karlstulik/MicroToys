@@ -747,7 +747,8 @@ impl Fx {
                 continue;
             }
             if let Some(pi) = track.puddle_index(car.pos) {
-                let churn = (car.speed.abs() / 230.0).min(1.3) * (0.4 + 0.6 * track.puddle_depth(car.pos));
+                let churn =
+                    (car.speed.abs() / 230.0).min(1.3) * (0.4 + 0.6 * track.puddle_depth(car.pos));
                 // (rises faster than it settles, so a pass leaves it visibly muddy for a while)
                 let env = self.muddy[pi];
                 // Mud on the car washes into the water too.
@@ -864,7 +865,9 @@ impl Fx {
                     let lift = track
                         .puddle_liquid(car.pos)
                         .map_or(0.0, |l| l.lift() * track.puddle_depth(car.pos));
-                    depth = depth.max(2.0 * track.puddle_depth(car.pos)).max(0.85 * lift);
+                    depth = depth
+                        .max(2.0 * track.puddle_depth(car.pos))
+                        .max(0.85 * lift);
                 }
                 let speed = (car.speed.abs() / 230.0).min(1.3);
                 // (A suspension upgrade helps a little; sinking is deepest when nearly stopped
@@ -954,7 +957,10 @@ impl Fx {
             let picked = if let Some(l) = track.puddle_liquid(car.pos) {
                 Some((l, 0.3 + 0.7 * track.puddle_depth(car.pos)))
             } else if track.in_mud(car.pos) {
-                Some((Liquid::Mud, (0.45 + 0.55 * liq) * (1.0 - 0.7 * track.mud_firm(car.pos))))
+                Some((
+                    Liquid::Mud,
+                    (0.45 + 0.55 * liq) * (1.0 - 0.7 * track.mud_firm(car.pos)),
+                ))
             } else {
                 None
             };
@@ -974,8 +980,15 @@ impl Fx {
             if car.wall_hit > 0.5 && !car.air {
                 let from = if wet > 0.1 && coat != Liquid::Ice {
                     let (r, g, b) = liquid_colour(coat);
-                    let a = if coat == Liquid::Clear { 0.4 * wet } else { 0.35 + 0.5 * wet };
-                    Some((Color::new(r, g, b, a), if coat == Liquid::Clear { 14.0 } else { 60.0 }))
+                    let a = if coat == Liquid::Clear {
+                        0.4 * wet
+                    } else {
+                        0.35 + 0.5 * wet
+                    };
+                    Some((
+                        Color::new(r, g, b, a),
+                        if coat == Liquid::Clear { 14.0 } else { 60.0 },
+                    ))
                 } else if car.dirt > 0.15 {
                     let (r, g, b) = car.stain;
                     Some((Color::new(r, g, b, 0.3 + 0.5 * car.dirt), 60.0))
@@ -984,7 +997,8 @@ impl Fx {
                 };
                 if let (Some((col, life)), Some(seg)) = (from, car.seg) {
                     let n = 30.0 * (car.speed.abs() / 230.0).min(1.3) * dt;
-                    let count = n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;
+                    let count =
+                        n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;
                     for _ in 0..count {
                         let (face, out, z) = track.wall_face(car.pos, seg);
                         let tan = vec2(-out.y, out.x);
@@ -1086,14 +1100,21 @@ impl Fx {
                                     a,
                                     b,
                                     // (over the water's surface in a puddle, so the path shows)
-                                    za: track
-                                        .puddle_z(a)
-                                        .map_or_else(|| track.height_near(a, car.seg) + 0.45, |z| z + 0.4),
-                                    zb: track
-                                        .puddle_z(b)
-                                        .map_or_else(|| track.height_near(b, car.seg) + 0.45, |z| z + 0.4),
+                                    za: track.puddle_z(a).map_or_else(
+                                        || track.height_near(a, car.seg) + 0.45,
+                                        |z| z + 0.4,
+                                    ),
+                                    zb: track.puddle_z(b).map_or_else(
+                                        || track.height_near(b, car.seg) + 0.45,
+                                        |z| z + 0.4,
+                                    ),
                                     half: 1.6 + 2.2 * clear * (0.6 + 0.4 * cv.fluid),
-                                    col: Color::new(cv.under.0, cv.under.1, cv.under.2, 0.9 * clear),
+                                    col: Color::new(
+                                        cv.under.0,
+                                        cv.under.1,
+                                        cv.under.2,
+                                        0.9 * clear,
+                                    ),
                                     life: total,
                                     total,
                                 });
@@ -1103,7 +1124,13 @@ impl Fx {
                                     let out = if k == 0 { -side } else { side };
                                     let c = dust_colour(surf);
                                     let v = out * rand::gen_range(20.0, 40.0 + 60.0 * cv.fluid);
-                                    self.puff(b, track.height_near(b, car.seg) + 1.0, v, c, rand::gen_range(1.4, 2.6));
+                                    self.puff(
+                                        b,
+                                        track.height_near(b, car.seg) + 1.0,
+                                        v,
+                                        c,
+                                        rand::gen_range(1.4, 2.6),
+                                    );
                                 }
                             }
                         }
@@ -1122,7 +1149,11 @@ impl Fx {
                         };
                         (
                             Color::new(r, g, b, a.max(alpha.min(0.6)).min(0.95)),
-                            if coat == Liquid::Clear { 30.0 } else { MARK_LIFE },
+                            if coat == Liquid::Clear {
+                                30.0
+                            } else {
+                                MARK_LIFE
+                            },
                             1.3 + 1.4 * wet,
                         )
                     } else if alpha > 0.12 {
@@ -1295,7 +1326,10 @@ impl Fx {
                     // A billowing cloud: big, slow, rising and spreading, hanging in the air.
                     let spread = 14.0 + 26.0 * dry;
                     let v = back * 0.8
-                        + vec2(rand::gen_range(-spread, spread), rand::gen_range(-spread, spread));
+                        + vec2(
+                            rand::gen_range(-spread, spread),
+                            rand::gen_range(-spread, spread),
+                        );
                     self.cloud(
                         o,
                         z,
@@ -1571,7 +1605,10 @@ impl Fx {
             let side = vec2(-v.dir.y, v.dir.x);
             let a = m * (0.45 + 0.4 * v.depth);
             let (r, g, b) = (0.42, 0.31, 0.18);
-            for (k, (scale, al)) in [(0.9f32, 0.35f32), (0.68, 0.4), (0.44, 0.45)].iter().enumerate() {
+            for (k, (scale, al)) in [(0.9f32, 0.35f32), (0.68, 0.4), (0.44, 0.45)]
+                .iter()
+                .enumerate()
+            {
                 let ring: Vec<Vec3> = (0..14)
                     .map(|j| {
                         let t = j as f32 * std::f32::consts::TAU / 14.0;
@@ -1623,14 +1660,14 @@ impl Fx {
             let fade = (w.life / 6.0).min(1.0);
             let col = Color::new(w.col.r, w.col.g, w.col.b, w.col.a * fade);
             let (l, h) = (w.len * 0.5, w.height);
-            let r = |k: f32| 0.55 + 0.45 * ((w.seed * 12.9898 + k * 78.233).sin() * 43758.5).fract().abs();
-            let at = |u: f32, v: f32| {
-                vec3(
-                    w.pos.x + w.tan.x * u,
-                    w.pos.y + w.tan.y * u,
-                    w.z + 0.6 + v,
-                )
+            let r = |k: f32| {
+                0.55 + 0.45
+                    * ((w.seed * 12.9898 + k * 78.233).sin() * 43758.5)
+                        .fract()
+                        .abs()
             };
+            let at =
+                |u: f32, v: f32| vec3(w.pos.x + w.tan.x * u, w.pos.y + w.tan.y * u, w.z + 0.6 + v);
             draw_poly(
                 out,
                 &[

@@ -159,7 +159,10 @@ pub(super) fn barrier_wear(road: &Road) -> [Vec<Wear>; 2] {
     let turn: Vec<f32> = (0..n)
         .map(|i| tangent(i).perp_dot(tangent((i + 1) % n)))
         .collect();
-    let sharp: Vec<f32> = turn.iter().map(|t| (t.abs() / 0.12).clamp(0.0, 1.0)).collect();
+    let sharp: Vec<f32> = turn
+        .iter()
+        .map(|t| (t.abs() / 0.12).clamp(0.0, 1.0))
+        .collect();
     // Run of straight road leading into each sample (cars arrive faster after a long one).
     let mut run = vec![0usize; n];
     let mut r = 0;
@@ -204,7 +207,11 @@ pub(super) fn barrier_wear(road: &Road) -> [Vec<Wear>; 2] {
     for (s, side) in [-1.0f32, 1.0].into_iter().enumerate() {
         for i in 0..n {
             let patch = lap_noise(i, 6, 101 + s);
-            let old_knocks = if lap_noise(i, 14, 211 + s) > 0.78 { 0.3 } else { 0.0 };
+            let old_knocks = if lap_noise(i, 14, 211 + s) > 0.78 {
+                0.3
+            } else {
+                0.0
+            };
             let damage = ((risk[s][i] * (0.5 + 0.7 * patch) + old_knocks * patch + 0.04)
                 * dmg_scale)
                 .clamp(0.0, 1.0);
@@ -220,9 +227,9 @@ pub(super) fn barrier_wear(road: &Road) -> [Vec<Wear>; 2] {
                 near = near.max(0.4 * ((3.0 - Road::puddle_d2(u, q)) / 2.0).clamp(0.0, 1.0));
             }
             let thrown = 0.15 * risk[s][i];
-            let dirt = ((base + near + thrown) * (0.55 + 0.9 * lap_noise(i, 9, 307 + s))
-                * dirt_scale)
-                .clamp(0.0, 1.0);
+            let dirt =
+                ((base + near + thrown) * (0.55 + 0.9 * lap_noise(i, 9, 307 + s)) * dirt_scale)
+                    .clamp(0.0, 1.0);
             out[s].push(Wear {
                 damage,
                 crush: 0.0,
@@ -317,7 +324,6 @@ pub(super) fn build_road_meshes(
         let normal = (top[3] - top[0]).cross(top[1] - top[0]);
         let lit = lighting(normal);
         textured.poly(&top, Color::new(lit, lit, lit, 1.0));
-
     }
 
     // A bridge casts a shadow on the road beneath it, so it reads as a deck overhead (and so cars
@@ -427,12 +433,7 @@ pub(super) fn build_road_meshes(
         // Each liquid has its own colour and opacity: clean water is clear and bright, dirty
         // water murky brown, mud thick and dark, ice a pale glassy sheet.
         let col = match u.kind {
-            Liquid::Clear => Color::new(
-                th.water.0 + 0.1,
-                th.water.1 + 0.12,
-                th.water.2 + 0.1,
-                0.6,
-            ),
+            Liquid::Clear => Color::new(th.water.0 + 0.1, th.water.1 + 0.12, th.water.2 + 0.1, 0.6),
             Liquid::Dirty => Color::new(0.45, 0.35, 0.22, 0.86),
             Liquid::Mud => Color::new(0.26, 0.17, 0.09, 0.96),
             Liquid::Ice => Color::new(0.74, 0.88, 0.97, 0.92),
@@ -716,7 +717,12 @@ pub fn draw_poly(out: &mut GMesh, v: &[Vec3], col: Color) {
 
 /// The striped tyre barriers along both sides of the road, built from their wear. Kept apart from
 /// the rest of the road so they can be rebuilt on their own when cars batter them.
-pub(super) fn build_barrier_mesh(road: &Road, th: &Theme, wear: &[Vec<Wear>; 2], plain: &mut Builder) {
+pub(super) fn build_barrier_mesh(
+    road: &Road,
+    th: &Theme,
+    wear: &[Vec<Wear>; 2],
+    plain: &mut Builder,
+) {
     let n = road.n();
     let at = |i: usize, off: f32, dh: f32| {
         let p = road.pos[i] + road.nrm[i] * off;
@@ -833,7 +839,12 @@ pub(super) fn build_barrier_mesh(road: &Road, th: &Theme, wear: &[Vec<Wear>; 2],
                 } else {
                     (ti + ridge_i, ti, tj + ridge_j, tj)
                 };
-                let face = [at(i, pi, z0i), at(i, qi, z1i), at(j, qj, z1j), at(j, pj, z0j)];
+                let face = [
+                    at(i, pi, z0i),
+                    at(i, qi, z1i),
+                    at(j, qj, z1j),
+                    at(j, pj, z0j),
+                ];
                 let k = lighting((face[1] - face[0]).cross(face[3] - face[0]));
                 draw_poly_shaded(
                     &mut plain.mesh,

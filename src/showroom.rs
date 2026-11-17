@@ -1,11 +1,14 @@
-//! The turntable picture of the player's car shown in the shop.
+//! The picture of the player's car at the top of the shop and the garage: in the shop it is the
+//! car itself driving round the next track, seen close-up; in the garage a car on a turntable.
 
 use crate::car::Car;
+use crate::car::SLOT_COLORS;
 use crate::game::{Game, State};
 use crate::gfx::{Color, GMesh};
 use crate::track::{self, SCREEN_H, SCREEN_W};
-use crate::car::SLOT_COLORS;
 use crate::ui::FLASH_TIME;
+use bevy::camera::visibility::RenderLayers;
+use bevy::camera::{Projection, ScalingMode};
 use bevy::prelude::*;
 
 /// Where the showroom car stands in the world (any spot works: it is on its own render layer),
@@ -13,6 +16,8 @@ use bevy::prelude::*;
 pub const SHOW_POS: Vec2 = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
 pub const SHOW_VIEW: (f32, f32) = (108.0, 45.0);
 pub const SHOW_TEX: (u32, u32) = (960, 400);
+/// How much of the track the shop's camera sees as it follows the test car.
+pub const DRIVE_VIEW: (f32, f32) = (170.0, 70.8);
 
 #[derive(Component)]
 pub struct ShowCam;
@@ -31,13 +36,39 @@ pub fn showroom(
     mut game: ResMut<Game>,
     show: Res<Showroom>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut cam: Query<&mut Camera, With<ShowCam>>,
+    mut cam: Query<
+        (
+            &mut Camera,
+            &mut Transform,
+            &mut Projection,
+            &mut RenderLayers,
+        ),
+        With<ShowCam>,
+    >,
     mut spin: Local<f32>,
     mut scratch: Local<(GMesh, GMesh)>,
 ) {
-    let open = matches!(game.state, State::Shop | State::Garage) && game.menu.is_none();
-    for mut c in &mut cam {
+    let shop = matches!(game.state, State::Shop) && game.menu.is_none();
+    let open = shop || (matches!(game.state, State::Garage) && game.menu.is_none());
+    for (mut c, mut tf, mut proj, mut layers) in &mut cam {
         c.is_active = open;
+        let (view, at, layer) = if shop {
+            // Follow the test car on the real track (layer 0), a little ahead of it.
+            let car = &game.cars[0];
+            let s = track::project3(car.pos + car.velocity() * 0.2, car.z);
+            (DRIVE_VIEW, Vec2::new(s.x, -s.y), 0)
+        } else {
+            let s = track::project3(SHOW_POS, 0.0);
+            (SHOW_VIEW, Vec2::new(s.x, -s.y + SHOW_VIEW.1 * 0.2), 1)
+        };
+        tf.translation = at.extend(5.0);
+        *layers = RenderLayers::layer(layer);
+        if let Projection::Orthographic(o) = &mut *proj {
+            o.scaling_mode = ScalingMode::Fixed {
+                width: view.0,
+                height: view.1,
+            };
+        }
     }
     if !open {
         return;
@@ -47,6 +78,9 @@ pub fn showroom(
         game.shop_flash = (game.shop_flash - dt).max(0.0);
     }
     let k = game.shop_flash / FLASH_TIME; // 1 just bought .. 0 settled
+    if shop {
+        return; // the shop shows the real car, drawn with the rest of the world
+    }
     *spin += dt * (0.6 + 6.0 * k * k);
 
     let (opaque, alpha) = &mut *scratch;
@@ -79,7 +113,7 @@ pub fn showroom(
     let player = &game.cars[0];
     let mut car = Car::new(SHOW_POS, *spin, player.color, true);
     game.livery.apply(&mut car);
-    game.tune.apply(&mut car);
+    game.preview_tune().apply(&mut car);
     car.dirt = player.dirt;
     car.stain = player.stain;
     car.z = 7.0 * (k * std::f32::consts::PI).sin().max(0.0);
