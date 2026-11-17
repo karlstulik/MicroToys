@@ -26,9 +26,10 @@ fn game_update(
     mut merged: Local<input::Merged>,
     mut exit: MessageWriter<AppExit>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
-    mut cams: Query<&mut Msaa, With<Camera3d>>,
+    mut cams: Query<&mut Msaa, With<Camera>>,
 ) {
-    // Anti-aliasing applies to every 3D camera (race, split screen, showroom).
+    // Anti-aliasing applies to every camera (race, split screen, showroom and the UI one): cameras
+    // drawing to the same window must agree on the sample count or the picture goes black.
     let msaa = match game.aa {
         1 => Msaa::Sample2,
         2 => Msaa::Sample4,

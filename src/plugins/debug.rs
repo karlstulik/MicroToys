@@ -54,6 +54,10 @@ fn shot(mut commands: Commands, cfg: Res<Shot>, mut frame: Local<u32>) {
 /// that screen, MICROTOYS_BUY=i replays the purchase animation in the shop, and MICROTOYS_LEVEL=n
 /// gives the player's car every upgrade at level n.
 pub fn apply_debug_start(game: &mut Game) {
+    // MICROTOYS_AA=0|1|2 starts with anti-aliasing off / 2x / 4x.
+    if let Some(a) = env("MICROTOYS_AA").and_then(|s| s.parse::<usize>().ok()) {
+        game.aa = a.min(2);
+    }
     match env("MICROTOYS_START").as_deref() {
         Some("career") => game.new_career(),
         Some("split") => {

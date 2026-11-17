@@ -17,8 +17,8 @@ pub const FLASH_TIME: f32 = 0.9;
 pub const RACE_BTN: (f32, f32) = (340.0, 56.0); // size
 pub const NEXT_BTN: (f32, f32, f32) = (380.0, 420.0, 60.0); // results screen button: y, w, h
 
-/// Pause menu entries as (text y, text size): Resume, Quit to main menu.
-pub const PAUSE_ITEMS: [(f32, f32); 2] = [(440.0, 40.0), (495.0, 40.0)];
+/// Pause menu entries as (text y, text size): Resume, Options, Quit to main menu.
+pub const PAUSE_ITEMS: [(f32, f32); 3] = [(440.0, 40.0), (495.0, 40.0), (550.0, 40.0)];
 
 pub fn in_centered_rect(p: Vec2, y: f32, w: f32, h: f32) -> bool {
     let x = (SCREEN_W - w) / 2.0;

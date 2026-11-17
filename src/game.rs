@@ -187,8 +187,10 @@ pub struct Game {
     pub menu_open: bool,
     /// The game is paused (Esc); nothing advances and progress is kept.
     pub paused: bool,
-    /// Highlighted pause-menu entry: 0 = Resume, 1 = Quit to main menu.
+    /// Highlighted pause-menu entry: 0 = Resume, 1 = Options, 2 = Quit to main menu.
     pub pause_sel: usize,
+    /// The options menu is open on top of the pause screen: the selected row of its current page.
+    pub pause_opts: Option<usize>,
     /// Which menu page is showing.
     pub page: Page,
     pub mode: Mode,
@@ -360,6 +362,7 @@ impl Game {
             menu_open: false,
             paused: false,
             pause_sel: 0,
+            pause_opts: None,
             page: Page::Main,
             mode: Mode::Quick,
             difficulty: 1,
@@ -779,6 +782,9 @@ impl Game {
             }
             return false;
         }
+        if self.pause_opts.is_some() {
+            return false; // the options opened from the pause screen: the race stays frozen
+        }
         match self.state {
             State::Countdown(t) => {
                 let t = t - dt;
@@ -886,6 +892,7 @@ impl Game {
             && matches!(self.state, State::Countdown(_) | State::Race);
         if (self.menu.is_some() || quick_race) && keys.just_pressed(KeyCode::F5) {
             self.paused = false;
+            self.pause_opts = None;
             self.start_race();
             return false;
         }
@@ -900,14 +907,32 @@ impl Game {
             self.open_shop();
             return false;
         }
+        if self.paused {
+            if let Some(sel) = self.pause_opts {
+                // Options opened from the pause screen: reuse the menu pages, then come back.
+                self.menu_open = true;
+                self.update_menu(sel, dt, keys);
+                self.pause_opts = if self.page == Page::Main {
+                    self.pause_sel = 1;
+                    None
+                } else {
+                    self.menu
+                };
+                self.menu = None;
+                return false;
+            }
+        }
         if keys.just_pressed(KeyCode::Escape) {
             self.paused = !self.paused; // pause / resume, progress is kept
             self.pause_sel = 0;
             return false;
         }
         if self.paused {
-            if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::ArrowUp) {
-                self.pause_sel = 1 - self.pause_sel;
+            if keys.just_pressed(KeyCode::ArrowDown) {
+                self.pause_sel = (self.pause_sel + 1) % PAUSE_ITEMS.len();
+            }
+            if keys.just_pressed(KeyCode::ArrowUp) {
+                self.pause_sel = (self.pause_sel + PAUSE_ITEMS.len() - 1) % PAUSE_ITEMS.len();
             }
             let mut chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
             if let Some(p) = self.pointer() {
@@ -921,12 +946,15 @@ impl Game {
                 }
             }
             if keys.just_pressed(KeyCode::KeyQ) {
-                self.pause_sel = 1;
+                self.pause_sel = 2;
                 chosen = true;
             }
             if chosen {
                 if self.pause_sel == 0 {
                     self.paused = false;
+                } else if self.pause_sel == 1 {
+                    self.page = Page::Options;
+                    self.pause_opts = Some(0);
                 } else {
                     self.paused = false;
                     self.open_menu(); // quit to the main menu (progress is lost)

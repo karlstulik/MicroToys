@@ -175,7 +175,7 @@ impl Game {
     /// What to show on top of the scene this frame.
     pub fn hud(&self) -> Vec<Hud> {
         let mut out = vec![];
-        if let Some(sel) = self.menu {
+        if let Some(sel) = self.menu.or(self.pause_opts) {
             if !self.menu_open {
                 return out; // just the race until a key is pressed
             }
@@ -320,7 +320,7 @@ impl Game {
                 size: 90.0,
                 col: YELLOW,
             });
-            for (i, label) in ["Resume", "Quit to main menu"].iter().enumerate() {
+            for (i, label) in ["Resume", "Options", "Quit to main menu"].iter().enumerate() {
                 let (s, col) = if i == self.pause_sel {
                     (format!("> {} <", label), WHITE)
                 } else {
@@ -335,14 +335,14 @@ impl Game {
             }
             out.push(Hud::CenterAt {
                 s: "Up/Down or mouse: choose   Enter/click: select   Esc: resume".into(),
-                y: 580.0,
+                y: 640.0,
                 size: 20.0,
                 col: LIGHTGRAY,
             });
             if self.mode == Mode::Career {
                 out.push(Hud::CenterAt {
                     s: "Career progress is saved after every race".into(),
-                    y: 530.0,
+                    y: 600.0,
                     size: 22.0,
                     col: LIGHTGRAY,
                 });
