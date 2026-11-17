@@ -1,6 +1,6 @@
 use crate::car::Car;
 use crate::gfx::{rng as rand, Color, GMesh};
-use crate::track::{draw_poly, Surface, Track};
+use crate::track::{draw_poly, draw_poly_shaded, Surface, Track};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 use std::collections::VecDeque;
 
@@ -25,6 +25,9 @@ struct Mark {
     col: Color,
     /// Seconds before it has faded away (wet tracks dry out; ordinary tracks last).
     life: f32,
+    /// How soft the ground is (0 = hard tar, 1 = deep mud): softer ground gets a wider, denser
+    /// rut with a feathered edge and a shadow.
+    soft: f32,
 }
 
 /// A droplet thrown up from a puddle: flies on an arc, then lands as a ripple or a wet spot.
@@ -100,6 +103,20 @@ fn dust_colour(s: Surface) -> Color {
         Surface::Snow | Surface::SnowDirt => Color::from_rgba(240, 244, 250, 255),
         Surface::Slush => Color::from_rgba(190, 184, 180, 255),
         Surface::Ice => Color::from_rgba(214, 232, 248, 255),
+    }
+}
+
+/// How deeply tyres sink into a surface (0 = hard tar, 1 = deep mud).
+fn softness(s: Surface) -> f32 {
+    match s {
+        Surface::Asphalt => 0.0,
+        Surface::Ice => 0.05,
+        Surface::Dirt => 0.35,
+        Surface::SnowDirt => 0.5,
+        Surface::Snow => 0.65,
+        Surface::Sand => 0.75,
+        Surface::Slush => 0.85,
+        Surface::Mud => 1.0,
     }
 }
 
@@ -438,7 +455,13 @@ impl Fx {
             // (The anchor only moves once the wheels have gone MARK_STEP, so segments stay long.)
             let mut moved = true;
             if let Some(prev) = car.trail.filter(|p| p[0].distance(wheels[0]) >= MARK_STEP) {
-                let alpha = if loose { 0.22 + 0.4 * work } else { 0.6 * work };
+                let soft = softness(surf);
+                // Soft ground takes a denser print even when the tyres aren't working hard.
+                let alpha = if loose {
+                    (0.22 + 0.4 * work + 0.3 * soft).min(0.95)
+                } else {
+                    0.6 * work
+                };
                 for k in 0..2 {
                     let (a, b) = (prev[k], wheels[k]);
                     if a.distance(b) < 0.5 || a.distance(b) > 30.0 || track.in_puddle(b) {
@@ -470,6 +493,7 @@ impl Fx {
                         zb: track.height_near(b, car.seg) + 0.7,
                         col,
                         life,
+                        soft: if wet > 0.05 { 0.0 } else { soft },
                     });
                 }
             } else if car.trail.is_some() {
@@ -559,18 +583,46 @@ impl Fx {
     pub fn draw_marks(&self, out: &mut GMesh) {
         for m in &self.marks {
             let d = m.b - m.a;
-            let n = vec2(-d.y, d.x).normalize_or_zero() * 1.3;
-            let col = Color::new(m.col.r, m.col.g, m.col.b, m.col.a * (m.life / MARK_FADE).min(1.0));
-            draw_poly(
-                out,
-                &[
-                    vec3(m.a.x - n.x, m.a.y - n.y, m.za),
-                    vec3(m.a.x + n.x, m.a.y + n.y, m.za),
-                    vec3(m.b.x + n.x, m.b.y + n.y, m.zb),
-                    vec3(m.b.x - n.x, m.b.y - n.y, m.zb),
-                ],
-                col,
-            );
+            let dir = d.normalize_or_zero();
+            let nrm = vec2(-dir.y, dir.x);
+            let fade = (m.life / MARK_FADE).min(1.0);
+            let col = Color::new(m.col.r, m.col.g, m.col.b, m.col.a * fade);
+            if m.soft < 0.05 {
+                // Hard ground: a thin, crisp line.
+                let n = nrm * 1.3;
+                draw_poly(
+                    out,
+                    &[
+                        vec3(m.a.x - n.x, m.a.y - n.y, m.za),
+                        vec3(m.a.x + n.x, m.a.y + n.y, m.za),
+                        vec3(m.b.x + n.x, m.b.y + n.y, m.zb),
+                        vec3(m.b.x - n.x, m.b.y - n.y, m.zb),
+                    ],
+                    col,
+                );
+                continue;
+            }
+            // Soft ground: the rut widens with softness. A wide, faint, dark shadow underneath,
+            // then a feathered band (clear at the edges, dense in the middle), then a narrow
+            // darker core where the tyre pressed deepest.
+            let half = 1.3 + 3.2 * m.soft;
+            let mut quad = |w: f32, mid: f32, edge: f32, tint: f32, lift: f32| {
+                let c = |a: f32| {
+                    Color::new(col.r * tint, col.g * tint, col.b * tint, (col.a * a).clamp(0.0, 1.0))
+                };
+                let at = |p: Vec2, z: f32, s: f32| vec3(p.x + nrm.x * w * s, p.y + nrm.y * w * s, z + lift);
+                // Three strips: left feather, middle, right feather.
+                for (s0, s1, a0, a1) in [(-1.0, -0.45, edge, mid), (-0.45, 0.45, mid, mid), (0.45, 1.0, mid, edge)] {
+                    draw_poly_shaded(
+                        out,
+                        &[at(m.a, m.za, s0), at(m.a, m.za, s1), at(m.b, m.zb, s1), at(m.b, m.zb, s0)],
+                        &[c(a0), c(a1), c(a1), c(a0)],
+                    );
+                }
+            };
+            quad(half * 1.5, 0.35 * m.soft, 0.0, 0.45, 0.0);
+            quad(half, 1.0, 0.0, 1.0, 0.05);
+            quad(half * 0.4, 0.5, 0.15, 0.6, 0.1);
         }
 
         // Wet spots where splashes landed.

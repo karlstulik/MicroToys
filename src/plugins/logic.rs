@@ -48,6 +48,10 @@ fn game_update(
         .next()
         .and_then(|w| w.cursor_position().map(|p| to_game(w, p)));
     let mut click = mouse.just_pressed(MouseButton::Left);
+    // A finger on the screen means touch controls are in use, whatever the browser reported.
+    if touch.controls.seen && !game.touch {
+        game.touch = true;
+    }
     // A tap on the screen acts as a mouse click at that spot.
     if let Some(tap) = touch.tap {
         if let Some(w) = windows.iter().next() {

@@ -6,6 +6,21 @@
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 
+/// Is this a touch device? In the browser: the main pointer is a finger (phones and tablets, not
+/// a desktop with a mouse). Native builds start without them; a touchscreen turns them on once a
+/// finger touches it.
+#[cfg(target_arch = "wasm32")]
+pub fn touch_device() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(pointer: coarse)").ok().flatten())
+        .is_some_and(|m| m.matches())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn touch_device() -> bool {
+    false
+}
+
 /// How far the joystick must lean (0..1 of its radius) to steer.
 const STEER_DEAD: f32 = 0.3;
 

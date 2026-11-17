@@ -144,8 +144,8 @@ fn show_controls(
     for (part, mut node, mut vis) in &mut parts {
         // (centre, radius) in window pixels, and whether to show it.
         let (centre, r, show) = match part {
-            Part::Brake => (layout.brake().0, layout.brake().1, input.racing),
-            Part::Boost => (layout.boost().0, layout.boost().1, input.racing),
+            Part::Brake => (layout.brake().0, layout.brake().1, input.racing && c.seen),
+            Part::Boost => (layout.boost().0, layout.boost().1, input.racing && c.seen),
             Part::Pause => (layout.pause().0, layout.pause().1, c.seen),
             Part::StickBase => {
                 let r = layout.stick_radius();

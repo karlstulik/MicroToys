@@ -554,6 +554,16 @@ impl Track {
         self.road.lerp_h(i, t) + self.road.lump_h(p)
     }
 
+    /// True if `p` (on road segment `seg`) is on a jump ramp at a crossing, the only road built
+    /// to throw cars into the air (bridge approaches are lifted too, but are not ramps).
+    pub fn on_ramp(&self, p: Vec2, seg: usize) -> bool {
+        if self.road.bridge {
+            return false;
+        }
+        let (_, _, i, _) = self.nearest_on(p, seg);
+        self.road.lift[i] > 0.0
+    }
+
     /// Keep `p` within `wall` pixels of the centre line (the barriers) of the road at segment
     /// `seg` (from `follow`). Returns the corrected position and, if the car hit the wall, the
     /// road's direction there.

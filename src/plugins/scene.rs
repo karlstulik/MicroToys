@@ -205,7 +205,9 @@ fn fit_view(
     let zoom = game.view_zoom.max(1.0);
     let home = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
     // Follow while zooming in or out too, so the car never slides out of frame mid-glide.
-    let target = if (racing || demo) && zoom > 1.01 {
+    // On a tall (portrait) window the view always follows the car, even fully zoomed out.
+    let portrait = a < 1.0;
+    let target = if (racing || demo) && (zoom > 1.01 || (portrait && racing)) {
         track::project3(game.cars[0].pos, game.cars[0].z)
     } else {
         home
@@ -216,7 +218,10 @@ fn fit_view(
     let (bw, bh) = (vw, vh);
     vw /= zoom;
     vh /= zoom;
-    let (mx, my) = ((bw - vw) / 2.0, (bh - vh) / 2.0);
+    // Normally the view stays inside the base view. When racing on a portrait window it may pan out
+    // to the edge of the drawn land, so the car can get close to the screen edge on big circuits.
+    let (lim_w, lim_h) = if portrait && racing { (land_w, land_h) } else { (bw, bh) };
+    let (mx, my) = (((lim_w - vw) / 2.0).max(0.0), ((lim_h - vh) / 2.0).max(0.0));
     let c = Vec2::new(
         game.cam.x.clamp(home.x - mx, home.x + mx),
         game.cam.y.clamp(home.y - my, home.y + my),

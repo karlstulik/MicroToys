@@ -371,7 +371,7 @@ pub struct Car {
 }
 
 /// Downward pull on a car in the air (px/s^2).
-const AIR_G: f32 = 340.0;
+const AIR_G: f32 = 420.0;
 /// Sideways force the tyres can give on grip 1.0 ground (px/s^2): turning harder than this, or
 /// being knocked sideways, makes the car slide.
 const TYRE_GRIP: f32 = 700.0;
@@ -389,10 +389,15 @@ const MAX_STEP: f32 = 1.0 / 60.0;
 /// Upward road speed (px/s) below which a rise in the road is just a bump: the car stays on it
 /// instead of hopping.
 const TAKEOFF_MIN_VZ: f32 = 30.0;
-/// Extra launch given to a car leaving a real ramp or crest, for longer, higher jumps.
-const LAUNCH_BOOST: f32 = 1.5;
-/// Fastest upward take-off speed (px/s).
-const LAUNCH_MAX_VZ: f32 = 230.0;
+/// Extra launch given to a car leaving a jump ramp, for longer, higher jumps.
+const LAUNCH_BOOST: f32 = 1.7;
+/// Fastest upward take-off speed off a jump ramp (px/s).
+const LAUNCH_MAX_VZ: f32 = 260.0;
+/// Share of an ordinary hill's rise the car carries over its crest: the springs soak up the
+/// rest, so only a sharp crest taken fast gives a short hop.
+const CREST_KEEP: f32 = 0.5;
+/// Fastest upward take-off speed off an ordinary crest (px/s).
+const CREST_MAX_VZ: f32 = 90.0;
 
 /// Wrap an angle into -PI..=PI.
 fn wrap_angle(mut a: f32) -> f32 {
@@ -673,7 +678,7 @@ impl Car {
             }
             // Scraping along it slows the car and turns it to run alongside (turning the body
             // does not turn the car's momentum).
-            v *= (-1.0 * dt * armor).exp();
+            v *= (-dt * armor).exp();
             let heading = vec2(self.angle.cos(), self.angle.sin());
             let along = if along.dot(heading) < 0.0 {
                 -along
@@ -697,13 +702,16 @@ impl Car {
             self.air = true;
         } else {
             self.z = ground;
-            // Small bumps in the road height must not throw the car up: only a real ramp or crest
-            // gives upward speed, and that is boosted so jumps carry higher and further.
+            // Small bumps in the road height must not throw the car up. Jump ramps launch it
+            // (boosted, so jumps carry higher and further); an ordinary hill only lets it carry
+            // part of its climb over the top, so it hops at most a little off a sharp crest.
             let rise = (ground - ground_before) / dt.max(1e-3);
             self.vz = if rise < TAKEOFF_MIN_VZ {
                 rise.clamp(-120.0, 0.0)
-            } else {
+            } else if track.on_ramp(self.pos, seg) {
                 (rise * LAUNCH_BOOST).min(LAUNCH_MAX_VZ)
+            } else {
+                (rise * CREST_KEEP).min(CREST_MAX_VZ)
             };
             self.air = false;
             self.landed = was_air;

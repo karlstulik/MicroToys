@@ -129,6 +129,9 @@ pub struct Game {
     pub display: usize,
     /// Touch joystick style (index into `STICK_STYLES`): 0 floating, 1 fixed.
     pub touch_stick: usize,
+    /// Touch controls are in use: shows Options > Controls. Off in a desktop browser until a
+    /// finger touches the screen (see `touch::touch_device`).
+    pub touch: bool,
     pub display_dirty: bool,
     /// Shop selection: 0..=3 are the upgrade cards (2x2 grid), 4 is the Race button.
     pub shop_sel: usize,
@@ -173,7 +176,10 @@ impl Game {
                 v.push("Back".into());
                 v
             }
-            Page::Options => vec!["Display".into(), "Controls".into(), "Back".into()],
+            Page::Options if self.touch => {
+                vec!["Display".into(), "Controls".into(), "Back".into()]
+            }
+            Page::Options => vec!["Display".into(), "Back".into()],
             Page::Controls => vec![
                 format!("Joystick: {}", STICK_STYLES[self.touch_stick]),
                 "Back".into(),
@@ -227,6 +233,7 @@ impl Game {
             cup_msg: vec![],
             display: 0,
             touch_stick: 0,
+            touch: crate::touch::touch_device(),
             display_dirty: false,
             shop_sel: 0,
             shop_flash: 0.0,
@@ -234,7 +241,7 @@ impl Game {
             mouse: None,
             click: false,
             mouse_moved: false,
-            zoom: 1.0,
+            zoom: 2.0, // races start zoomed in half way (range 1..=3)
             view_zoom: 1.0,
             cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
             sfx: vec![],
@@ -416,7 +423,7 @@ impl Game {
                         self.page = Page::Display;
                         self.menu = Some(self.display);
                     }
-                    1 => {
+                    1 if self.touch => {
                         self.page = Page::Controls;
                         self.menu = Some(0);
                     }
@@ -835,10 +842,11 @@ impl Game {
         200 * (level + 1)
     }
 
-    /// + / - (or the gamepad bumpers) zoom the race camera in and out.
+    /// E / Q (or the gamepad bumpers) zoom the race camera in and out.
     fn update_zoom(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
-        let zin = keys.pressed(KeyCode::Equal) || keys.pressed(KeyCode::NumpadAdd);
-        let zout = keys.pressed(KeyCode::Minus) || keys.pressed(KeyCode::NumpadSubtract);
+        // (Equal / Minus are what the gamepad bumpers are folded into, see `input.rs`.)
+        let zin = keys.pressed(KeyCode::KeyE) || keys.pressed(KeyCode::Equal);
+        let zout = keys.pressed(KeyCode::KeyQ) || keys.pressed(KeyCode::Minus);
         self.zoom =
             (self.zoom * (1.0 + 1.2 * dt * (zin as i32 - zout as i32) as f32)).clamp(1.0, 3.0);
     }

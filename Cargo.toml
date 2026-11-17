@@ -19,7 +19,7 @@ winit = "0.30"
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { version = "0.20", features = ["wav", "webgl2"] }
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Storage"] }
+web-sys = { version = "0.3", features = ["Window", "Storage", "MediaQueryList"] }
 
 [build-dependencies]
 winresource = "0.1"

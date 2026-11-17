@@ -18,6 +18,7 @@
            font: 600 20px system-ui, sans-serif; background: #101410; z-index: 2; }
   #start button { font: inherit; padding: 14px 40px; border: 0; border-radius: 10px;
                   background: #f2b21c; color: #222; cursor: pointer; }
+  @media (pointer: fine) { #start .touch { display: none; } }
   #start small { text-align: center; line-height: 1.5; font-weight: 400; opacity: .6; font-size: 14px; }
 </style>
 </head>
@@ -26,7 +27,7 @@
 <div id="start">
   <div>MicroToys</div>
   <button id="go">Play</button>
-  <small>Arrows / WASD to drive, Enter to select, Esc to go back.<br>Touch: left thumb steers, pinch to zoom.</small>
+  <small>Arrows / WASD to drive, Enter to select, Esc to go back.<span class="touch"><br>Touch: left thumb steers, pinch to zoom.</span></small>
 </div>
 <script>
 /*__GLUE__*/
