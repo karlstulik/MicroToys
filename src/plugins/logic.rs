@@ -2,6 +2,7 @@
 
 use super::Frame;
 use crate::game::{Game, State};
+use super::touch::TouchInput;
 use crate::input;
 use crate::track::{SCREEN_H, SCREEN_W};
 use bevy::prelude::*;
@@ -21,6 +22,7 @@ fn game_update(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     pads: Query<&Gamepad>,
+    touch: Res<TouchInput>,
     mut merged: Local<input::Merged>,
     mut exit: MessageWriter<AppExit>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
@@ -36,20 +38,35 @@ fn game_update(
         }
     }
     // Cursor in game pixels (the UI is scaled by min(w/SCREEN_W, h/SCREEN_H) from the top-left).
-    let cursor = windows.iter().next().and_then(|w| {
+    let to_game = |w: &Window, p: Vec2| {
         let scale = (w.width() / SCREEN_W).min(w.height() / SCREEN_H).max(0.01);
         let off_x = (w.width() / scale - SCREEN_W) / 2.0;
-        w.cursor_position()
-            .map(|p| p / scale - Vec2::new(off_x, 0.0))
-    });
+        p / scale - Vec2::new(off_x, 0.0)
+    };
+    let mut cursor = windows
+        .iter()
+        .next()
+        .and_then(|w| w.cursor_position().map(|p| to_game(w, p)));
+    let mut click = mouse.just_pressed(MouseButton::Left);
+    // A tap on the screen acts as a mouse click at that spot.
+    if let Some(tap) = touch.tap {
+        if let Some(w) = windows.iter().next() {
+            cursor = Some(to_game(w, tap));
+            click = true;
+        }
+    }
     game.mouse_moved = cursor.is_some() && cursor != game.mouse;
     game.mouse = cursor;
-    game.click = mouse.just_pressed(MouseButton::Left);
+    game.click = click;
+    // Pinch zooms the race camera (the camera then follows the car, see `scene::fit_view`).
+    if touch.racing && touch.zoom != 1.0 {
+        game.zoom = (game.zoom * touch.zoom).clamp(1.0, 3.0);
+    }
     // Gamepads drive the car while racing and navigate everywhere else.
     let racing = game.menu.is_none()
         && !game.paused
         && matches!(game.state, State::Race | State::Countdown(_));
-    merged.update(&keys, pads.iter(), racing);
+    merged.update(&keys, pads.iter(), racing, (&touch.held, &touch.taps));
     if game.update(time.delta_secs().min(0.05), &merged.keys) {
         exit.write(AppExit::Success);
     }

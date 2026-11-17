@@ -11,6 +11,7 @@ mod logic;
 mod minimap;
 mod scene;
 mod showroom;
+mod touch;
 mod window;
 
 use bevy::app::PluginGroupBuilder;
@@ -46,6 +47,7 @@ impl PluginGroup for MicroToysPlugins {
             .add(showroom::ShowroomPlugin)
             .add(hud::HudPlugin)
             .add(minimap::MinimapPlugin)
+            .add(touch::TouchPlugin)
             .add(audio::AudioPlugin)
             .add(debug::DebugPlugin)
     }

@@ -12,6 +12,7 @@ mod minimap;
 mod plugins;
 mod sfx;
 mod showroom;
+mod touch;
 mod track;
 mod ui;
 

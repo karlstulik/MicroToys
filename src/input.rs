@@ -16,17 +16,21 @@ pub struct Merged {
 }
 
 impl Merged {
-    /// Rebuild the merged input from this frame's keyboard and gamepads. `racing` picks the
+    /// Rebuild the merged input from this frame's keyboard, gamepads and touch controls. `racing` picks the
     /// driving layout for the pads (held buttons); otherwise they navigate menus (single presses).
     pub fn update<'a>(
         &mut self,
         real: &ButtonInput<KeyCode>,
         pads: impl Iterator<Item = &'a Gamepad>,
         racing: bool,
+        touch: (&HashSet<KeyCode>, &[KeyCode]),
     ) {
         self.keys.clear();
         let mut held: HashSet<KeyCode> = real.get_pressed().copied().collect();
         let mut taps: Vec<KeyCode> = real.get_just_pressed().copied().collect();
+        // Touch controls (see `touch.rs`) hold and tap keys just like the keyboard.
+        held.extend(touch.0.iter().copied());
+        taps.extend(touch.1.iter().copied());
 
         // WASD mirrors the arrow keys.
         for (from, to) in [
@@ -132,21 +136,21 @@ mod tests {
         let mut real = ButtonInput::default();
         let mut m = Merged::default();
         real.press(KeyCode::KeyW);
-        m.update(&real, std::iter::empty(), true);
+        m.update(&real, std::iter::empty(), true, (&HashSet::new(), &[]));
         assert!(m.keys.pressed(KeyCode::ArrowUp));
         assert!(m.keys.just_pressed(KeyCode::ArrowUp));
         real.clear();
-        m.update(&real, std::iter::empty(), true);
+        m.update(&real, std::iter::empty(), true, (&HashSet::new(), &[]));
         assert!(m.keys.pressed(KeyCode::ArrowUp));
         assert!(!m.keys.just_pressed(KeyCode::ArrowUp));
         real.release(KeyCode::KeyW);
         real.clear();
-        m.update(&real, std::iter::empty(), true);
+        m.update(&real, std::iter::empty(), true, (&HashSet::new(), &[]));
         assert!(!m.keys.pressed(KeyCode::ArrowUp));
         // A key pressed and released within one frame is still seen as just pressed.
         real.press(KeyCode::Enter);
         real.release(KeyCode::Enter);
-        m.update(&real, std::iter::empty(), false);
+        m.update(&real, std::iter::empty(), false, (&HashSet::new(), &[]));
         assert!(m.keys.just_pressed(KeyCode::Enter));
         assert!(!m.keys.pressed(KeyCode::Enter));
     }
