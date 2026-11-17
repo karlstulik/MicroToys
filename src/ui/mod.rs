@@ -124,7 +124,14 @@ pub fn menu_hit(p: Vec2, n: usize) -> Option<usize> {
     })
 }
 
-pub const MENU_ITEMS: [&str; 5] = ["Quick Play", "Career", "Options", "Help", "Quit"];
+pub const MENU_ITEMS: [&str; 6] = [
+    "Quick Play",
+    "Career",
+    "Multiplayer",
+    "Options",
+    "Help",
+    "Quit",
+];
 pub const HELP_LINES: [&str; 6] = [
     "Up / W: gas",
     "Left / Right or A / D: steer",

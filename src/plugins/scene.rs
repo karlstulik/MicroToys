@@ -1,14 +1,14 @@
 //! The main camera and the world meshes: static track parts, per-frame dynamic mesh, view fitting.
 
 use super::Frame;
-use crate::game::{Game, State};
+use crate::game::{Game, Mode, State};
 use crate::gfx::{Color, GMesh, WHITE};
 use crate::minimap::{minimap_image, MiniMap};
 use crate::showroom::ShowCam;
 use crate::track::{self, LAND_H, LAND_W, SCREEN_H, SCREEN_W};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
-use bevy::camera::{OrthographicProjection, Projection, ScalingMode};
+use bevy::camera::{OrthographicProjection, Projection, ScalingMode, Viewport};
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -54,6 +54,13 @@ struct Dynamic {
     alpha: Handle<Mesh>,
 }
 
+/// The second split-screen camera (player 2's view).
+#[derive(Component)]
+pub struct SplitCam;
+
+#[derive(Component)]
+struct SplitDivider;
+
 #[derive(Component)]
 struct TrackPart;
 
@@ -93,7 +100,6 @@ fn setup(
             clear_color: ClearColorConfig::Custom(bevy::color::Color::BLACK),
             ..default()
         },
-        IsDefaultUiCamera,
         Projection::Orthographic(OrthographicProjection {
             near: 0.0,
             far: 10.0,
@@ -107,6 +113,57 @@ fn setup(
         Tonemapping::None,
         DebandDither::Disabled,
         Msaa::Off,
+    ));
+    // Split screen: a second view of the same world, on the right half of the window (player 2).
+    commands.spawn((
+        SplitCam,
+        Camera3d::default(),
+        Camera {
+            order: 1,
+            is_active: false,
+            clear_color: ClearColorConfig::None,
+            ..default()
+        },
+        Projection::Orthographic(OrthographicProjection {
+            near: 0.0,
+            far: 10.0,
+            scaling_mode: ScalingMode::Fixed {
+                width: SCREEN_W / 2.0,
+                height: SCREEN_H,
+            },
+            ..OrthographicProjection::default_3d()
+        }),
+        Transform::from_xyz(SCREEN_W / 2.0, -SCREEN_H / 2.0, 5.0),
+        Tonemapping::None,
+        DebandDither::Disabled,
+        Msaa::Off,
+    ));
+    // The UI has a camera of its own, so it always covers the whole window.
+    commands.spawn((
+        Camera2d,
+        Camera {
+            order: 2,
+            clear_color: ClearColorConfig::None,
+            ..default()
+        },
+        IsDefaultUiCamera,
+        Msaa::Off,
+    ));
+    // The line between the two split-screen views.
+    commands.spawn((
+        SplitDivider,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(50.0),
+            width: Val::Px(4.0),
+            margin: UiRect::left(Val::Px(-2.0)),
+            top: Val::Px(0.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        BackgroundColor(bevy::color::Color::BLACK),
+        Visibility::Hidden,
+        GlobalZIndex(-1),
     ));
 
     // Cars, tracks and dust change every frame, so they live in two meshes that are rewritten.
@@ -191,24 +248,94 @@ fn sync_track(
 /// Zoom of the demo race behind the title screen, which follows its green car.
 const DEMO_ZOOM: f32 = 2.0;
 
+/// What `fit_view` changes on a camera.
+type SplitCamData = (&'static mut Projection, &'static mut Transform, &'static mut Camera);
+
 /// The main game camera, as opposed to the car showcase camera.
-type GameCamera = (With<Camera3d>, Without<ShowCam>);
+type GameCamera = (With<Camera3d>, Without<ShowCam>, Without<SplitCam>);
 
 /// The scene is centred and zoomed so the whole circuit area is always visible; a window with a
 /// different shape shows extra land around it (up to the edge of the land, past which the view
 /// zooms in instead so no empty border ever shows). The UI is scaled to match.
 fn fit_view(
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut proj: Query<(&mut Projection, &mut Transform), GameCamera>,
+    mut proj: Query<(&mut Projection, &mut Transform, &mut Camera), GameCamera>,
+    mut cam2: Query<SplitCamData, (With<SplitCam>, Without<ShowCam>)>,
+    mut divider: Query<&mut Visibility, With<SplitDivider>>,
     mut ui_scale: ResMut<UiScale>,
     mut game: ResMut<Game>,
     time: Res<Time>,
 ) {
-    let (Ok(w), Ok((mut proj, mut tf))) = (windows.single(), proj.single_mut()) else {
+    let (Ok(w), Ok((mut proj, mut tf, mut cam_a))) = (windows.single(), proj.single_mut()) else {
         return;
     };
     if w.width() < 1.0 || w.height() < 1.0 {
         return;
+    }
+    // Split screen: two follow cameras, each on half of the window.
+    let split = game.mode == Mode::Split
+        && game.menu.is_none()
+        && game.cars.len() > 1
+        && matches!(game.state, State::Race | State::Countdown(_));
+    for mut v in &mut divider {
+        *v = if split { Visibility::Visible } else { Visibility::Hidden };
+    }
+    let (pw, ph) = (w.physical_width(), w.physical_height());
+    if split {
+        let Ok((mut proj_b, mut tf_b, mut cam_b)) = cam2.single_mut() else {
+            return;
+        };
+        let half = pw / 2;
+        cam_a.viewport = Some(Viewport {
+            physical_position: UVec2::ZERO,
+            physical_size: UVec2::new(half, ph),
+            ..default()
+        });
+        cam_b.viewport = Some(Viewport {
+            physical_position: UVec2::new(half, 0),
+            physical_size: UVec2::new(pw - half, ph),
+            ..default()
+        });
+        cam_b.is_active = true;
+        // Each view shows less of the map than a full-screen one, so it is zoomed out a little.
+        game.view_zoom += (game.zoom * 0.75 - game.view_zoom) * (1.0 - (-5.0 * time.delta_secs()).exp());
+        let zoom = game.view_zoom.max(1.0);
+        let vh = SCREEN_H / zoom;
+        let vw = vh * (half as f32 / ph as f32);
+        let (land_w, land_h) = (track::LAND_VIEW_W, track::LAND_VIEW_H);
+        let home = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
+        let follow = 1.0 - (-8.0 * time.delta_secs()).exp();
+        let targets = [
+            track::project3(game.cars[0].pos, game.cars[0].z),
+            track::project3(game.cars[1].pos, game.cars[1].z),
+        ];
+        let (c0, c1) = (game.cam, game.cam2);
+        game.cam = c0 + (targets[0] - c0) * follow;
+        game.cam2 = c1 + (targets[1] - c1) * follow;
+        let (mx, my) = (((land_w - vw) / 2.0).max(0.0), ((land_h - vh) / 2.0).max(0.0));
+        for (cam, tf, proj) in [
+            (game.cam, &mut *tf, &mut *proj),
+            (game.cam2, &mut *tf_b, &mut *proj_b),
+        ] {
+            tf.translation.x = cam.x.clamp(home.x - mx, home.x + mx);
+            tf.translation.y = -cam.y.clamp(home.y - my, home.y + my);
+            if let Projection::Orthographic(o) = proj {
+                o.scaling_mode = ScalingMode::Fixed {
+                    width: vw,
+                    height: vh,
+                };
+            }
+        }
+        ui_scale.0 = (w.width() / SCREEN_W).min(w.height() / SCREEN_H);
+        return;
+    }
+    if cam_a.viewport.is_some() {
+        cam_a.viewport = None;
+    }
+    if let Ok((_, _, mut cam_b)) = cam2.single_mut() {
+        if cam_b.is_active {
+            cam_b.is_active = false;
+        }
     }
     let a = w.width() / w.height();
     let (mut vw, mut vh) = ((SCREEN_H * a).max(SCREEN_W), (SCREEN_W / a).max(SCREEN_H));

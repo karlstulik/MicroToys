@@ -605,16 +605,6 @@ impl Personality {
             },
         }
     }
-
-    /// One line about how this driver races, for the start of a race.
-    pub fn blurb(self) -> &'static str {
-        match self {
-            Personality::Steady => "keeps it tidy",
-            Personality::Madman => "brakes late, rams anyone in front",
-            Personality::Hurricane => "smooth, precise, clean racer",
-            Personality::Jammin => "blocks, saves nitro for the last lap",
-        }
-    }
 }
 
 /// What the AI driver does with the controls this frame.
@@ -981,7 +971,10 @@ impl Car {
             let slope = track.slope_at(self.pos, heading).clamp(-0.5, 0.5);
             // A car crawling up a climb (say after a knock) can always pull away in first gear,
             // even on soft ground, rather than sitting stuck on the slope.
-            let hill = if slope > 0.0 {
+            let hill = if slope > 0.0 && track.on_ramp(self.pos, seg) {
+                // A jump ramp must not rob the car of the speed it needs to clear the gap.
+                0.0
+            } else if slope > 0.0 {
                 (1.0 - 0.12 * trac).max(0.0) * (self.speed.max(0.0) / 40.0).min(1.0)
             } else {
                 1.0

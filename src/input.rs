@@ -63,6 +63,11 @@ impl Bindings {
         self.0[set][action] = key;
     }
 
+    /// Only key set `set`, for both sets: other keys with a driving meaning then do nothing.
+    fn single(&self, set: usize) -> Bindings {
+        Bindings([self.0[set]; SETS])
+    }
+
     /// The game-logic keys of every action that some bound key satisfies `down` for.
     fn actions(&self, down: impl Fn(KeyCode) -> bool) -> Vec<KeyCode> {
         let mut out = vec![];
@@ -131,6 +136,10 @@ pub struct Merged {
     pub keys: ButtonInput<KeyCode>,
     /// Left-stick direction (as -1/0/1 per axis) last frame, to turn stick flicks into menu presses.
     stick: IVec2,
+    /// Split screen: player 1 drives with key set 1 only, and set 2 goes to `p2`.
+    pub split: bool,
+    /// Player 2's driving keys (as the canonical keys, like `keys`), filled in while `split` races.
+    pub p2: ButtonInput<KeyCode>,
 }
 
 impl Merged {
@@ -147,7 +156,18 @@ impl Merged {
         self.keys.clear();
         let mut held: HashSet<KeyCode> = real.get_pressed().copied().collect();
         let mut taps: Vec<KeyCode> = real.get_just_pressed().copied().collect();
-        if racing {
+        self.p2.clear();
+        if racing && self.split {
+            // Each player has a key set of their own.
+            binds.single(0).apply(&mut held, &mut taps, real);
+            for (i, &canon) in CANON.iter().enumerate() {
+                if real.pressed(binds.0[1][i]) {
+                    self.p2.press(canon);
+                } else {
+                    self.p2.release(canon);
+                }
+            }
+        } else if racing {
             // The player's own key bindings (WASD stays as the extra key of untouched actions).
             binds.apply(&mut held, &mut taps, real);
         } else {

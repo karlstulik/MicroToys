@@ -10,7 +10,7 @@ pub(super) const MOUND_H_MAX: f32 = 42.0;
 /// trench is `GAP_HALF` either side of the crossing, each ramp is `RAMP_LEN` long and `RAMP_H` high.
 pub(super) const GAP_HALF: f32 = 54.0;
 pub(super) const RAMP_LEN: f32 = 100.0;
-pub(super) const RAMP_H: f32 = 34.0;
+pub(super) const RAMP_H: f32 = 24.0;
 /// A bridge instead lifts the horizontal road onto a flat deck, `BRIDGE_H` above the ground, that
 /// spans `BRIDGE_SPAN` either side of the crossing; the other road runs underneath at ground
 /// level. The deck climbs on and off over `BRIDGE_RAMP`. It crosses exactly one road.
@@ -961,7 +961,10 @@ pub(super) fn build_road(
                 }
                 Cross::Jump => {
                     let u = 1.0 - (ax - GAP_HALF) / RAMP_LEN;
-                    lift[i] = RAMP_H * u.clamp(0.0, 1.0).powf(1.4);
+                    // Eased in at the foot (no kink where it leaves the road), then climbing
+                    // steadily to the lip.
+                    let u = u.clamp(0.0, 1.0);
+                    lift[i] = RAMP_H * u * u * (1.5 - 0.5 * u);
                     h[i] += lift[i];
                 }
                 Cross::Bridge if ax < BRIDGE_SPAN => {

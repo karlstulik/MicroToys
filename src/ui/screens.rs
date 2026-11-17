@@ -10,7 +10,7 @@ use crate::track::SCREEN_W;
 impl Game {
     /// Cup standings table: one row per driver, best first, starting at baseline `y0`.
     pub fn career_table(&self, out: &mut Vec<Hud>, y0: f32) {
-        let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
+        let names = self.car_names();
         let cols = self.car_colors();
         for (row, &car) in self.career.order().iter().enumerate() {
             let s = format!(
@@ -30,7 +30,7 @@ impl Game {
 
     /// Results of the race just finished: one row per car in finishing order, left edge at `x`.
     pub fn race_table(&self, out: &mut Vec<Hud>, x: f32, y0: f32) {
-        let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
+        let names = self.car_names();
         let cols = self.car_colors();
         for (row, &car) in self.race_order.iter().enumerate() {
             let s = format!("{}.  {}", row + 1, names[car]);
@@ -121,6 +121,20 @@ impl Game {
                     size: 36.0,
                     col: YELLOW,
                 }),
+                Page::Multiplayer => {
+                    out.push(Hud::CenterAt {
+                        s: "Multiplayer".into(),
+                        y: 380.0,
+                        size: 36.0,
+                        col: YELLOW,
+                    });
+                    out.push(Hud::CenterAt {
+                        s: "Player 1: arrows, Shift nitro   Player 2: WASD, Right Shift nitro".into(),
+                        y: 540.0,
+                        size: 22.0,
+                        col: WHITE,
+                    });
+                }
                 Page::Career if self.save_exists => {
                     out.push(Hud::CenterAt {
                         s: self.save_info.clone(),
@@ -226,8 +240,30 @@ impl Game {
         } else {
             None
         };
+        let split = self.mode == Mode::Split;
         if matches!(self.state, State::Shop) {
             // The shop draws its own cash display.
+        } else if split {
+            if matches!(self.state, State::Race | State::Countdown(_)) {
+                for i in 0..2 {
+                    let car = &self.cars[i];
+                    let place = order.iter().position(|&c| c == i).map_or(1, |p| p + 1);
+                    out.push(t(
+                        format!(
+                            "P{}  Lap {}/{}  Pos {}/4  Nitro {}",
+                            i + 1,
+                            (car.lap + 1).min(LAPS),
+                            LAPS,
+                            place,
+                            car.nitro_charges().ceil() as u32
+                        ),
+                        10.0 + i as f32 * SCREEN_W / 2.0 + if i == 1 { 8.0 } else { 0.0 },
+                        24.0,
+                        24.0,
+                        WHITE,
+                    ));
+                }
+            }
         } else if let Some(cup) = career_cup {
             let race = (self.career.race + 1).min(CUPS[cup].races);
             out.push(t(
@@ -279,28 +315,23 @@ impl Game {
                     s: format!("{}", c.ceil() as i32),
                     size: 120.0,
                 });
-                // Who you are up against and how they drive, over a dimmed track so it reads.
-                out.push(Hud::Dim(0.6));
-                for (row, (name, _, personality)) in RIVALS.iter().enumerate() {
-                    let col = &self.car_colors()[row + 1];
-                    out.push(Hud::CenterAt {
-                        s: format!("{name}: {}", personality.blurb()),
-                        y: 472.0 + 36.0 * row as f32,
-                        size: 28.0,
-                        col: Color::new(0.0, 0.0, 0.0, 0.85),
-                    });
-                    out.push(Hud::CenterAt {
-                        s: format!("{name}: {}", personality.blurb()),
-                        y: 470.0 + 36.0 * row as f32,
-                        size: 28.0,
-                        col: *col,
-                    });
-                }
             }
             State::Race => {
                 // Driving against the flow of the circuit: laps will not count until they turn.
                 // (it flashes, so it is hard to miss)
-                if player.wrong_way() && (player.wrong_way_t * 3.0) as i32 % 3 != 2 {
+                for i in 0..2.min(self.cars.len()).saturating_mul(split as usize) {
+                    let c = &self.cars[i];
+                    if c.wrong_way() && (c.wrong_way_t * 3.0) as i32 % 3 != 2 {
+                        out.push(t(
+                            format!("P{} WRONG WAY!", i + 1),
+                            20.0 + i as f32 * SCREEN_W / 2.0,
+                            180.0,
+                            40.0,
+                            Color::new(1.0, 0.2, 0.15, 1.0),
+                        ));
+                    }
+                }
+                if !split && player.wrong_way() && (player.wrong_way_t * 3.0) as i32 % 3 != 2 {
                     for (dy, col) in [
                         (3.0, Color::new(0.0, 0.0, 0.0, 0.9)),
                         (0.0, Color::new(1.0, 0.2, 0.15, 1.0)),
@@ -322,12 +353,17 @@ impl Game {
             }
             State::Results => {
                 let by = self.next_btn_y();
+                let winner = self.car_names()[self.race_order.first().copied().unwrap_or(0)];
                 out.push(Hud::Center {
-                    s: format!(
-                        "Finished {}!  +${}",
-                        self.cars[0].place.unwrap_or(4),
-                        self.last_prize
-                    ),
+                    s: if split {
+                        format!("{winner} wins!")
+                    } else {
+                        format!(
+                            "Finished {}!  +${}",
+                            self.cars[0].place.unwrap_or(4),
+                            self.last_prize
+                        )
+                    },
                     size: 48.0,
                 });
                 let last = career_cup.is_some_and(|c| self.career.race >= CUPS[c].races);
@@ -374,7 +410,9 @@ impl Game {
                     });
                     self.race_table(&mut out, SCREEN_W / 2.0 - 100.0, 320.0);
                 }
-                let label = if last {
+                let label = if split {
+                    "Race Again"
+                } else if last {
                     "Cup Results"
                 } else {
                     "Continue to Shop"

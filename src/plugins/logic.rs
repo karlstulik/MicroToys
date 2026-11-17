@@ -2,7 +2,7 @@
 
 use super::touch::TouchInput;
 use super::Frame;
-use crate::game::{Game, State};
+use crate::game::{Game, Mode, State};
 use crate::input;
 use crate::track::{SCREEN_H, SCREEN_W};
 use bevy::prelude::*;
@@ -71,6 +71,7 @@ fn game_update(
         && !game.paused
         && matches!(game.state, State::Race | State::Countdown(_));
     game.captured = keys.get_just_pressed().next().copied();
+    merged.split = game.mode == Mode::Split;
     merged.update(
         &keys,
         pads.iter(),
@@ -78,6 +79,7 @@ fn game_update(
         (&touch.held, &touch.taps),
         &game.binds,
     );
+    game.keys2 = merged.p2.clone();
     if game.update(time.delta_secs().min(0.05), &merged.keys) {
         exit.write(AppExit::Success);
     }

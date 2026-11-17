@@ -54,6 +54,21 @@ fn contrast_paint(body: usize) -> usize {
     }
 }
 
+/// Ease an on/off steering key pair into a progressive steer (see `STEER_RISE`): a tap nudges, a
+/// hold reaches full lock in ~0.3 s, and letting go (or reversing) re-centres faster than it builds.
+fn ease_steer(steer: &mut f32, keys: &ButtonInput<KeyCode>, dt: f32) -> f32 {
+    let target = keys.pressed(KeyCode::ArrowRight) as i32 as f32
+        - keys.pressed(KeyCode::ArrowLeft) as i32 as f32;
+    let rate = if target == 0.0 || target * *steer < 0.0 {
+        STEER_RETURN
+    } else {
+        STEER_RISE
+    };
+    let max_step = rate * dt;
+    *steer += (target - *steer).clamp(-max_step, max_step);
+    *steer
+}
+
 #[derive(Clone, Copy)]
 pub enum State {
     Countdown(f32),
@@ -72,6 +87,8 @@ pub enum State {
 pub enum Mode {
     Quick,
     Career,
+    /// Two players share the keyboard on a split screen (no shop, no career).
+    Split,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -88,6 +105,8 @@ pub enum Page {
     Controls,
     /// Quick play: choose how hard the rivals are.
     Difficulty,
+    /// Multiplayer: the ways to play with a friend.
+    Multiplayer,
     /// Key bindings.
     Help,
 }
@@ -171,6 +190,10 @@ pub struct Game {
     pub zoom: f32,
     /// The player's smoothed steering (-1..=1): keys are on/off, so this eases towards them.
     pub steer_input: f32,
+    /// Split screen: player 2's smoothed steering, keys, and camera centre.
+    pub steer2: f32,
+    pub keys2: ButtonInput<KeyCode>,
+    pub cam2: Vec2,
     /// The zoom actually shown: eases towards `zoom` (or the title-screen demo zoom) so the view
     /// glides in and out instead of jumping.
     pub view_zoom: f32,
@@ -195,6 +218,7 @@ impl Game {
         match self.page {
             Page::Main => MENU_ITEMS.iter().map(|s| s.to_string()).collect(),
             Page::Help => vec!["Back".into()],
+            Page::Multiplayer => vec!["Split Screen".into(), "Back".into()],
             Page::Career if self.save_exists => vec![
                 "Continue Career".into(),
                 "New Career (erases save)".into(),
@@ -301,6 +325,9 @@ impl Game {
             click: false,
             mouse_moved: false,
             steer_input: 0.0,
+            steer2: 0.0,
+            keys2: ButtonInput::default(),
+            cam2: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
             zoom: 2.0, // races start zoomed in half way (range 1..=3)
             view_zoom: 1.0,
             cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
@@ -333,6 +360,24 @@ impl Game {
         self.race_no = 0;
         self.last_prize = 0;
         self.start_race();
+    }
+
+    /// Two players on one screen against two rivals, on stock cars.
+    pub fn new_split(&mut self) {
+        self.track_ready = false;
+        self.mode = Mode::Split;
+        self.menu = None;
+        self.livery = Livery::default();
+        self.tune = Tune::default();
+        self.money = 0;
+        self.race_no = 0;
+        self.last_prize = 0;
+        self.start_race();
+    }
+
+    /// Both humans of a split-screen race have finished.
+    fn split_done(&self) -> bool {
+        self.cars.iter().take(2).all(|c| c.place.is_some())
     }
 
     /// Start a fresh career in the garage, where the player picks their car.
@@ -483,7 +528,7 @@ impl Game {
                     }
                     Page::Options => {
                         self.page = Page::Main;
-                        sel = 2;
+                        sel = 3;
                     }
                     Page::Display => {
                         self.page = Page::Options;
@@ -501,9 +546,13 @@ impl Game {
                         self.page = Page::Main;
                         sel = 0;
                     }
+                    Page::Multiplayer => {
+                        self.page = Page::Main;
+                        sel = 2;
+                    }
                     Page::Help => {
                         self.page = Page::Main;
-                        sel = 3;
+                        sel = 4;
                     }
                 }
             }
@@ -526,7 +575,7 @@ impl Game {
                     }
                     _ => {
                         self.page = Page::Main;
-                        self.menu = Some(2);
+                        self.menu = Some(3);
                     }
                 },
                 Page::Display => {
@@ -564,7 +613,15 @@ impl Game {
                 }
                 Page::Help => {
                     self.page = Page::Main;
-                    self.menu = Some(3);
+                    self.menu = Some(4);
+                }
+                Page::Multiplayer => {
+                    if sel == 0 {
+                        self.new_split();
+                    } else {
+                        self.page = Page::Main;
+                        self.menu = Some(2);
+                    }
                 }
                 Page::Difficulty => {
                     if sel < DIFFICULTIES.len() {
@@ -598,10 +655,14 @@ impl Game {
                         self.menu = Some(0);
                     }
                     2 => {
-                        self.page = Page::Options;
+                        self.page = Page::Multiplayer;
                         self.menu = Some(0);
                     }
                     3 => {
+                        self.page = Page::Options;
+                        self.menu = Some(0);
+                    }
+                    4 => {
                         self.page = Page::Help;
                         self.menu = Some(0);
                     }
@@ -660,7 +721,21 @@ impl Game {
         // Rivals drive the other designs, so nobody shares the player's.
         let other_kinds: Vec<usize> = (0..car::KINDS).filter(|&k| k != self.livery.kind).collect();
         let rival_paints = rival_paints(self.livery.paint);
-        for (i, &(_, _, personality)) in RIVALS.iter().enumerate() {
+        let split = self.mode == Mode::Split && self.menu.is_none();
+        if split {
+            // Player 2 takes the last rival's paint and design; only two rivals race.
+            let paint = rival_paints[2];
+            let mut p2 = Car::new(slot(2), angle, PAINTS[paint].1, true);
+            p2.stripe = RIVAL_STRIPES[2];
+            p2.stripe_color = PAINTS[contrast_paint(paint)].1;
+            p2.logo = RIVAL_LOGOS[2];
+            p2.logo_color = p2.stripe_color;
+            p2.kind = other_kinds[2 % other_kinds.len()];
+            self.tune.apply(&mut p2);
+            self.cars.push(p2);
+        }
+        let rivals = if split { 2 } else { RIVALS.len() };
+        for (i, &(_, _, personality)) in RIVALS.iter().enumerate().take(rivals) {
             // Every rival drives a stock car, exactly as the player's starts out: only how well
             // they drive changes. In a career that follows the cup; quick play follows the chosen
             // difficulty and still toughens up a little each race.
@@ -767,7 +842,9 @@ impl Game {
                     && self.mouse.is_some_and(|p| {
                         in_centered_rect(p, self.next_btn_y(), NEXT_BTN.1, NEXT_BTN.2)
                     });
-                if keys.just_pressed(KeyCode::Enter) || clicked {
+                if (keys.just_pressed(KeyCode::Enter) || clicked) && self.mode == Mode::Split {
+                    self.new_split(); // another race on a new map
+                } else if keys.just_pressed(KeyCode::Enter) || clicked {
                     let cup_done = self.mode == Mode::Career
                         && self
                             .career
@@ -825,9 +902,26 @@ impl Game {
         false
     }
 
+    /// The name of each car in tables, by car index.
+    pub fn car_names(&self) -> [&'static str; 4] {
+        if self.mode == Mode::Split {
+            ["Player 1", "Player 2", RIVALS[0].0, RIVALS[1].0]
+        } else {
+            ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0]
+        }
+    }
+
     /// The colour of each car in tables and the HUD: the player, then the three rivals.
     pub fn car_colors(&self) -> [Color; 4] {
         let r = rival_paints(self.livery.paint);
+        if self.mode == Mode::Split {
+            return [
+                self.livery.color(),
+                PAINTS[r[2]].1,
+                PAINTS[r[0]].1,
+                PAINTS[r[1]].1,
+            ];
+        }
         [
             self.livery.color(),
             PAINTS[r[0]].1,
@@ -1075,50 +1169,56 @@ impl Game {
             (self.zoom * (1.0 + 1.2 * dt * (zin as i32 - zout as i32) as f32)).clamp(1.0, 3.0);
     }
 
+    /// Brake and nitro for human car `i` from its keys (the gas and steering are read in
+    /// `update_race`).
+    fn driver_aids(&mut self, i: usize, dt: f32, keys: &ButtonInput<KeyCode>) {
+        let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        // Nitro burns only while Shift is held, so a quick tap spends just a little.
+        if shift && self.menu.is_none() && self.cars[i].place.is_none() {
+            let fresh =
+                keys.just_pressed(KeyCode::ShiftLeft) || keys.just_pressed(KeyCode::ShiftRight);
+            if self.cars[i].burn_nitro(dt) && fresh {
+                let vol = if i == 0 { 1.0 } else { self.loudness(self.cars[i].pos) };
+                self.sfx.push(sfx::Sfx::Nitro { vol });
+            }
+        }
+        if self.menu.is_none()
+            && self.cars[i].place.is_none()
+            && (keys.pressed(KeyCode::ArrowDown)
+                || keys.pressed(KeyCode::ControlLeft)
+                || keys.pressed(KeyCode::ControlRight))
+        {
+            // Brake while rolling forward; once stopped, keep holding to back up.
+            if self.cars[i].speed > 0.0 {
+                self.cars[i].brake(dt);
+            } else {
+                self.cars[i].reverse(dt);
+            }
+        }
+    }
+
     pub fn update_race(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
         let throttle = if keys.pressed(KeyCode::ArrowUp) {
             1.0
         } else {
             0.0
         };
-        let target = keys.pressed(KeyCode::ArrowRight) as i32 as f32
-            - keys.pressed(KeyCode::ArrowLeft) as i32 as f32;
-        // Ease the on/off keys into a progressive steer: a tap nudges, a hold reaches full lock in
-        // ~0.3 s, and letting go (or reversing) re-centres faster than it builds.
-        let rate = if target == 0.0 || target * self.steer_input < 0.0 {
-            STEER_RETURN
-        } else {
-            STEER_RISE
-        };
-        let max_step = rate * dt;
-        self.steer_input += (target - self.steer_input).clamp(-max_step, max_step);
-        let steer = self.steer_input;
-        // Nitro burns only while Shift is held, so a quick tap spends just a little.
-        let shift = |k: &ButtonInput<KeyCode>| {
-            k.pressed(KeyCode::ShiftLeft) || k.pressed(KeyCode::ShiftRight)
-        };
-        if shift(keys) && self.menu.is_none() && self.cars[0].place.is_none() {
-            let fresh =
-                keys.just_pressed(KeyCode::ShiftLeft) || keys.just_pressed(KeyCode::ShiftRight);
-            if self.cars[0].burn_nitro(dt) && fresh {
-                self.sfx.push(sfx::Sfx::Nitro { vol: 1.0 });
-            }
-        }
+        let steer = ease_steer(&mut self.steer_input, keys, dt);
         let demo = self.menu.is_some();
+        let split = self.mode == Mode::Split && !demo && self.cars.len() > 1;
+        let keys2 = std::mem::take(&mut self.keys2);
+        let throttle2 = if keys2.pressed(KeyCode::ArrowUp) { 1.0 } else { 0.0 };
+        let steer2 = if split {
+            ease_steer(&mut self.steer2, &keys2, dt)
+        } else {
+            0.0
+        };
         self.update_zoom(dt, keys);
-        if !demo
-            && self.cars[0].place.is_none()
-            && (keys.pressed(KeyCode::ArrowDown)
-                || keys.pressed(KeyCode::ControlLeft)
-                || keys.pressed(KeyCode::ControlRight))
-        {
-            // Brake while rolling forward; once stopped, keep holding to back up.
-            if self.cars[0].speed > 0.0 {
-                self.cars[0].brake(dt);
-            } else {
-                self.cars[0].reverse(dt);
-            }
+        self.driver_aids(0, dt, keys);
+        if split {
+            self.driver_aids(1, dt, &keys2);
         }
+        self.keys2 = keys2;
 
         for i in 0..self.cars.len() {
             let auto = self.cars[i].is_player && (demo || self.autopilot); // menu demo / debug autopilot
@@ -1127,7 +1227,11 @@ impl Game {
                 self.cars[i].update(dt, 0.0, 0.0, &self.track);
             } else {
                 let (t, s) = if self.cars[i].is_player && !auto {
-                    (throttle, steer)
+                    if i == 0 {
+                        (throttle, steer)
+                    } else {
+                        (throttle2, steer2)
+                    }
                 } else {
                     let ai = self.cars[i].ai_controls(&self.track, &self.cars);
                     let car = &mut self.cars[i];
@@ -1198,6 +1302,14 @@ impl Game {
             // Keep the background action going: start a new demo race on a new map.
             if self.cars.iter().any(|c| c.place.is_some()) {
                 self.start_race();
+            }
+            return;
+        }
+        if split {
+            if self.split_done() {
+                self.race_order = self.standings();
+                self.last_prize = 0;
+                self.state = State::Results;
             }
             return;
         }
