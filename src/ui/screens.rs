@@ -155,17 +155,17 @@ impl Game {
             };
             let sel = (!ready).then_some(self.split_sel[p]);
             let title = format!("PLAYER {}", p + 1);
-            livery_panel(out, split_panel_x(p), SPLIT_TOP, &title, self.car_colors()[p], l, sel, last);
+            livery_panel(out, split_panel_x(1 - p), SPLIT_TOP, &title, self.car_colors()[p], l, sel, last);
         }
         out.push(Hud::CenterAt {
-            s: "Gas / Brake: choose a row   Steer: change it   Nitro key: ready (P1 also Enter)"
+            s: "Gas / Brake: choose a row   Steer: change it   Nitro key: ready"
                 .into(),
             y: SCREEN_H - 36.0,
             size: 20.0,
             col: LIGHTGRAY,
         });
         out.push(Hud::CenterAt {
-            s: "P1: arrows + Shift   P2: WASD + Right Shift   Esc: back".into(),
+            s: "P1: arrows + Right Shift   P2: WASD + Left Shift   Esc: back".into(),
             y: SCREEN_H - 10.0,
             size: 20.0,
             col: LIGHTGRAY,
@@ -257,7 +257,7 @@ impl Game {
                         col: YELLOW,
                     });
                     out.push(Hud::CenterAt {
-                        s: "Player 1: arrows, Shift nitro   Player 2: WASD, Right Shift nitro".into(),
+                        s: "Player 1: arrows, Right Shift nitro   Player 2: WASD, Left Shift nitro".into(),
                         y: 540.0,
                         size: 22.0,
                         col: WHITE,
@@ -390,7 +390,7 @@ impl Game {
                             place,
                             car.nitro_charges().ceil() as u32
                         ),
-                        10.0 + i as f32 * SCREEN_W / 2.0 + if i == 1 { 8.0 } else { 0.0 },
+                        10.0 + (1 - i) as f32 * SCREEN_W / 2.0 + if i == 0 { 8.0 } else { 0.0 },
                         24.0,
                         24.0,
                         WHITE,
@@ -457,7 +457,7 @@ impl Game {
                     if c.wrong_way() && (c.wrong_way_t * 3.0) as i32 % 3 != 2 {
                         out.push(t(
                             format!("P{} WRONG WAY!", i + 1),
-                            20.0 + i as f32 * SCREEN_W / 2.0,
+                            20.0 + (1 - i) as f32 * SCREEN_W / 2.0,
                             180.0,
                             40.0,
                             Color::new(1.0, 0.2, 0.15, 1.0),

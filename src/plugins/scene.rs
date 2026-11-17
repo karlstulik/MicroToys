@@ -286,22 +286,25 @@ fn fit_view(
             return;
         };
         let half = pw / 2;
+        // Player 1 (arrows) plays on the right half, player 2 (WASD) on the left.
         cam_a.viewport = Some(Viewport {
-            physical_position: UVec2::ZERO,
-            physical_size: UVec2::new(half, ph),
+            physical_position: UVec2::new(half, 0),
+            physical_size: UVec2::new(pw - half, ph),
             ..default()
         });
         cam_b.viewport = Some(Viewport {
-            physical_position: UVec2::new(half, 0),
-            physical_size: UVec2::new(pw - half, ph),
+            physical_position: UVec2::ZERO,
+            physical_size: UVec2::new(half, ph),
             ..default()
         });
         cam_b.is_active = true;
         // Each view shows less of the map than a full-screen one, so it is zoomed out a little.
         game.view_zoom += (game.zoom * 0.75 - game.view_zoom) * (1.0 - (-5.0 * time.delta_secs()).exp());
-        let zoom = game.view_zoom.max(1.0);
-        let vh = SCREEN_H / zoom;
-        let vw = vh * (half as f32 / ph as f32);
+        let ease = 1.0 - (-5.0 * time.delta_secs()).exp();
+        game.view_zoom2 += (game.zoom2 * 0.75 - game.view_zoom2) * ease;
+        let aspect = half as f32 / ph as f32;
+        let (vh, vh2) = (SCREEN_H / game.view_zoom.max(1.0), SCREEN_H / game.view_zoom2.max(1.0));
+        let (vw, vw2) = (vh * aspect, vh2 * aspect);
         let (land_w, land_h) = (track::LAND_VIEW_W, track::LAND_VIEW_H);
         let home = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
         let follow = 1.0 - (-8.0 * time.delta_secs()).exp();
@@ -312,11 +315,11 @@ fn fit_view(
         let (c0, c1) = (game.cam, game.cam2);
         game.cam = c0 + (targets[0] - c0) * follow;
         game.cam2 = c1 + (targets[1] - c1) * follow;
-        let (mx, my) = (((land_w - vw) / 2.0).max(0.0), ((land_h - vh) / 2.0).max(0.0));
-        for (cam, tf, proj) in [
-            (game.cam, &mut *tf, &mut *proj),
-            (game.cam2, &mut *tf_b, &mut *proj_b),
+        for (cam, tf, proj, vw, vh) in [
+            (game.cam, &mut *tf, &mut *proj, vw, vh),
+            (game.cam2, &mut *tf_b, &mut *proj_b, vw2, vh2),
         ] {
+            let (mx, my) = (((land_w - vw) / 2.0).max(0.0), ((land_h - vh) / 2.0).max(0.0));
             tf.translation.x = cam.x.clamp(home.x - mx, home.x + mx);
             tf.translation.y = -cam.y.clamp(home.y - my, home.y + my);
             if let Projection::Orthographic(o) = proj {

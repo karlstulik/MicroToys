@@ -136,7 +136,7 @@ pub const HELP_LINES: [&str; 6] = [
     "Up / W: gas",
     "Left / Right or A / D: steer",
     "Down / S / Ctrl: brake, then reverse",
-    "Shift: nitro   E / Q: zoom   Esc: pause",
+    "Right Shift (arrows) / Left Shift (WASD): nitro   = / - (arrows) or E / Q (WASD): zoom   Esc: pause",
     "Gamepad: A or RT gas, B or LT brake, Y nitro,",
     "stick or d-pad steer, bumpers zoom, Start pause",
 ];

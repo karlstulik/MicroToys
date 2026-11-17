@@ -44,7 +44,17 @@ pub struct Bindings(pub [[KeyCode; 7]; SETS]);
 
 impl Default for Bindings {
     fn default() -> Self {
-        Bindings([CANON, SET2])
+        // Player 1 (arrows, right hand) boosts with Right Shift and zooms with = / -; player 2
+        // (WASD) boosts with Left Shift and zooms with E / Q.
+        let mut set1 = CANON;
+        set1[4] = KeyCode::ShiftRight;
+        set1[5] = KeyCode::Equal;
+        set1[6] = KeyCode::Minus;
+        let mut set2 = SET2;
+        set2[4] = KeyCode::ShiftLeft;
+        set2[5] = KeyCode::KeyE;
+        set2[6] = KeyCode::KeyQ;
+        Bindings([set1, set2])
     }
 }
 
@@ -105,7 +115,7 @@ pub fn key_name(k: KeyCode) -> String {
         KeyCode::ArrowDown => "Down".into(),
         KeyCode::ArrowLeft => "Left".into(),
         KeyCode::ArrowRight => "Right".into(),
-        KeyCode::ShiftLeft => "Shift".into(),
+        KeyCode::ShiftLeft => "Left Shift".into(),
         KeyCode::ShiftRight => "Right Shift".into(),
         KeyCode::ControlLeft | KeyCode::ControlRight => "Ctrl".into(),
         KeyCode::AltLeft | KeyCode::AltRight => "Alt".into(),

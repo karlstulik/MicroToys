@@ -103,7 +103,7 @@ pub fn showroom(
     // Split screen: both players' cars stand side by side, each on its own turntable.
     let pair = matches!(game.state, State::SplitSelect);
     let stands: Vec<(f32, Livery)> = if pair {
-        vec![(-27.0, game.livery), (27.0, game.livery2)]
+        vec![(27.0, game.livery), (-27.0, game.livery2)]
     } else {
         vec![(0.0, game.livery)]
     };

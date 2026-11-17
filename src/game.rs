@@ -96,6 +96,14 @@ fn edit_livery(sel: &mut usize, livery: &mut Livery, keys: &ButtonInput<KeyCode>
     dir
 }
 
+/// One frame of E / Q (or the gamepad bumpers) zooming a race camera in and out (range 1..=3).
+fn zoom_step(zoom: f32, dt: f32, keys: &ButtonInput<KeyCode>) -> f32 {
+    // (Equal / Minus are what the gamepad bumpers are folded into, see `input.rs`.)
+    let zin = keys.pressed(KeyCode::KeyE) || keys.pressed(KeyCode::Equal);
+    let zout = keys.pressed(KeyCode::KeyQ) || keys.pressed(KeyCode::Minus);
+    (zoom * (1.0 + 1.2 * dt * (zin as i32 - zout as i32) as f32)).clamp(1.0, 3.0)
+}
+
 /// Ease an on/off steering key pair into a progressive steer (see `STEER_RISE`): a tap nudges, a
 /// hold reaches full lock in ~0.3 s, and letting go (or reversing) re-centres faster than it builds.
 fn ease_steer(steer: &mut f32, keys: &ButtonInput<KeyCode>, dt: f32) -> f32 {
@@ -232,6 +240,9 @@ pub struct Game {
     pub mouse_moved: bool,
     /// Race camera: zoom factor (1 = whole map) and the view centre in screen pixels.
     pub zoom: f32,
+    /// Split screen: player 2's own zoom (target and eased value shown), kept apart from player 1's.
+    pub zoom2: f32,
+    pub view_zoom2: f32,
     /// The player's smoothed steering (-1..=1): keys are on/off, so this eases towards them.
     pub steer_input: f32,
     /// Split screen: player 2's smoothed steering, keys, and camera centre.
@@ -382,6 +393,8 @@ impl Game {
             split_ready: [false; 2],
             zoom: 2.0, // races start zoomed in half way (range 1..=3)
             view_zoom: 1.0,
+            zoom2: 2.0,
+            view_zoom2: 1.0,
             cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
             sfx: vec![],
             scrape: 0.0,
@@ -447,13 +460,11 @@ impl Game {
         let keys2 = self.keys2.clone();
         for p in 0..2 {
             let k = if p == 0 { keys } else { &keys2 };
-            let confirm = k.just_pressed(KeyCode::ShiftLeft)
-                || (p == 0 && (k.just_pressed(KeyCode::Enter) || k.just_pressed(KeyCode::Space)));
-            if confirm {
+            if k.just_pressed(KeyCode::ShiftLeft) {
                 self.split_ready[p] = !self.split_ready[p];
             } else if !self.split_ready[p] {
                 let livery = if p == 0 { &mut self.livery } else { &mut self.livery2 };
-                let dir = edit_livery(&mut self.split_sel[p], livery, keys, 0);
+                let dir = edit_livery(&mut self.split_sel[p], livery, k, 0);
                 if dir > 0 && self.split_sel[p] == LIVERY_ROWS {
                     self.split_ready[p] = true;
                 }
@@ -914,6 +925,9 @@ impl Game {
             State::Countdown(t) => {
                 // The player can line up the camera before the start.
                 self.update_zoom(dt, keys);
+                if self.mode == Mode::Split {
+                    self.zoom2 = zoom_step(self.zoom2, dt, &self.keys2);
+                }
                 let t = t - dt;
                 self.state = if t <= 0.0 {
                     State::Race
@@ -1230,11 +1244,7 @@ impl Game {
 
     /// E / Q (or the gamepad bumpers) zoom the race camera in and out.
     fn update_zoom(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
-        // (Equal / Minus are what the gamepad bumpers are folded into, see `input.rs`.)
-        let zin = keys.pressed(KeyCode::KeyE) || keys.pressed(KeyCode::Equal);
-        let zout = keys.pressed(KeyCode::KeyQ) || keys.pressed(KeyCode::Minus);
-        self.zoom =
-            (self.zoom * (1.0 + 1.2 * dt * (zin as i32 - zout as i32) as f32)).clamp(1.0, 3.0);
+        self.zoom = zoom_step(self.zoom, dt, keys);
     }
 
     /// Brake and nitro for human car `i` from its keys (the gas and steering are read in
@@ -1284,6 +1294,7 @@ impl Game {
         self.update_zoom(dt, keys);
         self.driver_aids(0, dt, keys);
         if split {
+            self.zoom2 = zoom_step(self.zoom2, dt, &keys2);
             self.driver_aids(1, dt, &keys2);
         }
         self.keys2 = keys2;
