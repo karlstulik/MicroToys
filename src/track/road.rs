@@ -3,7 +3,7 @@
 use super::*;
 
 /// Tallest dirt lump on the road (also the headroom kept above the road so lumps stay on screen).
-pub(super) const MOUND_H_MAX: f32 = 42.0;
+pub(super) const MOUND_H_MAX: f32 = 26.0;
 
 /// Where the circuit crosses itself, the horizontal stretch climbs a ramp, leaps over the other
 /// road (which runs along the floor of a trench) and lands on a matching ramp beyond it. The
@@ -927,7 +927,7 @@ pub(super) fn build_road(
         let off = (rand::gen_range(-0.3f32, 0.3) * hw[i]).clamp(-reach, reach);
         let tangent = vec2(nrm[i].y, -nrm[i].x);
         let rx = rand::gen_range(52.0, 110.0); // long, flowing mounds along the road
-        let hump = rand::gen_range(20.0, 36.0);
+        let hump = rand::gen_range(11.0, 20.0); // low domes: tall humps launched cars too hard
         let waves = if rand::gen_range(0, 2) == 0 {
             0.0
         } else {

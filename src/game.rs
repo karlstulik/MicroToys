@@ -219,6 +219,8 @@ pub struct Game {
     pub track_dist: u32,
     /// Anti-aliasing level (index into `AA_MODES`: off, 2x, 4x), applied to the cameras by `game_update`.
     pub aa: usize,
+    /// V-sync: frames wait for the display refresh (Options > Graphics), applied by `game_update`.
+    pub vsync: bool,
     /// Keyboard keys for the driving actions (Options > Controls).
     pub binds: Bindings,
     /// Controls page: which key set (0 player 1, 1 player 2) the rows show and change.
@@ -303,6 +305,7 @@ impl Game {
             Page::Graphics => vec![
                 format!("Tyre track distance: {}", self.track_dist),
                 format!("Anti-aliasing: {}", AA_MODES[self.aa]),
+                format!("V-sync: {}", if self.vsync { "On" } else { "Off" }),
                 "Back".into(),
             ],
             Page::Controls => {
@@ -378,6 +381,7 @@ impl Game {
             touch: crate::touch::touch_device(),
             track_dist: TRACK_DIST_DEFAULT,
             aa: 0,
+            vsync: true,
             binds: Bindings::default(),
             key_set: 0,
             rebinding: None,
@@ -625,6 +629,12 @@ impl Game {
                     self.aa = (self.aa as i32 + dir).rem_euclid(AA_MODES.len() as i32) as usize;
                 }
             }
+            if self.page == Page::Graphics
+                && sel == 2
+                && (keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::ArrowLeft))
+            {
+                self.vsync = !self.vsync;
+            }
             if keys.just_pressed(KeyCode::Escape) {
                 match self.page {
                     Page::Main => {
@@ -717,6 +727,8 @@ impl Game {
                         self.adjust_track_dist(1);
                     } else if sel == 1 {
                         self.aa = (self.aa + 1) % AA_MODES.len();
+                    } else if sel == 2 {
+                        self.vsync = !self.vsync;
                     } else {
                         self.page = Page::Options;
                         self.menu = Some(1);

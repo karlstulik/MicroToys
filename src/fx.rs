@@ -454,8 +454,9 @@ impl Fx {
                     self.old.push(Mark {
                         a,
                         b,
-                        za: si.h + 0.7,
-                        zb: sj.h + 0.7,
+                        // Follow the lumps and mud humps heaped on the road, not just the road.
+                        za: track.height_on(a, i) + 0.7,
+                        zb: track.height_on(b, j) + 0.7,
                         col: track_colour(surf, alpha),
                         life: 1.0e9,
                         soft,
@@ -883,6 +884,9 @@ impl Fx {
                 } else {
                     (surf, sink_depth(surf))
                 };
+                // On top of a heaped hump of mud or dirt the ground is firm: hardly any sinking.
+                let on_hump = (track.lump_height(car.pos) / 6.0).clamp(0.0, 1.0);
+                depth *= 1.0 - 0.9 * on_hump;
                 if track.in_puddle(car.pos) {
                     // Wading: the car settles until its wheels are under the liquid's surface.
                     let lift = track
@@ -906,7 +910,8 @@ impl Fx {
                     let bury = if mud_patch {
                         ((1.0 - track.mud_firm(car.pos))
                             * (0.25 + 0.75 * track.mud_liquidity(car.pos))
-                            * (0.5 + 0.8 * surge))
+                            * (0.5 + 0.8 * surge)
+                            * (1.0 - on_hump))
                             .clamp(0.0, 1.0)
                     } else if track.puddle_liquid(car.pos) == Some(Liquid::Mud) {
                         (track.puddle_depth(car.pos) * (0.6 + 0.6 * surge)).clamp(0.0, 1.0)

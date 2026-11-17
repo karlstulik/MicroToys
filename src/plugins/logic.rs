@@ -6,7 +6,7 @@ use crate::game::{Game, Mode, State};
 use crate::input;
 use crate::track::{SCREEN_H, SCREEN_W};
 use bevy::prelude::*;
-use bevy::window::{MonitorSelection, PrimaryWindow, VideoModeSelection, WindowMode};
+use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, VideoModeSelection, WindowMode};
 
 pub struct LogicPlugin;
 
@@ -38,6 +38,12 @@ fn game_update(
     for mut m in &mut cams {
         if *m != msaa {
             *m = msaa;
+        }
+    }
+    let present = if game.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+    for mut w in &mut windows {
+        if w.present_mode != present {
+            w.present_mode = present;
         }
     }
     if game.display_dirty {

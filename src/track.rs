@@ -99,7 +99,6 @@ pub struct RoadSample {
     pub nrm: Vec2,
     pub hw: f32,
     pub surface: Surface,
-    pub h: f32,
     /// Sideways offset of the racing line from the road's centre.
     pub line: f32,
 }
@@ -811,10 +810,14 @@ impl Track {
                 nrm: r.nrm[i],
                 hw: r.hw[i],
                 surface: r.surface[i],
-                h: r.h[i],
                 line: r.rut_centre(i),
             })
             .collect()
+    }
+
+    /// Height (pixels) of the lumps and mud humps heaped on the road at `p` (0 on flat road).
+    pub fn lump_height(&self, p: Vec2) -> f32 {
+        self.road.lump_h(p)
     }
 
     /// True if `p` is in a patch of mud on the road.
