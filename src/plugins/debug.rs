@@ -50,7 +50,7 @@ fn shot(mut commands: Commands, cfg: Res<Shot>, mut frame: Local<u32>) {
     }
 }
 
-/// Debug start-ups: MICROTOYS_START=career|menu|help|shop|tune|race|results|cupresults jumps straight to
+/// Debug start-ups: MICROTOYS_START=career|menu|controls|graphics|help|shop|tune|race|results|cupresults jumps straight to
 /// that screen, MICROTOYS_BUY=i replays the purchase animation in the shop, and MICROTOYS_LEVEL=n
 /// gives the player's car every upgrade at level n.
 pub fn apply_debug_start(game: &mut Game) {
@@ -59,6 +59,16 @@ pub fn apply_debug_start(game: &mut Game) {
         Some("help") => {
             game.menu_open = true;
             game.page = Page::Help;
+        }
+        Some("controls") => {
+            game.menu_open = true;
+            game.page = Page::Controls;
+            game.menu = Some(0);
+        }
+        Some("graphics") => {
+            game.menu_open = true;
+            game.page = Page::Graphics;
+            game.menu = Some(0);
         }
         Some("menu") => {
             game.menu_open = true;

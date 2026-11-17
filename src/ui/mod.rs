@@ -103,12 +103,23 @@ pub fn shop_hit(p: Vec2) -> Option<ShopHit> {
 pub const MENU_Y: (f32, f32) = (440.0, 60.0); // first baseline, pitch
 pub const MENU_SIZE: f32 = 44.0;
 
+/// First baseline, pitch and text size for a menu of `n` entries: long lists (the key bindings)
+/// are packed tighter to fit the screen.
+pub fn menu_layout(n: usize) -> (f32, f32, f32) {
+    if n > 6 {
+        (420.0, 40.0, 30.0)
+    } else {
+        (MENU_Y.0, MENU_Y.1, MENU_SIZE)
+    }
+}
+
 /// Which of the `n` menu entries is under the point, if any.
 pub fn menu_hit(p: Vec2, n: usize) -> Option<usize> {
+    let (y0, pitch, size) = menu_layout(n);
     (0..n).find(|&i| {
-        let y = MENU_Y.0 + MENU_Y.1 * i as f32;
-        p.y >= y - MENU_SIZE * 0.8
-            && p.y <= y + MENU_SIZE * 0.3
+        let y = y0 + pitch * i as f32;
+        p.y >= y - size * 0.8
+            && p.y <= y + size * 0.3
             && (p.x - SCREEN_W / 2.0).abs() < 300.0
     })
 }
@@ -164,6 +175,12 @@ pub const STICK_HINTS: [&str; 2] = [
     "Appears under your left thumb wherever you touch",
     "Always in the bottom left corner",
 ];
+/// Options > Graphics: how far (pixels of driving, per car) tyre tracks stay on the road. Lower
+/// is cheaper to draw on slower computers. Adjusted in steps of `TRACK_DIST_STEP`.
+pub const TRACK_DIST_MIN: u32 = 0;
+pub const TRACK_DIST_MAX: u32 = 30000;
+pub const TRACK_DIST_STEP: u32 = 1000;
+pub const TRACK_DIST_DEFAULT: u32 = 12000;
 pub const DISPLAY_MODES: [&str; 3] = ["Windowed", "Borderless Fullscreen", "Exclusive Fullscreen"];
 
 /// What to show on top of the scene.

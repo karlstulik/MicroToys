@@ -70,7 +70,14 @@ fn game_update(
     let racing = game.menu.is_none()
         && !game.paused
         && matches!(game.state, State::Race | State::Countdown(_));
-    merged.update(&keys, pads.iter(), racing, (&touch.held, &touch.taps));
+    game.captured = keys.get_just_pressed().next().copied();
+    merged.update(
+        &keys,
+        pads.iter(),
+        racing,
+        (&touch.held, &touch.taps),
+        &game.binds,
+    );
     if game.update(time.delta_secs().min(0.05), &merged.keys) {
         exit.write(AppExit::Success);
     }

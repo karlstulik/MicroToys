@@ -21,7 +21,7 @@ Debug environment variables (read in `src/main.rs`):
 - `MICROTOYS_PARTS=a,b,..` – fit an option per slot in shop order (engine, tyres, suspension, aero, body, nitro)
 - `MICROTOYS_THEME=<0..4>` – force theme (meadow, racetrack, desert, snow, autumn)
 - `MICROTOYS_CROSS=none|flat|jump|bridge` – force the crossing type (ignored on paved themes)
-- `MICROTOYS_START=career|menu|help|shop|race|results|cupresults`, `MICROTOYS_BUY=<i>`, `MICROTOYS_DIRT=<0..1>`, `MICROTOYS_AUTO=1` (AI drives the player) – jump to a screen / set up a state
+- `MICROTOYS_START=career|menu|controls|graphics|help|shop|race|results|cupresults`, `MICROTOYS_BUY=<i>`, `MICROTOYS_DIRT=<0..1>`, `MICROTOYS_AUTO=1` (AI drives the player) – jump to a screen / set up a state
 
 Use SEED + SHOT to verify visual changes headlessly-ish. Dev profile is `opt-level = 1` (deps at 3), so debug runs are playable.
 

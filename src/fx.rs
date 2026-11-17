@@ -137,16 +137,25 @@ const MAX_SPLATS: usize = 500;
 const MAX_WALL_SMEARS: usize = 400;
 const MAX_WAKES: usize = 700;
 const MAX_PUFFS: usize = 800;
-/// Tyre tracks stay on the road this long (seconds) before fading away.
-const MARK_LIFE: f32 = 60.0;
-/// Tracks fade out over the last few seconds of their life.
+/// Ordinary tyre tracks never time out: they are dropped by distance (see `Fx::mark_cap`).
+const MARK_LIFE: f32 = 1.0e9;
+/// Wet tracks fade out over the last few seconds of their life; the oldest tracks of the
+/// distance limit fade over this share of it.
 const MARK_FADE: f32 = 6.0;
+const MARK_FADE_SHARE: f32 = 0.12;
 /// A new track segment is laid once a wheel has moved this far (keeps a minute of tracks cheap).
 const MARK_STEP: f32 = 10.0;
 const MAX_MARKS: usize = 24000;
 
+/// How far (pixels of driving, per car) tyre tracks are remembered unless the graphics options say otherwise.
+pub const DEFAULT_MARK_DIST: f32 = 12000.0;
+
 /// Dust and tyre tracks.
 pub struct Fx {
+    /// Distance each car's tyre tracks stay on the road, in pixels (Options > Graphics).
+    pub mark_dist: f32,
+    /// Number of cars last updated (the track limit is shared between them).
+    cars_seen: usize,
     puffs: Vec<Puff>,
     marks: VecDeque<Mark>,
     /// Tracks already on the road when the race starts (they never fade or get recycled).
@@ -348,8 +357,15 @@ fn track_colour(s: Surface, alpha: f32) -> Color {
 }
 
 impl Fx {
+    /// How many track segments to keep for `cars` cars (see `mark_dist`).
+    fn mark_cap(&self, cars: usize) -> usize {
+        ((self.mark_dist / MARK_STEP * 2.0) as usize * cars.max(1)).min(MAX_MARKS)
+    }
+
     pub fn new() -> Self {
         Fx {
+            mark_dist: DEFAULT_MARK_DIST,
+            cars_seen: 4,
             puffs: vec![],
             marks: VecDeque::new(),
             old: vec![],
@@ -587,6 +603,13 @@ impl Fx {
     pub fn update(&mut self, dt: f32, cars: &mut [Car], track: &Track) {
         self.clock += dt;
         self.ploughs.clear();
+        // Tracks are remembered by distance: each car's last `mark_dist` pixels of driving
+        // (two wheels, one segment per MARK_STEP), shared out of one queue; the oldest go first.
+        self.cars_seen = cars.len();
+        let mark_cap = self.mark_cap(cars.len());
+        while self.marks.len() > mark_cap {
+            self.marks.pop_front();
+        }
         for p in &mut self.puffs {
             p.life -= dt;
             p.pos += p.vel * dt;
@@ -1161,7 +1184,10 @@ impl Fx {
                     } else {
                         continue;
                     };
-                    if self.marks.len() >= MAX_MARKS {
+                    if mark_cap == 0 {
+                        continue; // tracks switched off in the graphics options
+                    }
+                    while self.marks.len() >= mark_cap {
                         self.marks.pop_front();
                     }
                     self.marks.push_back(Mark {
@@ -1534,11 +1560,20 @@ impl Fx {
                 draw_poly_shaded(out, &[p.0, q.0, q.1, p.1], &[p.2, q.2, q.2, p.2]);
             }
         }
-        for m in self.old.iter().chain(self.marks.iter()) {
+        // The oldest recent tracks fade out before they are dropped by the distance limit.
+        let cap = self.mark_cap(self.cars_seen) as f32;
+        let fade_n = (cap * MARK_FADE_SHARE).max(1.0);
+        let len = self.marks.len();
+        let recent = self.marks.iter().enumerate().map(|(i, m)| {
+            // Segments laid since this one: it is dropped once `cap` newer ones exist.
+            let newer = (len - 1 - i) as f32;
+            (m, ((cap - newer) / fade_n).clamp(0.0, 1.0))
+        });
+        for (m, edge) in self.old.iter().map(|m| (m, 1.0)).chain(recent) {
             let d = m.b - m.a;
             let dir = d.normalize_or_zero();
             let nrm = vec2(-dir.y, dir.x);
-            let fade = (m.life / MARK_FADE).min(1.0);
+            let fade = (m.life / MARK_FADE).min(1.0) * edge;
             let col = Color::new(m.col.r, m.col.g, m.col.b, m.col.a * fade);
             if m.soft < 0.05 {
                 // Hard ground: a thin, crisp line.

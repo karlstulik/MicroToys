@@ -80,9 +80,38 @@ impl Game {
                         col: YELLOW,
                     });
                     out.push(Hud::CenterAt {
-                        s: STICK_HINTS[self.touch_stick].into(),
+                        s: "Player 1 and 2 are two key sets; both drive your car".into(),
+                        y: 836.0,
+                        size: 20.0,
+                        col: WHITE,
+                    });
+                    out.push(Hud::CenterAt {
+                        s: "Enter on a key row, then press the new key (Esc cancels)".into(),
+                        y: 860.0,
+                        size: 20.0,
+                        col: WHITE,
+                    });
+                    if self.touch {
+                        out.push(Hud::CenterAt {
+                            s: STICK_HINTS[self.touch_stick].into(),
+                            y: 884.0,
+                            size: 20.0,
+                            col: WHITE,
+                        });
+                    }
+                }
+                Page::Graphics => {
+                    out.push(Hud::CenterAt {
+                        s: "Graphics".into(),
+                        y: 380.0,
+                        size: 36.0,
+                        col: YELLOW,
+                    });
+                    out.push(Hud::CenterAt {
+                        s: "Pixels of driving each car's tyre tracks stay (Left / Right, 0 = none)"
+                            .into(),
                         y: 590.0,
-                        size: 24.0,
+                        size: 22.0,
                         col: WHITE,
                     });
                 }
@@ -124,6 +153,7 @@ impl Game {
                 }
                 Page::Main => {}
             }
+            let (y0, pitch, size) = menu_layout(items.len());
             for (i, item) in items.iter().enumerate() {
                 let (s, col) = if i == sel {
                     (format!("> {} <", item), WHITE)
@@ -132,8 +162,8 @@ impl Game {
                 };
                 out.push(Hud::CenterAt {
                     s,
-                    y: MENU_Y.0 + MENU_Y.1 * i as f32,
-                    size: MENU_SIZE,
+                    y: y0 + pitch * i as f32,
+                    size,
                     col,
                 });
             }

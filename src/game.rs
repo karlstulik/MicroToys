@@ -3,6 +3,7 @@
 use crate::car::*;
 use crate::career::{Career, CUPS};
 use crate::gfx::{Color, GMesh};
+use crate::input::{self, key_name, Bindings, ACTIONS, SETS};
 use crate::track::{Track, SCREEN_H, SCREEN_W};
 use crate::ui::*;
 use crate::{car, career, fx, sfx};
@@ -81,7 +82,9 @@ pub enum Page {
     Options,
     /// Options > Display: window mode.
     Display,
-    /// Options > Controls: touch joystick style.
+    /// Options > Graphics: settings for slower computers.
+    Graphics,
+    /// Options > Controls: key bindings and touch joystick style.
     Controls,
     /// Quick play: choose how hard the rivals are.
     Difficulty,
@@ -139,6 +142,16 @@ pub struct Game {
     /// Touch controls are in use: shows Options > Controls. Off in a desktop browser until a
     /// finger touches the screen (see `touch::touch_device`).
     pub touch: bool,
+    /// How far tyre tracks are remembered, in pixels of driving per car (Options > Graphics).
+    pub track_dist: u32,
+    /// Keyboard keys for the driving actions (Options > Controls).
+    pub binds: Bindings,
+    /// Controls page: which key set (0 player 1, 1 player 2) the rows show and change.
+    pub key_set: usize,
+    /// Controls page: the action waiting for its new key, if any.
+    pub rebinding: Option<usize>,
+    /// A raw key pressed this frame (before WASD mirroring), for choosing a new binding.
+    pub captured: Option<KeyCode>,
     pub display_dirty: bool,
     /// `track` was made in the shop for the next race, so `start_race` keeps it.
     pub track_ready: bool,
@@ -193,14 +206,35 @@ impl Game {
                 v.push("Back".into());
                 v
             }
-            Page::Options if self.touch => {
-                vec!["Display".into(), "Controls".into(), "Back".into()]
-            }
-            Page::Options => vec!["Display".into(), "Back".into()],
-            Page::Controls => vec![
-                format!("Joystick: {}", STICK_STYLES[self.touch_stick]),
+            Page::Options => vec![
+                "Display".into(),
+                "Graphics".into(),
+                "Controls".into(),
                 "Back".into(),
             ],
+            Page::Graphics => vec![
+                format!("Tyre track distance: {}", self.track_dist),
+                "Back".into(),
+            ],
+            Page::Controls => {
+                let mut v: Vec<String> = vec![format!("Keys: Player {}", self.key_set + 1)];
+                v.extend(ACTIONS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        if self.rebinding == Some(i) {
+                            format!("{name}: press a key...")
+                        } else {
+                            format!("{name}: {}", key_name(self.binds.0[self.key_set][i]))
+                        }
+                    }));
+                v.push("Reset keys".into());
+                if self.touch {
+                    v.push(format!("Joystick: {}", STICK_STYLES[self.touch_stick]));
+                }
+                v.push("Back".into());
+                v
+            }
             Page::Display => {
                 let mut v: Vec<String> = DISPLAY_MODES
                     .iter()
@@ -252,6 +286,11 @@ impl Game {
             display: 0,
             touch_stick: 0,
             touch: crate::touch::touch_device(),
+            track_dist: TRACK_DIST_DEFAULT,
+            binds: Bindings::default(),
+            key_set: 0,
+            rebinding: None,
+            captured: None,
             display_dirty: false,
             shop_sel: 0,
             track_ready: false,
@@ -396,6 +435,19 @@ impl Game {
         let n = self.menu_len();
         let mut sel = sel;
         let mut chosen = false;
+        if let Some(action) = self.rebinding {
+            // Waiting for the new key: Esc or a click cancels, anything else is the binding.
+            if let Some(k) = self.captured.take() {
+                if input::bindable(k) {
+                    self.binds.set(self.key_set, action, k);
+                }
+                self.rebinding = None;
+            } else if self.click {
+                self.rebinding = None;
+            }
+            self.menu = Some(sel);
+            return false;
+        }
         if !self.menu_open {
             // Title screen: any key or a click reveals the menu.
             self.menu_open = self.click || keys.get_just_pressed().any(|k| *k != KeyCode::F5);
@@ -412,6 +464,13 @@ impl Game {
                 sel = (sel + n - 1) % n;
             }
             chosen |= keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+            if self.page == Page::Graphics && sel == 0 {
+                let dir = keys.just_pressed(KeyCode::ArrowRight) as i32
+                    - keys.just_pressed(KeyCode::ArrowLeft) as i32;
+                if dir != 0 {
+                    self.adjust_track_dist(dir);
+                }
+            }
             if keys.just_pressed(KeyCode::Escape) {
                 match self.page {
                     Page::Main => {
@@ -430,9 +489,13 @@ impl Game {
                         self.page = Page::Options;
                         sel = 0;
                     }
-                    Page::Controls => {
+                    Page::Graphics => {
                         self.page = Page::Options;
                         sel = 1;
+                    }
+                    Page::Controls => {
+                        self.page = Page::Options;
+                        sel = 2;
                     }
                     Page::Difficulty => {
                         self.page = Page::Main;
@@ -453,7 +516,11 @@ impl Game {
                         self.page = Page::Display;
                         self.menu = Some(self.display);
                     }
-                    1 if self.touch => {
+                    1 => {
+                        self.page = Page::Graphics;
+                        self.menu = Some(0);
+                    }
+                    2 => {
                         self.page = Page::Controls;
                         self.menu = Some(0);
                     }
@@ -472,8 +539,24 @@ impl Game {
                     }
                 }
                 Page::Controls => {
+                    let reset = ACTIONS.len() + 1;
                     if sel == 0 {
+                        self.key_set = (self.key_set + 1) % SETS;
+                    } else if sel < reset {
+                        self.rebinding = Some(sel - 1);
+                    } else if sel == reset {
+                        self.binds = Bindings::default();
+                    } else if self.touch && sel == reset + 1 {
                         self.touch_stick = (self.touch_stick + 1) % STICK_STYLES.len();
+                    } else {
+                        self.page = Page::Options;
+                        self.menu = Some(2);
+                    }
+                }
+                Page::Graphics => {
+                    if sel == 0 {
+                        // Enter or a click adds a step (wrapping round); Left / Right adjust too.
+                        self.adjust_track_dist(1);
                     } else {
                         self.page = Page::Options;
                         self.menu = Some(1);
@@ -539,6 +622,15 @@ impl Game {
             _ => self.update_race(dt, &ButtonInput::default()),
         }
         false
+    }
+
+    /// Change the tyre-track distance by `steps` (negative lowers it), wrapping past either end.
+    pub fn adjust_track_dist(&mut self, steps: i32) {
+        let n = ((TRACK_DIST_MAX - TRACK_DIST_MIN) / TRACK_DIST_STEP + 1) as i32;
+        let i = ((self.track_dist - TRACK_DIST_MIN) / TRACK_DIST_STEP) as i32;
+        let i = (i + steps).rem_euclid(n) as u32;
+        self.track_dist = TRACK_DIST_MIN + i * TRACK_DIST_STEP;
+        self.fx.mark_dist = self.track_dist as f32;
     }
 
     pub fn start_race(&mut self) {
