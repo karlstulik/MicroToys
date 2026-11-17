@@ -11,8 +11,13 @@ const RATE: u32 = 22_050;
 /// One-off sounds the game logic asks for.
 #[derive(Clone, Copy)]
 pub enum Sfx {
-    /// Car-to-car bump; strength roughly 0..=3+. `vol` is the loudness from distance to the player.
+    /// Knock against a barrier; strength roughly 0..=3+. `vol` is the loudness from distance to the player.
     Crash {
+        strength: f32,
+        vol: f32,
+    },
+    /// Car-to-car knock with a plastic scrape; same scales as `Crash`.
+    Bump {
         strength: f32,
         vol: f32,
     },
@@ -29,6 +34,8 @@ pub struct Sounds {
     engines: [Handle<AudioSource>; 4],
     splash: Handle<AudioSource>,
     crash: Handle<AudioSource>,
+    bump: Handle<AudioSource>,
+    scrape: Handle<AudioSource>,
     nitro: Handle<AudioSource>,
     land: Handle<AudioSource>,
 }
@@ -40,6 +47,10 @@ pub struct Engine(pub usize);
 /// The looping splash of car `0`, audible only while it is in a puddle.
 #[derive(Component)]
 pub struct Puddle(pub usize);
+
+/// The looping scrape heard while cars grind against each other.
+#[derive(Component)]
+pub struct Scrape;
 
 fn wav(samples: &[f32]) -> AudioSource {
     let mut b = Vec::with_capacity(44 + samples.len() * 2);
@@ -152,20 +163,38 @@ fn engine(v: &Voice, seed: u32) -> AudioSource {
     wav(&s)
 }
 
-/// Wet swishing for driving through a puddle: band-passed noise with a slow burble.
+/// Water for driving through a puddle: a soft low-passed wash with little rising bubble blips.
 fn splash() -> AudioSource {
     let mut rng = Noise(0xC0FF_EE11);
-    let n = RATE as usize / 2;
+    let n = RATE as usize;
+    // Bubbles: (start sample, base frequency, length in samples), scattered through the loop.
+    let bubbles: Vec<(usize, f32, usize)> = (0..22)
+        .map(|_| {
+            let at = ((rng.next() * 0.5 + 0.5) * n as f32) as usize;
+            let f = 500.0 + (rng.next() * 0.5 + 0.5) * 1100.0;
+            (at, f, 900 + ((rng.next() * 0.5 + 0.5) * 1200.0) as usize)
+        })
+        .collect();
     let (mut a, mut b) = (0.0, 0.0);
     let mut s: Vec<f32> = (0..n)
         .map(|i| {
             let t = i as f32 / n as f32;
             let x = rng.next();
-            a += (x - a) * 0.5;
-            b += (a - b) * 0.12;
-            let band = a - b;
-            let burble = 0.6 + 0.4 * (TAU * 6.0 * t).sin() * (TAU * 11.0 * t).cos();
-            band * burble * 1.2
+            // Two low-pass stages leave a soft, rushing wash with the harsh hiss removed.
+            a += (x - a) * 0.12;
+            b += (a - b) * 0.2;
+            let swell = 0.65 + 0.35 * (TAU * 3.0 * t).sin() * (TAU * 5.0 * t).cos();
+            let mut out = b * 2.2 * swell;
+            for &(at, f, len) in &bubbles {
+                let k = (i + n - at) % n;
+                if k < len {
+                    let u = k as f32 / len as f32;
+                    // The pitch climbs as the bubble rises, which is what makes it sound wet.
+                    let ph = TAU * f * (u * len as f32 / RATE as f32) * (1.0 + 0.9 * u);
+                    out += ph.sin() * (u * 12.0).min(1.0) * (1.0 - u).powi(2) * 0.16;
+                }
+            }
+            out
         })
         .collect();
     let f = 300.min(n / 4);
@@ -194,18 +223,63 @@ fn crash() -> AudioSource {
     wav(&s)
 }
 
-/// A pure gas-release hiss: high-passed white noise, no tone.
-fn nitro() -> AudioSource {
-    let mut rng = Noise(0x9E37_79B9);
-    let n = (RATE as f32 * 0.9) as usize;
+/// Car-to-car knock: a short, deeper thump (the scrape is a separate loop).
+fn bump() -> AudioSource {
+    let mut rng = Noise(0x2468_ACE1);
+    let n = (RATE as f32 * 0.25) as usize;
     let mut lp = 0.0;
     let s: Vec<f32> = (0..n)
         .map(|i| {
+            let t = i as f32 / RATE as f32;
+            lp += (rng.next() - lp) * 0.3;
+            let knock = (TAU * (75.0 - 150.0 * t).max(32.0) * t).sin();
+            (lp * 0.5 + knock * 0.9) * (-t * 16.0).exp()
+        })
+        .collect();
+    wav(&s)
+}
+
+/// Looping rough plastic scrape: band-passed noise chopped by a gritty stutter.
+/// The stutter frequencies are whole cycles per loop so it repeats cleanly.
+fn scrape() -> AudioSource {
+    let mut rng = Noise(0x0BAD_F00D);
+    let n = RATE as usize / 2;
+    let (mut a, mut b) = (0.0, 0.0);
+    let mut s: Vec<f32> = (0..n)
+        .map(|i| {
             let t = i as f32 / n as f32;
             let x = rng.next();
-            lp += (x - lp) * 0.25;
-            let env = (t * 20.0).min(1.0) * (1.0 - t).powf(0.5);
-            (x - lp) * env * 0.9
+            a += (x - a) * 0.6;
+            b += (a - b) * 0.15;
+            let grit = 0.55 + 0.45 * (TAU * 22.0 * t).sin() * (TAU * 8.0 * t).cos();
+            (a - b) * grit * 1.4
+        })
+        .collect();
+    let f = 300.min(n / 4);
+    for i in 0..f {
+        let t = i as f32 / f as f32;
+        let tail = s[n - f + i];
+        s[i] = s[i] * t + tail * (1.0 - t);
+    }
+    s.truncate(n - f);
+    wav(&s)
+}
+
+/// Boost: a deep, low-passed whoosh over a sub-bass rumble that sags in pitch as it fades.
+fn nitro() -> AudioSource {
+    let mut rng = Noise(0x9E37_79B9);
+    let n = (RATE as f32 * 0.9) as usize;
+    let (mut a, mut b) = (0.0, 0.0);
+    let s: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let secs = i as f32 / RATE as f32;
+            let x = rng.next();
+            a += (x - a) * 0.1;
+            b += (a - b) * 0.25;
+            let env = (t * 12.0).min(1.0) * (1.0 - t).powf(0.7);
+            let rumble = (TAU * (60.0 - 25.0 * t) * secs).sin();
+            (b * 3.0 + rumble * 0.6) * env * 0.9
         })
         .collect();
     wav(&s)
@@ -230,9 +304,16 @@ pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, c
             sources.add(engine(&VOICES[i], 0x51ED_270B ^ (i as u32 * 7919 + 1)))
         }),
         crash: sources.add(crash()),
+        bump: sources.add(bump()),
+        scrape: sources.add(scrape()),
         nitro: sources.add(nitro()),
         land: sources.add(land()),
     };
+    commands.spawn((
+        Scrape,
+        AudioPlayer::new(sounds.scrape.clone()),
+        PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
+    ));
     for i in 0..cars {
         commands.spawn((
             Engine(i),
@@ -254,6 +335,11 @@ pub fn play(commands: &mut Commands, sounds: &Sounds, events: Vec<Sfx>, master: 
         let (src, vol, speed) = match e {
             Sfx::Crash { strength, vol } => (
                 &sounds.crash,
+                (0.05 + 0.06 * strength).min(0.2) * vol,
+                0.9 + 0.1 * strength.min(2.0),
+            ),
+            Sfx::Bump { strength, vol } => (
+                &sounds.bump,
                 (0.05 + 0.06 * strength).min(0.2) * vol,
                 0.9 + 0.1 * strength.min(2.0),
             ),
@@ -282,6 +368,12 @@ pub fn set_engine(sink: &mut AudioSink, speed_frac: f32, loudness: f32) {
 
 pub fn set_splash(sink: &mut AudioSink, speed_frac: f32, loudness: f32) {
     sink.set_speed(0.8 + 0.5 * speed_frac.clamp(0.0, 1.5));
+    sink.set_volume(Volume::Linear(loudness));
+}
+
+/// Scrape loudness follows how recently and hard cars have been rubbing; pitch rises with it.
+pub fn set_scrape(sink: &mut AudioSink, level: f32, loudness: f32) {
+    sink.set_speed(0.85 + 0.3 * level.clamp(0.0, 1.0));
     sink.set_volume(Volume::Linear(loudness));
 }
 

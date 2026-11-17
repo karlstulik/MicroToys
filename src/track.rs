@@ -93,6 +93,17 @@ const BARRIER: f32 = 12.0;
 /// Directions are numbered clockwise on screen: 0 = East, 1 = South, 2 = West, 3 = North.
 const DIRS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
+/// One sample along the road (see `Track::road_samples`).
+pub struct RoadSample {
+    pub pos: Vec2,
+    pub nrm: Vec2,
+    pub hw: f32,
+    pub surface: Surface,
+    pub h: f32,
+    /// Sideways offset of the racing line from the road's centre.
+    pub line: f32,
+}
+
 /// Kinds of road surface. Each has several texture variants and its own handling.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Surface {
@@ -108,9 +119,25 @@ pub enum Surface {
     Ice,
 }
 
+/// What fills a puddle on the road. Decides its look and what it does to a car driving through.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Liquid {
+    /// Clean rain water: splashes and washes the car.
+    Clear,
+    /// Murky brown water on dirt or slush: splashes and stains the car a little.
+    Dirty,
+    /// A pool of liquid mud: thick, dark and cakes the car.
+    Mud,
+    /// A frozen puddle: a hard, glassy sheet with no splash.
+    Ice,
+}
+
 /// Surfaces soft enough to wear wheel ruts.
 pub(super) fn is_rutted(s: Surface) -> bool {
-    matches!(s, Surface::Dirt | Surface::Mud | Surface::SnowDirt | Surface::Slush)
+    matches!(
+        s,
+        Surface::Dirt | Surface::Mud | Surface::SnowDirt | Surface::Slush
+    )
 }
 
 impl Surface {
@@ -339,8 +366,8 @@ impl Layout {
             (path, entries, 0)
         });
         let mut parts: Vec<Part> = entries.iter().map(|e| build_part(&path, e)).collect();
-        let cross = crossing_cell(&path)
-            .map(|c| vec2(c.0 as f32 + 0.5, c.1 as f32 + 0.5) * PIECE as f32);
+        let cross =
+            crossing_cell(&path).map(|c| vec2(c.0 as f32 + 0.5, c.1 as f32 + 0.5) * PIECE as f32);
 
         // The start line goes on a random plain straight along the bottom row of the map (nearest
         // the camera); rotate the loop so it comes first.
@@ -570,7 +597,10 @@ impl Track {
     pub fn constrain(&self, p: Vec2, wall: f32, seg: usize) -> (Vec2, Option<Vec2>) {
         // Inside the crossing itself there are no barriers: cars can go any way.
         if !self.road.bridge
-            && self.road.cross.is_some_and(|x| (p - x).abs().max_element() < 66.0)
+            && self
+                .road
+                .cross
+                .is_some_and(|x| (p - x).abs().max_element() < 66.0)
         {
             return (p, None);
         }
@@ -622,17 +652,20 @@ impl Track {
         d <= self.half_width * self.road.hw_at(i, t) / ROAD_HALF
     }
 
-    /// How deep in a wheel rut `p` is (0..1): loose dirt and mud roads wear grooves along the
-    /// racing line, where the ground is firmest and cars go fastest.
-    pub fn rut_at(&self, p: Vec2) -> f32 {
-        let (_, q, i, t) = self.nearest(p);
-        let n = self.road.n();
-        let surf = self.road.surface[if t < 0.5 { i } else { (i + 1) % n }];
-        if !is_rutted(surf) {
-            return 0.0;
-        }
-        let signed = (p - q).dot(self.road.lerp_nrm(i, t));
-        self.road.rut_profile(i, t, signed).max(0.0)
+    /// The road sampled along its length, with the racing line's sideways offset, for laying the
+    /// wheel tracks that earlier cars left before the race.
+    pub fn road_samples(&self) -> Vec<RoadSample> {
+        let r = &self.road;
+        (0..r.n())
+            .map(|i| RoadSample {
+                pos: r.pos[i],
+                nrm: r.nrm[i],
+                hw: r.hw[i],
+                surface: r.surface[i],
+                h: r.h[i],
+                line: r.rut_centre(i),
+            })
+            .collect()
     }
 
     /// True if `p` is in a patch of mud on the road.
@@ -643,6 +676,35 @@ impl Track {
     /// True if `p` is in a puddle on the road.
     pub fn in_puddle(&self, p: Vec2) -> bool {
         self.road.puddle_at(p).is_some()
+    }
+
+    /// 0..1: how deep the liquid is at `p` (0 outside puddles and at their thin, shallow rims).
+    pub fn puddle_depth(&self, p: Vec2) -> f32 {
+        self.road.puddle_depth(p)
+    }
+
+    /// 0..1: how liquid the mud at `p` is (0 = thick and stodgy, 1 = soupy; 0 outside mud).
+    pub fn mud_liquidity(&self, p: Vec2) -> f32 {
+        self.road.mud_liquidity(p)
+    }
+
+    /// The barrier face next to `p` (a car on road segment `seg`): the point on its surface at
+    /// road level, the unit vector pointing out through the wall, and the road height there.
+    pub fn wall_face(&self, p: Vec2, seg: usize) -> (Vec2, Vec2, f32) {
+        let (_, q, i, t) = self.nearest_on(p, seg);
+        let out = (p - q).normalize_or_zero();
+        let out = if out == Vec2::ZERO {
+            self.road.lerp_nrm(i, t)
+        } else {
+            out
+        };
+        let face = q + out * (self.road.hw_at(i, t) - 0.4);
+        (face, out, self.road.lerp_h(i, t))
+    }
+
+    /// What the puddle at `p` is filled with, if `p` is in one (frozen puddles do not count).
+    pub fn puddle_liquid(&self, p: Vec2) -> Option<Liquid> {
+        self.road.puddle_kind(p)
     }
 
     /// Height of the water surface if `p` is in a puddle.
@@ -797,8 +859,14 @@ mod tests {
                 );
             }
         }
-        assert!(crossings >= 5, "only {crossings} of 150 maps cross themselves");
-        assert!(crossings < 60, "{crossings} of 150 maps cross themselves: too common");
+        assert!(
+            crossings >= 5,
+            "only {crossings} of 150 maps cross themselves"
+        );
+        assert!(
+            crossings < 60,
+            "{crossings} of 150 maps cross themselves: too common"
+        );
     }
 
     /// A figure-8 map has exactly one crossing, with a trench in the horizontal road and ramps
@@ -817,11 +885,17 @@ mod tests {
                 if r.bridge {
                     continue;
                 }
-                assert!(r.lift.iter().all(|&l| l == 0.0), "seed {seed}: ramp without a trench");
+                assert!(
+                    r.lift.iter().all(|&l| l == 0.0),
+                    "seed {seed}: ramp without a trench"
+                );
                 continue;
             }
             crossings += 1;
-            assert!(!THEMES[layout.theme].paved, "seed {seed}: ramp on a paved circuit");
+            assert!(
+                !THEMES[layout.theme].paved,
+                "seed {seed}: ramp on a paved circuit"
+            );
             let hub = (0..n).filter(|&i| r.gap[i]).collect::<Vec<_>>();
             let mid = hub[hub.len() / 2];
             // The road below passes through the middle of the trench at the trench floor height.
@@ -837,8 +911,14 @@ mod tests {
             let top = r.lift.iter().copied().fold(0.0, f32::max);
             assert!(top > RAMP_H * 0.9, "seed {seed}: ramps only {top} high");
         }
-        assert!(crossings >= 3, "only {crossings} of 150 maps have a jump ramp");
-        assert!(crossings < 50, "{crossings} of 150 maps have a jump ramp: too common");
+        assert!(
+            crossings >= 3,
+            "only {crossings} of 150 maps have a jump ramp"
+        );
+        assert!(
+            crossings < 50,
+            "{crossings} of 150 maps have a jump ramp: too common"
+        );
     }
 
     /// A bridge carries the horizontal road level over the other road, which stays on the ground;
@@ -856,7 +936,10 @@ mod tests {
             }
             bridges += 1;
             let n = r.n();
-            assert!(r.gap.iter().all(|&g| !g), "seed {seed}: bridge with a trench");
+            assert!(
+                r.gap.iter().all(|&g| !g),
+                "seed {seed}: bridge with a trench"
+            );
             let deck: Vec<usize> = (0..n).filter(|&i| r.span[i] > 0.0).collect();
             assert!(!deck.is_empty(), "seed {seed}: bridge without a deck");
             for &i in &deck {
@@ -871,24 +954,39 @@ mod tests {
                 // ...is level ground, a full deck-height beneath it, and only ever one road.
                 for &k in &below {
                     let clearance = r.h[i] - r.h[k];
-                    assert!(clearance > BRIDGE_H * 0.8, "seed {seed}: only {clearance} clearance");
+                    assert!(
+                        clearance > BRIDGE_H * 0.8,
+                        "seed {seed}: only {clearance} clearance"
+                    );
                 }
                 let mut runs = 0;
                 for w in below.windows(2) {
                     runs += usize::from(w[1] - w[0] > 1);
                 }
-                assert!(runs == 0, "seed {seed}: deck passes over more than one road");
+                assert!(
+                    runs == 0,
+                    "seed {seed}: deck passes over more than one road"
+                );
             }
             // The deck is level and the ramps are not steeper than the road elsewhere.
             let top = r.lift.iter().copied().fold(0.0, f32::max);
-            assert!((top - BRIDGE_H).abs() < 0.01, "seed {seed}: deck {top} high");
+            assert!(
+                (top - BRIDGE_H).abs() < 0.01,
+                "seed {seed}: deck {top} high"
+            );
             for i in 0..n {
                 let j = (i + 1) % n;
-                assert!((r.lift[j] - r.lift[i]).abs() < 0.5 * STEP, "seed {seed}: ramp too steep");
+                assert!(
+                    (r.lift[j] - r.lift[i]).abs() < 0.5 * STEP,
+                    "seed {seed}: ramp too steep"
+                );
             }
         }
         assert!(bridges >= 3, "only {bridges} of 300 maps have a bridge");
-        assert!(bridges < 60, "{bridges} of 300 maps have a bridge: too common");
+        assert!(
+            bridges < 60,
+            "{bridges} of 300 maps have a bridge: too common"
+        );
     }
 
     /// Cars stay on their own level at a bridge: one on the deck is not switched onto the road
@@ -912,7 +1010,10 @@ mod tests {
             // Heading along the road below, standing over it.
             let seg = tr.follow(r.pos[i], Some(i), vec2(0.0, 1.0));
             let gap = (seg as i32 - i as i32).unsigned_abs() as usize;
-            assert!(gap.min(n - gap) < 20, "seed {seed}: car switched roads on the bridge");
+            assert!(
+                gap.min(n - gap) < 20,
+                "seed {seed}: car switched roads on the bridge"
+            );
             // The barriers still hold it in on the deck.
             let (_, hit) = tr.constrain(r.pos[i] + vec2(0.0, 200.0), 50.0, i);
             assert!(hit.is_some(), "seed {seed}: no barrier on the deck");
@@ -942,16 +1043,28 @@ mod tests {
             let side = r.pit_side[mid];
             let at = |s: f32| r.pos[mid] + r.nrm[mid] * side * s;
             // Lane side of the wall: free. Road side: stopped at the wall. Far side: normal barrier.
-            assert!(t.constrain(at(120.0), 40.0, mid).1.is_none(), "seed {seed}: lane blocked");
-            assert!(t.constrain(at(88.0), 40.0, mid).1.is_some(), "seed {seed}: wall missing");
-            assert!(t.constrain(at(-60.0), 40.0, mid).1.is_some(), "seed {seed}: far barrier");
+            assert!(
+                t.constrain(at(120.0), 40.0, mid).1.is_none(),
+                "seed {seed}: lane blocked"
+            );
+            assert!(
+                t.constrain(at(88.0), 40.0, mid).1.is_some(),
+                "seed {seed}: wall missing"
+            );
+            assert!(
+                t.constrain(at(-60.0), 40.0, mid).1.is_some(),
+                "seed {seed}: far barrier"
+            );
             // At the ends the lane opens onto the road.
             let end = (0..r.n())
                 .find(|&i| r.pit_side[i] != 0.0 && !r.pit_wall[i] && r.pit_out[i] > 135.0)
                 .unwrap();
             let s = r.pit_side[end];
             let p = r.pos[end] + r.nrm[end] * s * 95.0;
-            assert!(t.constrain(p, 40.0, end).1.is_none(), "seed {seed}: no way into the pits");
+            assert!(
+                t.constrain(p, 40.0, end).1.is_none(),
+                "seed {seed}: no way into the pits"
+            );
         }
         assert!(found > 0, "no pit straight in 30 maps");
     }

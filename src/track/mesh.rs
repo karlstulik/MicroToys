@@ -259,7 +259,12 @@ pub(super) fn build_road_meshes(
             let (hx, hy) = (BRIDGE_SPAN + d, ROAD_HALF + BARRIER);
             let corner = |sx: f32, sy: f32| vec3(x.x + sx * hx + d, x.y + sy * hy + d, floor);
             water.poly(
-                &[corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
+                &[
+                    corner(-1.0, -1.0),
+                    corner(1.0, -1.0),
+                    corner(1.0, 1.0),
+                    corner(-1.0, 1.0),
+                ],
                 Color::new(0.0, 0.0, 0.0, 0.55),
             );
         }
@@ -276,12 +281,8 @@ pub(super) fn build_road_meshes(
             let b = -l.hw + 2.0 * l.hw * bi as f32 / ACROSS as f32;
             let p = l.c + l.dir * a + side * b;
             let (_, seg, t) = road.nearest(p);
-            let q = road.pos[seg] + (road.pos[(seg + 1) % n] - road.pos[seg]) * t;
-            let signed = (p - q).dot(road.lerp_nrm(seg, t));
             let hgt = l.height_at(p);
-            // Ruts are cut into the heap, fading out towards its sides and its foot.
-            let rut = road.rut_profile(seg, t, signed).max(0.0) * (hgt / l.h).min(1.0);
-            (vec3(p.x, p.y, road.lerp_h(seg, t) + hgt - 1.8 * rut + 0.4), rut)
+            (vec3(p.x, p.y, road.lerp_h(seg, t) + hgt + 0.4), 0.0f32)
         };
         for w in along.windows(2) {
             for bi in 0..ACROSS {
@@ -325,7 +326,12 @@ pub(super) fn build_road_meshes(
                     let lit = shade((q[2] - q[0]).cross(q[1] - q[0]));
                     textured.poly(&q, Color::new(lit, lit, lit, 1.0));
                 } else {
-                    let q = [vert(ring, s), vert(ring, s2), vert(ring + 1, s2), vert(ring + 1, s)];
+                    let q = [
+                        vert(ring, s),
+                        vert(ring, s2),
+                        vert(ring + 1, s2),
+                        vert(ring + 1, s),
+                    ];
                     let lit = shade((q[3] - q[0]).cross(q[1] - q[0]));
                     textured.poly(&q, Color::new(lit, lit, lit, 1.0));
                 }
@@ -344,15 +350,69 @@ pub(super) fn build_road_meshes(
                 vec3(p.x, p.y, u.z)
             })
             .collect();
-        water.poly(
-            &ring,
-            Color::new(
-                th.water.0 + 0.05,
-                th.water.1 + 0.05,
-                th.water.2 + 0.05,
-                0.78,
+        // Each liquid has its own colour and opacity: clean water is clear and bright, dirty
+        // water murky brown, mud thick and dark, ice a pale glassy sheet.
+        let col = match u.kind {
+            Liquid::Clear => Color::new(
+                th.water.0 + 0.1,
+                th.water.1 + 0.12,
+                th.water.2 + 0.1,
+                0.6,
             ),
-        );
+            Liquid::Dirty => Color::new(0.45, 0.35, 0.22, 0.86),
+            Liquid::Mud => Color::new(0.26, 0.17, 0.09, 0.96),
+            Liquid::Ice => Color::new(0.74, 0.88, 0.97, 0.92),
+        };
+        // Depth: a shallow film lets the road show through; the pool also shoals towards its
+        // rim, so it is drawn as nested rings whose opacity builds up towards the middle (the
+        // liquid thins out to nothing where the road turns solid again). Ice is a solid sheet.
+        let dp = if u.kind == Liquid::Ice {
+            1.0
+        } else {
+            0.3 + 0.7 * u.depth
+        };
+        let shrunk = |s: f32, dz: f32| -> Vec<Vec3> {
+            ring.iter()
+                .map(|p| {
+                    vec3(
+                        u.c.x + (p.x - u.c.x) * s,
+                        u.c.y + (p.y - u.c.y) * s,
+                        p.z + dz,
+                    )
+                })
+                .collect()
+        };
+        let layer = |a: f32| Color::new(col.r, col.g, col.b, (col.a * dp * a).min(1.0));
+        if u.kind == Liquid::Ice {
+            water.poly(&ring, col);
+        } else {
+            water.poly(&ring, layer(0.4));
+            water.poly(&shrunk(0.78, 0.03), layer(0.4));
+            water.poly(&shrunk(0.55, 0.06), layer(0.45));
+            water.poly(&shrunk(0.3, 0.09), layer(0.45));
+        }
+        // A lighter patch gives the surface a sheen (for ice a frosty centre, for mud a wet gloss).
+        let (shine, shrink) = match u.kind {
+            Liquid::Clear => (Color::new(0.85, 0.95, 1.0, 0.3 * dp), 0.5),
+            Liquid::Dirty => (Color::new(0.62, 0.5, 0.34, 0.3 * dp), 0.5),
+            Liquid::Mud => (Color::new(0.42, 0.29, 0.17, 0.4 * dp), 0.45),
+            Liquid::Ice => (Color::new(0.95, 0.99, 1.0, 0.55), 0.6),
+        };
+        water.poly(&shrunk(shrink, 0.12), shine);
+        // Cracks across a frozen puddle.
+        if u.kind == Liquid::Ice {
+            for v in 0..4 {
+                let a = (v as f32 + hash01(k * 17 + v, 3)) * std::f32::consts::FRAC_PI_2;
+                let (c, s) = (a.cos(), a.sin());
+                let (w, l) = (0.9, 0.85);
+                let p0 = u.c - (u.dir * c * u.rx + side * s * u.ry) * l;
+                let p1 = u.c + (u.dir * c * u.rx + side * s * u.ry) * l;
+                let n = vec2(-(p1 - p0).y, (p1 - p0).x).normalize_or_zero() * w;
+                let q = [p0 + n, p1 + n, p1 - n, p0 - n];
+                let crack: Vec<Vec3> = q.iter().map(|p| vec3(p.x, p.y, u.z + 0.15)).collect();
+                water.poly(&crack, Color::new(0.98, 1.0, 1.0, 0.6));
+            }
+        }
     }
 }
 

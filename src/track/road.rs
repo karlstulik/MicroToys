@@ -27,23 +27,6 @@ pub(super) enum Cross {
     /// One road passes over the other on a bridge.
     Bridge,
 }
-/// Wheel ruts: distance of each groove from the racing line, and its half-width (pixels).
-pub(super) const RUT_SEP: f32 = 8.0;
-pub(super) const RUT_W: f32 = 3.2;
-/// How many different drivers' lines are worn into the road.
-const RUT_TRACKS: u32 = 9;
-
-/// Stable pseudo-random number 0..1 for rut line `k` and purpose `q`.
-fn rut_hash(k: u32, q: u32) -> f32 {
-    let mut x = k.wrapping_mul(0x9E37_79B1) ^ q.wrapping_mul(0x85EB_CA6B) ^ 0x1234_5678;
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x2C1B_3C6D);
-    x ^= x >> 12;
-    x = x.wrapping_mul(0x297A_2D39);
-    x ^= x >> 15;
-    (x & 0xFFFF) as f32 / 65535.0
-}
-use std::f32::consts::TAU;
 /// Lumps, puddles and mud keep this far from a crossing.
 const CROSS_CLEAR: f32 = 240.0;
 
@@ -94,6 +77,11 @@ pub(super) struct Puddle {
     pub(super) hump: f32,
     /// Number of crests of a wavy mound along the road (0 = a single smooth dome).
     pub(super) waves: f32,
+    /// What fills it.
+    pub(super) kind: Liquid,
+    /// 0..1. For a puddle: how deep it is in the middle (most are shallow films). For a mud
+    /// patch: how liquid the mud is (1 = soupy and splashy, 0 = thick and stodgy).
+    pub(super) depth: f32,
 }
 /// Spacing of the road's sample points (pixels).
 pub(super) const STEP: f32 = 8.0;
@@ -218,16 +206,48 @@ impl Road {
 
     /// Water surface height if `p` is in a puddle.
     pub(super) fn puddle_at(&self, p: Vec2) -> Option<f32> {
+        self.liquid_at(p).map(|u| u.z)
+    }
+
+    /// The liquid puddle containing `p` (a frozen one is just slick road, not a puddle).
+    fn liquid_at(&self, p: Vec2) -> Option<&Puddle> {
         self.puddles
             .iter()
-            .find(|u| Self::puddle_d2(u, p) < 1.0)
-            .map(|u| u.z)
+            .find(|u| u.kind != Liquid::Ice && Self::puddle_d2(u, p) < 1.0)
+    }
+
+    /// How deep the liquid is at `p`, 0..1: the puddle's own depth, fading to nothing towards its
+    /// rim where it turns back into solid road.
+    pub(super) fn puddle_depth(&self, p: Vec2) -> f32 {
+        self.liquid_at(p).map_or(0.0, |u| {
+            let t = ((1.0 - Self::puddle_d2(u, p)) / 0.55).clamp(0.0, 1.0);
+            u.depth * t * t * (3.0 - 2.0 * t)
+        })
+    }
+
+    /// How liquid the mud at `p` is (0 = thick, 1 = soupy); 0 outside a patch.
+    pub(super) fn mud_liquidity(&self, p: Vec2) -> f32 {
+        self.mud
+            .iter()
+            .filter(|u| u.waves <= 0.0 && Self::puddle_d2(u, p) < 1.0)
+            .map(|u| {
+                let t = ((1.2 - Self::puddle_d2(u, p)) / 0.6).clamp(0.0, 1.0);
+                u.depth * t
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// What fills the puddle at `p`.
+    pub(super) fn puddle_kind(&self, p: Vec2) -> Option<Liquid> {
+        self.liquid_at(p).map(|u| u.kind)
     }
 
     /// True if `p` is in a patch of mud.
     pub(super) fn in_mud(&self, p: Vec2) -> bool {
         // Wavy mounds are only bumps to drive over: they neither slow cars nor get avoided.
-        self.mud.iter().any(|u| u.waves <= 0.0 && Self::puddle_d2(u, p) < 1.0)
+        self.mud
+            .iter()
+            .any(|u| u.waves <= 0.0 && Self::puddle_d2(u, p) < 1.0)
     }
 
     /// Sideways position of the racing line at sample `i`: the road's centre on straights,
@@ -244,50 +264,6 @@ impl Road {
         (b / 0.05).clamp(-1.0, 1.0) * 0.35 * self.hw[i]
     }
 
-    /// Wheel ruts worn by hundreds of cars: the racing line is the deepest, and many other
-    /// pairs of grooves wander across the road at different offsets, appearing and fading out
-    /// along the way. `signed` is the sideways offset from the centre line at segment `i`,
-    /// fraction `t`. Returns 1 at the bottom of a groove, fading to 0 at its edge, and -1..0 on
-    /// the raised lip beside it.
-    pub(super) fn rut_profile(&self, i: usize, t: f32, signed: f32) -> f32 {
-        let n = self.n();
-        let s = i as f32 + t;
-        let hw = self.hw[i];
-        let c = self.rut_centre(i) * (1.0 - t) + self.rut_centre((i + 1) % n) * t;
-        let (mut deep, mut lip) = (0.0f32, 0.0f32);
-        for k in 0..RUT_TRACKS {
-            let h = |q: u32| rut_hash(k, q);
-            let (base, weight) = if k == 0 {
-                (c, 1.0)
-            } else {
-                // Another driver's line: its own place on the road, weaving gently, and only
-                // present for part of the lap.
-                let fade = 0.5 + 0.5 * (s * (0.02 + 0.05 * h(1)) + TAU * h(2)).sin();
-                let on = ((fade - 0.35) / 0.3).clamp(0.0, 1.0);
-                let wander = (s * (0.06 + 0.12 * h(3)) + TAU * h(4)).sin() * (6.0 + 14.0 * h(5));
-                (
-                    (h(0) * 2.0 - 1.0) * 0.7 * hw + wander + 0.3 * c,
-                    on * (0.45 + 0.5 * h(6)),
-                )
-            };
-            if weight <= 0.0 {
-                continue;
-            }
-            let sep = RUT_SEP * (0.9 + 0.25 * h(7));
-            let u = ((signed - base).abs() - sep).abs();
-            if u < RUT_W {
-                deep = deep.max(weight * ease(1.0 - u / RUT_W));
-            } else if u < RUT_W + 2.0 {
-                lip = lip.max(weight * (1.0 - (u - RUT_W) / 2.0));
-            }
-        }
-        if deep > 0.02 {
-            deep
-        } else {
-            -0.5 * lip
-        }
-    }
-
     /// How muddy the road is at `p`: 1 in a patch, fading out over its ragged rim.
     pub(super) fn mud_at(&self, p: Vec2) -> f32 {
         self.mud
@@ -301,6 +277,7 @@ impl Road {
     pub(super) fn wetness(&self, p: Vec2) -> f32 {
         self.puddles
             .iter()
+            .filter(|u| u.kind != Liquid::Ice)
             .map(|u| ((4.0 - Self::puddle_d2(u, p)) / 3.0).clamp(0.0, 1.0))
             .fold(0.0, f32::max)
     }
@@ -530,7 +507,11 @@ pub(super) fn build_road(
             })
             .collect()
     });
-    let hub = |set: &[usize], x: Vec2| set.iter().copied().min_by(|&a, &b| near(a, x).total_cmp(&near(b, x)));
+    let hub = |set: &[usize], x: Vec2| {
+        set.iter()
+            .copied()
+            .min_by(|&a, &b| near(a, x).total_cmp(&near(b, x)))
+    };
     let hubs = cross.and_then(|x| Some((hub(&over, x)?, hub(&under, x)?)));
     if let (Some(x), Some((ia, ib))) = (cross, hubs) {
         let floor = 0.5 * (h[ia] + h[ib]);
@@ -649,6 +630,7 @@ pub(super) fn build_road(
     //       sometimes round). Only on long straight, horizontal dirt stretches (never on
     //       tarmac, corners or vertical roads), often several in a row.
     let loose = |k: usize| matches!(parts[part[k]].surface, Surface::Dirt | Surface::Mud);
+    let unpaved = |k: usize| !parts[part[k]].surface.is_paved();
     let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
     let by_crossing = |i: usize| cross.is_some_and(|x| pos[i].distance(x) < CROSS_CLEAR);
     let straight_run = |i: usize| {
@@ -724,7 +706,10 @@ pub(super) fn build_road(
     if !chains.is_empty() {
         let chain = &chains[rand::gen_range(0, chains.len())];
         let span = ((chain.len() - 1) * CHAIN_GAP) as f32;
-        wide_span = Some(((chain[0].0 as f32 + span / 2.0) % n as f32, span / 2.0 + 6.0));
+        wide_span = Some((
+            (chain[0].0 as f32 + span / 2.0) % n as f32,
+            span / 2.0 + 6.0,
+        ));
     }
     let wide_amp = rand::gen_range(0.4f32, 0.55);
     let hw: Vec<f32> = (0..n)
@@ -779,7 +764,8 @@ pub(super) fn build_road(
         {
             continue;
         }
-        if !(loose(i) && loose((i + 12) % n) && loose((i + n - 12) % n)) {
+        // Puddles gather on any unpaved stretch: dirt, mud, sand, snow, slush.
+        if !(unpaved(i) && unpaved((i + 12) % n) && unpaved((i + n - 12) % n)) {
             continue;
         }
         if starts.iter().any(|&s| gap(i, s) < 24) || centres.iter().any(|&c| gap(i, c) < 28) {
@@ -802,6 +788,34 @@ pub(super) fn build_road(
             };
             h[idx] += (zc - h[idx]) * w;
         }
+        // What the pool holds depends on the ground it lies on.
+        let roll = rand::gen_range(0, 10);
+        let kind = match parts[part[i]].surface {
+            Surface::Mud => Liquid::Mud,
+            Surface::Dirt => {
+                if roll < 4 {
+                    Liquid::Clear
+                } else {
+                    Liquid::Dirty
+                }
+            }
+            Surface::Slush => Liquid::Dirty,
+            Surface::SnowDirt => {
+                if roll < 5 {
+                    Liquid::Ice
+                } else {
+                    Liquid::Dirty
+                }
+            }
+            Surface::Snow => {
+                if roll < 7 {
+                    Liquid::Ice
+                } else {
+                    Liquid::Clear
+                }
+            }
+            _ => Liquid::Clear, // sand
+        };
         puddles.push(Puddle {
             c: pos[i] + nrm[i] * off,
             dir: tangent,
@@ -810,6 +824,9 @@ pub(super) fn build_road(
             z: zc + 0.9,
             hump: 0.0,
             waves: 0.0,
+            kind,
+            // Squared so that most puddles are shallow and only a few are really deep.
+            depth: 0.15 + 0.85 * rand::gen_range(0.0f32, 1.0).powi(2),
         });
         centres.push(i);
     }
@@ -838,15 +855,25 @@ pub(super) fn build_road(
         {
             continue;
         }
-        let ry = (hw[i] * rand::gen_range(0.6f32, 0.95)).max(16.0).min(hw[i] - 4.0);
+        let ry = (hw[i] * rand::gen_range(0.6f32, 0.95))
+            .max(16.0)
+            .min(hw[i] - 4.0);
         let reach = (hw[i] - 3.0 - ry).max(0.0);
         let off = (rand::gen_range(-0.3f32, 0.3) * hw[i]).clamp(-reach, reach);
         let tangent = vec2(nrm[i].y, -nrm[i].x);
         let rx = rand::gen_range(52.0, 110.0); // long, flowing mounds along the road
         let hump = rand::gen_range(20.0, 36.0);
-        let waves = if rand::gen_range(0, 2) == 0 { 0.0 } else { rand::gen_range(2, 5) as f32 };
+        let waves = if rand::gen_range(0, 2) == 0 {
+            0.0
+        } else {
+            rand::gen_range(2, 5) as f32
+        };
         // Wavy mounds are lower and stretched out along the road.
-        let (rx, hump) = if waves > 0.0 { (rx * 1.35, hump * 0.75) } else { (rx, hump) };
+        let (rx, hump) = if waves > 0.0 {
+            (rx * 1.35, hump * 0.75)
+        } else {
+            (rx, hump)
+        };
         mud.push(Puddle {
             c: pos[i] + nrm[i] * off,
             dir: tangent,
@@ -855,6 +882,8 @@ pub(super) fn build_road(
             z: h[i],
             hump,
             waves,
+            kind: Liquid::Mud,
+            depth: rand::gen_range(0.1f32, 1.0),
         });
     }
 
@@ -912,8 +941,7 @@ pub(super) fn build_road(
             let (a, len) = (local[i], p.length());
             let ends = a.min(len - a).max(0.0);
             pit_side[i] = p.pit_side;
-            pit_out[i] = 40.0
-                + (PIT_LANE_OUT - 40.0) * ease((ends / PIT_FUNNEL).clamp(0.0, 1.0));
+            pit_out[i] = 40.0 + (PIT_LANE_OUT - 40.0) * ease((ends / PIT_FUNNEL).clamp(0.0, 1.0));
             pit_wall[i] = ends >= PIT_FUNNEL;
         }
     }

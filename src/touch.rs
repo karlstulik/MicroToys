@@ -240,14 +240,20 @@ mod tests {
     fn joystick_steers_and_gas_is_automatic() {
         let mut t = TouchControls::default();
         let o = t.update(L, &[f(1, 100.0, 250.0, true)], true, true, false);
-        assert!(o.held.contains(&KeyCode::ArrowUp), "gas is automatic once touching");
+        assert!(
+            o.held.contains(&KeyCode::ArrowUp),
+            "gas is automatic once touching"
+        );
         assert!(!o.held.contains(&KeyCode::ArrowLeft) && !o.held.contains(&KeyCode::ArrowRight));
         let o = t.update(L, &[f(1, 180.0, 250.0, false)], true, true, false);
         assert!(o.held.contains(&KeyCode::ArrowRight));
         let o = t.update(L, &[f(1, 20.0, 250.0, false)], true, true, false);
         assert!(o.held.contains(&KeyCode::ArrowLeft));
         let o = t.update(L, &[], true, true, false);
-        assert!(!o.held.contains(&KeyCode::ArrowLeft), "letting go straightens the wheel");
+        assert!(
+            !o.held.contains(&KeyCode::ArrowLeft),
+            "letting go straightens the wheel"
+        );
         assert!(t.stick.is_none());
     }
 
@@ -259,7 +265,11 @@ mod tests {
         assert!(t.stick.is_none() && o.tap.is_some());
         let c = L.fixed_stick();
         t.update(L, &[f(2, c.x + 5.0, c.y, true)], true, true, true);
-        assert_eq!(t.stick, Some((2, c)), "leans are measured from the fixed centre");
+        assert_eq!(
+            t.stick,
+            Some((2, c)),
+            "leans are measured from the fixed centre"
+        );
         let o = t.update(L, &[f(2, c.x + 60.0, c.y, false)], true, true, true);
         assert!(o.held.contains(&KeyCode::ArrowRight));
     }
@@ -269,7 +279,13 @@ mod tests {
         let mut t = TouchControls::default();
         let (b, _) = L.brake();
         let (n, _) = L.boost();
-        let o = t.update(L, &[f(1, b.x, b.y, true), f(2, n.x, n.y, true)], true, true, false);
+        let o = t.update(
+            L,
+            &[f(1, b.x, b.y, true), f(2, n.x, n.y, true)],
+            true,
+            true,
+            false,
+        );
         assert!(o.held.contains(&KeyCode::ArrowDown));
         assert!(!o.held.contains(&KeyCode::ArrowUp), "braking lifts the gas");
         assert!(o.held.contains(&KeyCode::ShiftLeft));
@@ -293,10 +309,19 @@ mod tests {
     fn two_free_fingers_pinch_to_zoom() {
         let mut t = TouchControls::default();
         let mid = |d: f32| [f(1, 600.0 - d, 100.0, false), f(2, 600.0 + d, 100.0, false)];
-        let o = t.update(L, &[f(1, 550.0, 100.0, true), f(2, 650.0, 100.0, true)], true, true, false);
+        let o = t.update(
+            L,
+            &[f(1, 550.0, 100.0, true), f(2, 650.0, 100.0, true)],
+            true,
+            true,
+            false,
+        );
         assert_eq!(o.zoom, 1.0, "no change on the first frame");
         let o = t.update(L, &mid(100.0), true, true, false);
-        assert!((o.zoom - 2.0).abs() < 1e-3, "fingers twice as far apart zoom in 2x");
+        assert!(
+            (o.zoom - 2.0).abs() < 1e-3,
+            "fingers twice as far apart zoom in 2x"
+        );
         let o = t.update(L, &mid(50.0), true, true, false);
         assert!((o.zoom - 0.5).abs() < 1e-3);
     }

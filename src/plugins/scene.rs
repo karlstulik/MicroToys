@@ -220,7 +220,11 @@ fn fit_view(
     vh /= zoom;
     // Normally the view stays inside the base view. When racing on a portrait window it may pan out
     // to the edge of the drawn land, so the car can get close to the screen edge on big circuits.
-    let (lim_w, lim_h) = if portrait && racing { (land_w, land_h) } else { (bw, bh) };
+    let (lim_w, lim_h) = if portrait && racing {
+        (land_w, land_h)
+    } else {
+        (bw, bh)
+    };
     let (mx, my) = (((lim_w - vw) / 2.0).max(0.0), ((lim_h - vh) / 2.0).max(0.0));
     let c = Vec2::new(
         game.cam.x.clamp(home.x - mx, home.x + mx),

@@ -1,8 +1,8 @@
 //! Feeds input and time into the `Game` resource each frame.
 
+use super::touch::TouchInput;
 use super::Frame;
 use crate::game::{Game, State};
-use super::touch::TouchInput;
 use crate::input;
 use crate::track::{SCREEN_H, SCREEN_W};
 use bevy::prelude::*;

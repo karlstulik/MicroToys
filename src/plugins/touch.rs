@@ -104,11 +104,7 @@ fn spawn_controls(mut commands: Commands) {
         let mut e = commands.spawn((
             part,
             node(),
-            BackgroundColor(if part == Part::StickKnob {
-                ring
-            } else {
-                fill
-            }),
+            BackgroundColor(if part == Part::StickKnob { ring } else { fill }),
             BorderColor::all(ring),
             Visibility::Hidden,
             GlobalZIndex(100),

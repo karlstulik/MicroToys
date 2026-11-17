@@ -151,6 +151,10 @@ pub struct Game {
     pub cam: Vec2,
     /// Sounds queued by the game logic, played by `play_sfx`.
     pub sfx: Vec<sfx::Sfx>,
+    /// How loudly cars are currently scraping each other (0..=1, decays); drives the scrape loop.
+    pub scrape: f32,
+    /// Seconds until the next car-to-car knock may sound, so rapid contact doesn't stack knocks.
+    pub knock_cd: f32,
     /// Debug: MICROTOYS_AUTO lets the AI drive the player's car.
     pub autopilot: bool,
 }
@@ -245,6 +249,8 @@ impl Game {
             view_zoom: 1.0,
             cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
             sfx: vec![],
+            scrape: 0.0,
+            knock_cd: 0.0,
             autopilot: std::env::var("MICROTOYS_AUTO").is_ok(),
         };
         g.start_race();
@@ -525,6 +531,9 @@ impl Game {
 
         self.cars.clear();
         self.fx.clear();
+        // Every road starts differently worn: anywhere from untouched to churned up.
+        self.fx
+            .lay_old_tracks(&self.track, crate::gfx::rng::gen_range(0.0, 1.0));
         let mut player = Car::new(slot(3), angle, self.livery.color(), true, self.upgrades);
         self.livery.apply(&mut player);
         self.cars.push(player);
@@ -777,7 +786,12 @@ impl Game {
     /// The colour of each car in tables and the HUD: the player, then the three rivals.
     pub fn car_colors(&self) -> [Color; 4] {
         let r = rival_paints(self.livery.paint);
-        [self.livery.color(), PAINTS[r[0]].1, PAINTS[r[1]].1, PAINTS[r[2]].1]
+        [
+            self.livery.color(),
+            PAINTS[r[0]].1,
+            PAINTS[r[1]].1,
+            PAINTS[r[2]].1,
+        ]
     }
 
     /// Garage input: Up/Down pick a row, Left/Right (or clicking either half of a row) change it,
@@ -878,7 +892,12 @@ impl Game {
                 || keys.pressed(KeyCode::ControlLeft)
                 || keys.pressed(KeyCode::ControlRight))
         {
-            self.cars[0].brake(dt);
+            // Brake while rolling forward; once stopped, keep holding to back up.
+            if self.cars[0].speed > 0.0 {
+                self.cars[0].brake(dt);
+            } else {
+                self.cars[0].reverse(dt);
+            }
         }
 
         for i in 0..self.cars.len() {
@@ -919,15 +938,25 @@ impl Game {
             if hit > 40.0 {
                 let at = self.cars[i].pos;
                 let vol = self.loudness(at);
-                self.sfx.push(sfx::Sfx::Crash { strength: hit * 0.5, vol });
+                self.sfx.push(sfx::Sfx::Crash {
+                    strength: hit * 0.5,
+                    vol,
+                });
                 let z = self.track.height_at(at);
                 let col = Color::from_rgba(215, 205, 190, 255);
                 self.fx.burst(at, z + 3.0, hit * 1.5, col);
             }
         }
+        self.knock_cd -= dt;
+        self.scrape = (self.scrape - dt * 2.5).max(0.0);
         for (at, strength) in collide(&mut self.cars) {
             let vol = self.loudness(at);
-            self.sfx.push(sfx::Sfx::Crash { strength, vol });
+            // Knocks are rate-limited; continued contact is carried by the scrape loop instead.
+            if self.knock_cd <= 0.0 {
+                self.sfx.push(sfx::Sfx::Bump { strength, vol });
+                self.knock_cd = 0.18;
+            }
+            self.scrape = self.scrape.max(vol * (0.5 + 0.2 * strength).min(1.0));
             let z = self.track.height_at(at);
             let col = Color::from_rgba(215, 205, 190, 255);
             self.fx.burst(at, z + 3.0, strength * 3.0, col);
@@ -993,6 +1022,7 @@ impl Game {
         for car in &self.cars {
             car.draw(&self.track, opaque, alpha);
         }
+        self.fx.draw_ploughs(alpha);
         self.fx.draw_dust(alpha);
     }
 }

@@ -74,7 +74,7 @@ pub const MENU_ITEMS: [&str; 5] = ["Quick Play", "Career", "Options", "Help", "Q
 pub const HELP_LINES: [&str; 6] = [
     "Up / W: gas",
     "Left / Right or A / D: steer",
-    "Down / S / Ctrl: brake",
+    "Down / S / Ctrl: brake, then reverse",
     "Shift: nitro   E / Q: zoom   Esc: pause",
     "Gamepad: A or RT gas, B or LT brake, Y nitro,",
     "stick or d-pad steer, bumpers zoom, Start pause",
@@ -243,8 +243,14 @@ mod tests {
     fn every_garage_row_hits_itself() {
         for i in 0..LIVERY_ROWS {
             let y = GARAGE_Y.0 + GARAGE_Y.1 * i as f32 - GARAGE_SIZE * 0.3;
-            assert_eq!(garage_hit(Vec2::new(SCREEN_W / 2.0 - 100.0, y)), Some((i, -1)));
-            assert_eq!(garage_hit(Vec2::new(SCREEN_W / 2.0 + 100.0, y)), Some((i, 1)));
+            assert_eq!(
+                garage_hit(Vec2::new(SCREEN_W / 2.0 - 100.0, y)),
+                Some((i, -1))
+            );
+            assert_eq!(
+                garage_hit(Vec2::new(SCREEN_W / 2.0 + 100.0, y)),
+                Some((i, 1))
+            );
         }
         let go = Vec2::new(SCREEN_W / 2.0, GARAGE_BTN_Y + 10.0);
         assert_eq!(garage_hit(go), Some((LIVERY_ROWS, 1)));

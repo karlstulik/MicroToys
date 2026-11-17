@@ -404,7 +404,11 @@ impl Game {
                         Some(PAINTS[l.stripe_paint].1),
                     ),
                     ("Logo", LOGOS[l.logo], None),
-                    ("Logo colour", PAINTS[l.logo_paint].0, Some(PAINTS[l.logo_paint].1)),
+                    (
+                        "Logo colour",
+                        PAINTS[l.logo_paint].0,
+                        Some(PAINTS[l.logo_paint].1),
+                    ),
                 ];
                 for (i, (label, value, paint)) in rows.iter().enumerate() {
                     let sel = self.garage_sel == i;

@@ -1924,7 +1924,12 @@ fn boat(out: &mut Builder, r: &Rect, hull: Color, sail: bool) {
         let j = (i + 1) % 5;
         facet(
             out,
-            &[v3(down[i], bot), v3(down[j], bot), v3(up[j], top), v3(up[i], top)],
+            &[
+                v3(down[i], bot),
+                v3(down[j], bot),
+                v3(up[j], top),
+                v3(up[i], top),
+            ],
             inside,
             hull,
             1.0,
@@ -1935,7 +1940,14 @@ fn boat(out: &mut Builder, r: &Rect, hull: Color, sail: bool) {
     if sail {
         let mast = r.at(r.hw * 0.1, 0.0);
         let mh = r.hw * 1.9;
-        cuboid(out, &Rect::square(mast, 0.5), top, top + mh, c8(90, 80, 70), c8(90, 80, 70));
+        cuboid(
+            out,
+            &Rect::square(mast, 0.5),
+            top,
+            top + mh,
+            c8(90, 80, 70),
+            c8(90, 80, 70),
+        );
         // A flat sheet, so it is drawn whichever way it faces, shaded by which side is lit.
         out.poly(
             &[
@@ -1947,7 +1959,14 @@ fn boat(out: &mut Builder, r: &Rect, hull: Color, sail: bool) {
         );
     } else {
         let cab = Rect::new(r.at(-r.hw * 0.25, 0.0), r.f, r.s, r.hw * 0.32, r.hd * 0.6);
-        cuboid(out, &cab, top, top + 4.5, c8(240, 240, 242), c8(60, 80, 110));
+        cuboid(
+            out,
+            &cab,
+            top,
+            top + 4.5,
+            c8(240, 240, 242),
+            c8(60, 80, 110),
+        );
     }
 }
 

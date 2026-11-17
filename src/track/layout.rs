@@ -468,7 +468,12 @@ pub(super) fn random_loop(wiggles: std::ops::Range<i32>, figure8: bool) -> Vec<(
     }
     // Nothing may bend the road at a crossing: leave the crossing cell and its neighbours alone.
     let keep: Vec<(i32, i32)> = crossing_cell(&path)
-        .map(|x| DIRS.iter().map(|d| (x.0 + d.0, x.1 + d.1)).chain([x]).collect())
+        .map(|x| {
+            DIRS.iter()
+                .map(|d| (x.0 + d.0, x.1 + d.1))
+                .chain([x])
+                .collect()
+        })
         .unwrap_or_default();
 
     for _ in 0..rand::gen_range(wiggles.start, wiggles.end) {

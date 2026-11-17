@@ -23,8 +23,15 @@ fn play_sfx(
     mut commands: Commands,
     mut game: ResMut<Game>,
     sounds: Res<sfx::Sounds>,
-    mut engines: Query<(&sfx::Engine, &mut AudioSink), Without<sfx::Puddle>>,
-    mut puddles: Query<(&sfx::Puddle, &mut AudioSink), Without<sfx::Engine>>,
+    mut engines: Query<
+        (&sfx::Engine, &mut AudioSink),
+        (Without<sfx::Puddle>, Without<sfx::Scrape>),
+    >,
+    mut puddles: Query<
+        (&sfx::Puddle, &mut AudioSink),
+        (Without<sfx::Engine>, Without<sfx::Scrape>),
+    >,
+    mut scrapes: Query<&mut AudioSink, With<sfx::Scrape>>,
 ) {
     // Quiet behind the menu; silent in the shop and results screens.
     let master = if game.menu.is_some() { 0.4 } else { 1.0 };
@@ -57,6 +64,10 @@ fn play_sfx(
         };
         sfx::set_engine(&mut sink, frac, base * loud * master * near);
     }
+    for mut sink in &mut scrapes {
+        let level = if racing { game.scrape } else { 0.0 };
+        sfx::set_scrape(&mut sink, level, level * 0.2 * master);
+    }
     for (e, mut sink) in &mut puddles {
         let Some(car) = game.cars.get(e.0) else {
             continue;
@@ -64,7 +75,7 @@ fn play_sfx(
         let wet = racing && !car.air && game.track.in_puddle(car.pos);
         let frac = car.speed / car.top_speed();
         let loud = if wet {
-            (frac * 0.5).min(0.45)
+            (frac * 0.25).min(0.2)
                 * if e.0 == 0 {
                     1.0
                 } else {

@@ -79,6 +79,7 @@ pub fn showroom(
     let mut car = Car::new(SHOW_POS, *spin, player.color, true, game.upgrades);
     game.livery.apply(&mut car);
     car.dirt = player.dirt;
+    car.stain = player.stain;
     car.z = 7.0 * (k * std::f32::consts::PI).sin().max(0.0);
     // Show the flame off when it was the nitro or boost that just got better.
     if k > 0.0 && matches!(game.shop_last, 3 | 6) {

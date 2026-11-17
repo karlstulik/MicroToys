@@ -95,7 +95,9 @@ pub const STRIPES: [(&str, &[(f32, f32)]); 5] = [
 ];
 
 /// Side logos: names, in the order of `logo_polys`.
-pub const LOGOS: [&str; 7] = ["None", "Roundel", "Star", "Bolt", "Diamond", "Chevron", "Checker"];
+pub const LOGOS: [&str; 7] = [
+    "None", "Roundel", "Star", "Bolt", "Diamond", "Chevron", "Checker",
+];
 
 /// The outline of logo `i` as flat polygons in a -1..1 square (u along the car, v up).
 fn logo_polys(i: usize) -> Vec<Vec<(f32, f32)>> {
@@ -110,7 +112,14 @@ fn logo_polys(i: usize) -> Vec<Vec<(f32, f32)>> {
         1 => fan(16, &|_| 1.0),
         2 => fan(10, &|k| if k % 2 == 0 { 1.0 } else { 0.45 }),
         3 => {
-            let p = [(0.35, 1.0), (-0.5, -0.05), (-0.02, -0.05), (-0.35, -1.0), (0.5, 0.1), (0.02, 0.1)];
+            let p = [
+                (0.35, 1.0),
+                (-0.5, -0.05),
+                (-0.02, -0.05),
+                (-0.35, -1.0),
+                (0.5, 0.1),
+                (0.02, 0.1),
+            ];
             [[0, 1, 2], [0, 2, 5], [5, 2, 3], [5, 3, 4]]
                 .iter()
                 .map(|t| t.iter().map(|&k| p[k]).collect())
@@ -332,6 +341,8 @@ pub struct Car {
     pub kind: usize,
     /// Sideways drift from knocks (px/s) and spin from off-centre hits (rad/s).
     pub knock: Vec2,
+    /// In reverse gear: `speed` may be negative (down to `-REVERSE_MAX`) until the car stops.
+    pub reversing: bool,
     pub spin: f32,
     /// Last steering input, where the rear wheels were last frame (for tyre tracks), and whether
     /// the car just landed from a jump.
@@ -359,9 +370,13 @@ pub struct Car {
     pub bob_pitch_v: f32,
     pub bob_roll: f32,
     pub bob_roll_v: f32,
+    /// How deep the car has sunk into soft ground (snow, sand, mud...), in pixels; eased by `Fx`.
+    pub wallow: f32,
     /// How caked in mud the car is (0 clean .. 1 filthy). Builds up in mud, dirt and behind
     /// cars throwing it up; puddles wash it off (see `Fx::update`).
     pub dirt: f32,
+    /// Colour of the grime on the car (rgb): dark brown for mud, lighter tan for murky water.
+    pub stain: (f32, f32, f32),
     /// Stripe design (index into `STRIPES`) and its colour.
     pub stripe: usize,
     pub stripe_color: Color,
@@ -375,9 +390,14 @@ const AIR_G: f32 = 420.0;
 /// Sideways force the tyres can give on grip 1.0 ground (px/s^2): turning harder than this, or
 /// being knocked sideways, makes the car slide.
 const TYRE_GRIP: f32 = 700.0;
+/// Fastest the car can back up (px/s).
+const REVERSE_MAX: f32 = 90.0;
 /// Once the tyres are sliding they hold only this share of their grip, so a slide carries on
 /// until the car is pointing the way it is going (or slows down).
 const SLIDE_GRIP: f32 = 0.7;
+/// Colour of mud caked on a car.
+pub const MUD_STAIN: (f32, f32, f32) = (0.30, 0.21, 0.12);
+
 /// Bounciness of the barriers: the share of the speed into a wall that comes back out of it.
 const WALL_BOUNCE: f32 = 0.15;
 /// How much faster the wheel swings the nose round on slippery ground (times `Surface::slide`).
@@ -442,6 +462,7 @@ impl Car {
             air: false,
             kind: 0,
             knock: Vec2::ZERO,
+            reversing: false,
             spin: 0.0,
             steer: 0.0,
             trail: None,
@@ -458,7 +479,9 @@ impl Car {
             bob_pitch_v: 0.0,
             bob_roll: 0.0,
             bob_roll_v: 0.0,
+            wallow: 0.0,
             dirt: 0.0,
+            stain: MUD_STAIN,
             stripe: 0,
             stripe_color: WHITE,
             logo: 0,
@@ -485,7 +508,8 @@ impl Car {
     /// the rest is sideways (or backwards) slide.
     fn set_velocity(&mut self, v: Vec2) {
         let f = vec2(self.angle.cos(), self.angle.sin());
-        self.speed = v.dot(f).max(0.0);
+        let min = if self.reversing { -REVERSE_MAX } else { 0.0 };
+        self.speed = v.dot(f).max(min);
         self.knock = v - f * self.speed;
     }
 
@@ -533,6 +557,14 @@ impl Car {
         }
     }
 
+    /// Back up for one frame (player holding Down once stopped); no effect while airborne.
+    pub fn reverse(&mut self, dt: f32) {
+        if !self.air {
+            self.reversing = true;
+            self.speed = (self.speed - 300.0 * dt).max(-REVERSE_MAX);
+        }
+    }
+
     /// throttle in 0..=1, steer in -1..=1 (positive turns clockwise on screen).
     /// Long frames are run as several shorter physics steps.
     pub fn update(&mut self, dt: f32, throttle: f32, steer: f32, track: &Track) {
@@ -570,22 +602,18 @@ impl Car {
         let mut surf_grip = surf_grip + (1.0 - surf_grip).max(0.0) * 0.12 * trac;
         let surf_acc = surf_acc + (1.0 - surf_acc).max(0.0) * 0.12 * trac;
         if !self.air && track.in_puddle(self.pos) {
-            top *= (0.7 + 0.05 * susp).min(1.0); // wading through water
-            surf_grip *= 0.6;
+            // Wading through water: a shallow film hardly matters, a deep pool drags.
+            let d = track.puddle_depth(self.pos);
+            top *= 1.0 - (1.0 - (0.7 + 0.05 * susp).min(1.0)) * d;
+            surf_grip *= 1.0 - 0.4 * d;
         }
         if !self.air && track.in_mud(self.pos) {
-            top *= (0.6 + 0.07 * susp).min(1.0); // wading through thick mud
-            acc *= 0.7;
-            surf_grip *= 0.75;
-        }
-        // Worn wheel ruts along the racing line are firmer and quicker (most of all in mud).
-        if !self.air {
-            let rut = track.rut_at(self.pos);
-            top *= 1.0 + 0.06 * rut;
-            if track.in_mud(self.pos) {
-                top *= 1.0 + 0.12 * rut;
-                surf_grip += 0.1 * rut;
-            }
+            // Thick mud drags hardest; soupy mud is slippery instead.
+            let liq = track.mud_liquidity(self.pos);
+            let drag = 1.0 - (0.6 + 0.07 * susp).min(1.0);
+            top *= 1.0 - drag * (1.0 - 0.45 * liq);
+            acc *= 1.0 - 0.3 * (1.0 - 0.4 * liq);
+            surf_grip *= 1.0 - 0.25 * (0.5 + 0.5 * liq);
         }
         top *= surf_top;
         acc *= surf_acc;
@@ -602,8 +630,15 @@ impl Car {
             } else {
                 self.speed += acc * throttle * dt;
             }
-            self.speed -= 60.0 * dt * (1.0 - throttle); // coast friction
-            self.speed = self.speed.max(0.0);
+            // Coast friction pulls the speed (either direction) towards zero.
+            let friction = 60.0 * dt * (1.0 - throttle);
+            self.speed = if self.speed > 0.0 {
+                (self.speed - friction).max(0.0)
+            } else {
+                (self.speed + friction).min(0.0)
+            };
+            let min = if self.reversing { -REVERSE_MAX } else { 0.0 };
+            self.speed = self.speed.max(min);
 
             // Hills: climbing slows the car, rolling downhill speeds it up.
             let heading = vec2(self.angle.cos(), self.angle.sin());
@@ -611,11 +646,11 @@ impl Car {
             // A car crawling up a climb (say after a knock) can always pull away in first gear,
             // even on soft ground, rather than sitting stuck on the slope.
             let hill = if slope > 0.0 {
-                (1.0 - 0.12 * self.upgrades.traction as f32) * (self.speed / 40.0).min(1.0)
+                (1.0 - 0.12 * self.upgrades.traction as f32) * (self.speed.max(0.0) / 40.0).min(1.0)
             } else {
                 1.0
             };
-            self.speed = (self.speed - slope * hill * GRAVITY * dt).max(0.0);
+            self.speed = (self.speed - slope * hill * GRAVITY * dt).max(min);
         }
 
         // Steering turns the body; the car's momentum only follows as far as the tyres can push
@@ -624,12 +659,14 @@ impl Car {
         let grip = if self.air {
             0.0
         } else {
-            (self.speed / 80.0).clamp(0.0, 1.0) * surf_grip
+            (self.speed.abs() / 80.0).clamp(0.0, 1.0) * surf_grip
         };
+        // Backing up, the wheel works the other way round.
+        let steer_dir = if self.speed < 0.0 { -1.0 } else { 1.0 };
         // Slippery ground: the wheel still swings the nose round, but the tyres cannot hold the
         // line, so the tail steps out (a little less with better traction).
         let slide = track.surface_at(self.pos).slide() * (1.0 - 0.1 * trac).max(0.3);
-        self.angle += steer * self.turn_rate() * grip * (1.0 + SLIDE_TURN * slide) * dt;
+        self.angle += steer * steer_dir * self.turn_rate() * grip * (1.0 + SLIDE_TURN * slide) * dt;
         self.steer = steer;
         if self.air {
             self.spin = 0.0; // no turning in the air
@@ -647,6 +684,9 @@ impl Car {
             self.knock = shrink(self.knock, limit * dt);
         }
         self.pos += self.velocity() * dt;
+        if self.speed >= 0.0 {
+            self.reversing = false; // stopped: back to forward gear
+        }
 
         // Barriers: can't leave the lane. Hitting one costs speed and turns the car to slide
         // along it rather than stopping it dead.
@@ -1089,7 +1129,11 @@ impl Car {
                     let s = miss.dot(side(fwd));
                     let away = if s.abs() < 2.0 {
                         // Dead ahead: pass on the side with more road.
-                        if lat_now > 0.0 { -1.0 } else { 1.0 }
+                        if lat_now > 0.0 {
+                            -1.0
+                        } else {
+                            1.0
+                        }
                     } else {
                         -s.signum()
                     };
@@ -1210,7 +1254,9 @@ impl Car {
                 sink = sink.max(ground(vec2(q.x, q.y)) - q.z);
             }
         }
-        let lift = vec3(0.0, 0.0, sink + 0.3);
+        // (On soft ground the whole car also settles into it; the ground and the heaped-up
+        // material around it, drawn with the depth buffer, then hide its lower half.)
+        let lift = vec3(0.0, 0.0, sink + 0.3 - self.wallow);
         // The body rides on its springs (`sprung` on); the wheels and what hangs off them do not.
         let sprung = std::cell::Cell::new(false);
         // Vertical offset of the wheel being drawn (see `wheel_dz`); the wheels move on their own.
@@ -1223,13 +1269,21 @@ impl Car {
             };
             origin + f3 * l + s3 * w + up * (h * 1.3 + travel) + lift
         };
+        // Mud stains the paintwork brown (and clear water washes it back to the car's own colour).
+        let stain = (self.dirt * 0.6).clamp(0.0, 0.6);
+        let dirty = |c: f32, grime: f32| c + (grime - c) * stain;
+        let (sr, sg, sb) = self.stain;
         let paint = |p: Paint, k: f32| -> Color {
             let (r, g, b) = match p {
-                Paint::Body => (self.color.r, self.color.g, self.color.b),
+                Paint::Body => (
+                    dirty(self.color.r, sr),
+                    dirty(self.color.g, sg),
+                    dirty(self.color.b, sb),
+                ),
                 Paint::Trim => (
-                    self.color.r * 0.55,
-                    self.color.g * 0.55,
-                    self.color.b * 0.55,
+                    dirty(self.color.r, sr) * 0.55,
+                    dirty(self.color.g, sg) * 0.55,
+                    dirty(self.color.b, sb) * 0.55,
                 ),
                 Paint::Dark => (0.12, 0.12, 0.14),
                 Paint::Glass => (0.16, 0.24, 0.36),
@@ -1390,8 +1444,16 @@ impl Car {
             for s in [-1.0f32, 1.0] {
                 let c = s * wc;
                 wheel_z.set(wheel_dz(l, c));
-                loft(&wheel_disc(l, c, whw * 0.78, wr, wr), Paint::Dark, Paint::Dark);
-                loft(&wheel_disc(l, c, whw, wr * 0.9, wr), Paint::Dark, Paint::Dark);
+                loft(
+                    &wheel_disc(l, c, whw * 0.78, wr, wr),
+                    Paint::Dark,
+                    Paint::Dark,
+                );
+                loft(
+                    &wheel_disc(l, c, whw, wr * 0.9, wr),
+                    Paint::Dark,
+                    Paint::Dark,
+                );
                 loft(
                     &wheel_disc(l, s * (wc + whw), 0.2, wr * 0.55, wr),
                     Paint::Rgb(0.45, 0.46, 0.5),
@@ -1407,7 +1469,11 @@ impl Car {
             let at = |l: f32| -> (f32, f32, f32, f32) {
                 let w = main.windows(2).find(|w| l >= w[0].0 && l <= w[1].0);
                 let (a, b) = w.map_or((main[0], main[main.len() - 1]), |w| (w[0], w[1]));
-                let k = if b.0 > a.0 { ((l - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 0.0 };
+                let k = if b.0 > a.0 {
+                    ((l - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 let mix = |x: f32, y: f32| x + (y - x) * k;
                 (mix(a.1, b.1), mix(a.2, b.2), mix(a.3, b.3), mix(a.4, b.4))
             };
@@ -1425,7 +1491,9 @@ impl Car {
                 for poly in logo_polys(self.logo) {
                     let pts: Vec<Vec3> = poly
                         .iter()
-                        .map(|&(u, v)| pt(l0 + u * rad, centre + s * (half + 0.15), hc + v * rad / 1.3))
+                        .map(|&(u, v)| {
+                            pt(l0 + u * rad, centre + s * (half + 0.15), hc + v * rad / 1.3)
+                        })
                         .collect();
                     draw_poly(opaque, &pts, col);
                 }
@@ -1437,13 +1505,15 @@ impl Car {
             const MAX_SPLATS: usize = 46;
             let count = (self.dirt * MAX_SPLATS as f32).ceil() as usize;
             let seed = (self.kind as u32 + 1).wrapping_mul(7919);
-            let (front, back) = (
-                parts[0].0[parts[0].0.len() - 1].0,
-                parts[0].0[0].0,
-            );
+            let (front, back) = (parts[0].0[parts[0].0.len() - 1].0, parts[0].0[0].0);
             let sun = vec3(-0.37, -0.46, 0.80).normalize();
             for i in 0..count {
-                let r = |n: u32| hash01(seed.wrapping_add((i as u32).wrapping_mul(131)).wrapping_add(n * 17));
+                let r = |n: u32| {
+                    hash01(
+                        seed.wrapping_add((i as u32).wrapping_mul(131))
+                            .wrapping_add(n * 17),
+                    )
+                };
                 // Dense at the front, thinning out towards the tail.
                 let u = r(1).powf(2.2);
                 let l = front + (back - front) * u * 0.8;
@@ -1458,30 +1528,51 @@ impl Car {
                 let shade = 0.75 + 0.5 * t;
                 let mud = |k: f32| {
                     Color::new(
-                        (0.27 + 0.16 * t) * shade * k,
-                        (0.17 + 0.12 * t) * shade * k,
-                        (0.09 + 0.08 * t) * shade * k,
+                        (self.stain.0 * (0.9 + 0.55 * t)) * shade * k,
+                        (self.stain.1 * (0.8 + 0.6 * t)) * shade * k,
+                        (self.stain.2 * (0.75 + 0.7 * t)) * shade * k,
                         1.0,
                     )
                 };
-                let side = if r(4) < 0.28 { Some(if r(5) < 0.5 { -1.0f32 } else { 1.0 }) } else { None };
+                let side = if r(4) < 0.28 {
+                    Some(if r(5) < 0.5 { -1.0f32 } else { 1.0 })
+                } else {
+                    None
+                };
                 // A ragged blob plus a couple of flecks flung off it.
                 let blob = |cl: f32, cc: f32, ch: f32, rad: f32, on_side: bool, salt: u32| {
                     let sides = 7;
                     (0..sides)
                         .map(|j| {
                             let a = j as f32 / sides as f32 * std::f32::consts::TAU;
-                            let rr = rad * (0.6 + 0.8 * hash01(seed ^ salt.wrapping_add(j as u32 * 29 + i as u32 * 3)));
+                            let rr = rad
+                                * (0.6
+                                    + 0.8
+                                        * hash01(
+                                            seed ^ salt.wrapping_add(j as u32 * 29 + i as u32 * 3),
+                                        ));
                             if on_side {
                                 pt(cl + rr * a.cos(), cc, ch + rr * a.sin() * 0.8)
                             } else {
-                                pt(cl + rr * a.cos(), (cc + rr * a.sin()).clamp(centre - half.max(0.4) + 0.4, centre + half.max(0.4) - 0.4), ch)
+                                pt(
+                                    cl + rr * a.cos(),
+                                    (cc + rr * a.sin()).clamp(
+                                        centre - half.max(0.4) + 0.4,
+                                        centre + half.max(0.4) - 0.4,
+                                    ),
+                                    ch,
+                                )
                             }
                         })
                         .collect::<Vec<Vec3>>()
                 };
-                let lit = if side.is_some() { 0.8 } else { 0.7 + 0.5 * up.dot(sun).max(0.0) };
-                let c0 = (centre + (r(6) * 2.0 - 1.0) * (half - 0.6).max(0.0)).clamp(centre - half.max(0.8) + 0.8, centre + half.max(0.8) - 0.8);
+                let lit = if side.is_some() {
+                    0.8
+                } else {
+                    0.7 + 0.5 * up.dot(sun).max(0.0)
+                };
+                let c0 = (centre + (r(6) * 2.0 - 1.0) * (half - 0.6).max(0.0))
+                    .clamp(centre - half.max(0.8) + 0.8, centre + half.max(0.8) - 0.8);
                 for fleck in 0..3u32 {
                     let (dl, dc, dh) = if fleck == 0 {
                         (0.0, 0.0, 0.0)
@@ -1495,7 +1586,8 @@ impl Car {
                     let rad = if fleck == 0 { size } else { size * 0.35 };
                     let poly = match side {
                         Some(s) => {
-                            let h = (bottom + 0.8 + (top - bottom - 1.6).max(0.1) * r(7) + dh).clamp(bottom + 0.3, (top - 0.3).max(bottom + 0.3));
+                            let h = (bottom + 0.8 + (top - bottom - 1.6).max(0.1) * r(7) + dh)
+                                .clamp(bottom + 0.3, (top - 0.3).max(bottom + 0.3));
                             blob(l + dl, centre + s * (half + 0.12), h, rad, true, 5 + fleck)
                         }
                         None => blob(l + dl, c0 + dc, top + 0.2, rad, false, 5 + fleck),
@@ -1577,9 +1669,7 @@ fn soften(secs: &[Sec]) -> Vec<Sec> {
     if n < 2 {
         return secs.to_vec();
     }
-    let shrink = |s: Sec| -> Sec {
-        (s.0, s.1, s.2 * 0.82, s.3 + 0.3, (s.4 - 0.9).max(s.3 + 1.0))
-    };
+    let shrink = |s: Sec| -> Sec { (s.0, s.1, s.2 * 0.82, s.3 + 0.3, (s.4 - 0.9).max(s.3 + 1.0)) };
     let mut out = Vec::with_capacity(n + 2);
     let (a, b) = (secs[0], secs[1]);
     out.push(shrink(a));
@@ -1632,7 +1722,11 @@ fn body_at(parts: &[Part], l: f32) -> Option<(f32, f32, f32, f32)> {
             if l < lo || l > hi {
                 continue;
             }
-            let k = if hi > lo { (l - a.0) / (b.0 - a.0) } else { 0.0 };
+            let k = if hi > lo {
+                (l - a.0) / (b.0 - a.0)
+            } else {
+                0.0
+            };
             let mix = |x: f32, y: f32| x + (y - x) * k;
             let s = (mix(a.4, b.4), mix(a.1, b.1), mix(a.2, b.2), mix(a.3, b.3));
             if best.is_none_or(|p| s.0 > p.0) {
@@ -1726,7 +1820,11 @@ fn upgrade_parts(
             vec![(l0, 0.0, 7.6, 1.6, hi), (l1, 0.0, 6.4, 2.0, hi - 0.7)]
         };
         body.push((rounded(f.0, f.0 + bumper), Metal, Metal));
-        body.push((rounded(b.0, b.0 - bumper).into_iter().rev().collect(), Metal, Metal));
+        body.push((
+            rounded(b.0, b.0 - bumper).into_iter().rev().collect(),
+            Metal,
+            Metal,
+        ));
         if u.armor >= 3 {
             let hw = 0.3 + 0.1 * lv(u.armor);
             for s in [-1.0, 1.0] {
@@ -1848,7 +1946,11 @@ fn upgrade_parts(
                 // Round chrome hubcap, domed by a smaller disc on top.
                 let c = s * (wc + whw);
                 ground.push((wheel_disc(l, c, 0.15, wr * k * 1.4 + 0.3, wr), Metal, Metal));
-                ground.push((wheel_disc(l, c + s * 0.15, 0.1, wr * k * 0.8, wr), Metal, Metal));
+                ground.push((
+                    wheel_disc(l, c + s * 0.15, 0.1, wr * k * 0.8, wr),
+                    Metal,
+                    Metal,
+                ));
             }
         }
     }
@@ -2312,10 +2414,7 @@ mod tests {
                     times[i] = t;
                 }
             }
-            hits += collide(&mut cars)
-                .iter()
-                .filter(|h| h.1 > 15.0)
-                .count();
+            hits += collide(&mut cars).iter().filter(|h| h.1 > 15.0).count();
             t += dt;
         }
         (times, hits)
@@ -2331,7 +2430,12 @@ mod tests {
         let mut hits = 0;
         let mut time = 0.0;
         for seed in 1..=8u64 {
-            let grid = [(0.3, Steady), (0.6, Hurricane), (0.9, Steady), (0.6, Jammin)];
+            let grid = [
+                (0.3, Steady),
+                (0.6, Hurricane),
+                (0.9, Steady),
+                (0.6, Jammin),
+            ];
             let (t, h) = race_hits(seed, &grid);
             hits += h;
             time += t.iter().sum::<f32>();
@@ -2400,9 +2504,18 @@ mod tests {
             else {
                 continue;
             };
-            let horizontal = |k: usize| (pts[(k + 1) % n] - pts[(k + n - 1) % n]).normalize().x.abs() > 0.9;
+            let horizontal = |k: usize| {
+                (pts[(k + 1) % n] - pts[(k + n - 1) % n])
+                    .normalize()
+                    .x
+                    .abs()
+                    > 0.9
+            };
             let k = if horizontal(a) { a } else { b };
-            assert!(horizontal(k), "seed {seed}: neither road at the crossing is horizontal");
+            assert!(
+                horizontal(k),
+                "seed {seed}: neither road at the crossing is horizontal"
+            );
             let cross = pts[k];
             let dir = (pts[(k + 1) % n] - pts[(k + n - 1) % n]).normalize();
             // (start on the straight cell just before the ramp, already at speed)
