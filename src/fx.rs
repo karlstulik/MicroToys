@@ -316,12 +316,12 @@ fn softness(s: Surface) -> f32 {
 /// How far a car settles into a surface (pixels).
 fn sink_depth(s: Surface) -> f32 {
     match s {
-        Surface::Snow => 5.0,
-        Surface::Mud => 4.0,
-        Surface::Slush => 3.5,
-        Surface::Sand => 3.0,
-        Surface::SnowDirt => 2.0,
-        Surface::Dirt => 1.0,
+        Surface::Snow => 3.5,
+        Surface::Mud => 2.8,
+        Surface::Slush => 2.5,
+        Surface::Sand => 0.8,
+        Surface::SnowDirt => 1.4,
+        Surface::Dirt => 0.0,
         Surface::Asphalt | Surface::Ice => 0.0,
     }
 }

@@ -234,6 +234,26 @@ pub(super) fn grass_pattern(variant: usize, th: &Theme) -> Pixels {
 }
 
 /// Small repeatable per-pixel noise in 0..1.
+/// How fluid a surface is, 0 (hard) to 1 (liquid mud): sets how far it blends into its neighbours.
+fn fluidity(s: Surface) -> f32 {
+    match s {
+        Surface::Mud => 1.0,
+        Surface::Slush => 0.9,
+        Surface::Snow => 0.6,
+        Surface::Sand => 0.55,
+        Surface::SnowDirt => 0.4,
+        Surface::Dirt => 0.25,
+        Surface::Ice => 0.2,
+        Surface::Asphalt => 0.0,
+    }
+}
+
+/// Length (pixels) of the blend between two neighbouring surfaces: short for hard ones, long
+/// when either is fluid.
+fn blend_len(a: Surface, b: Surface) -> f32 {
+    40.0 + 100.0 * fluidity(a).max(fluidity(b))
+}
+
 pub(super) fn hash01(x: usize, y: usize) -> f32 {
     let mut h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263);
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
@@ -356,19 +376,37 @@ pub(super) fn paint_map(
 
                 // Surfaces change with a ragged edge instead of a straight cut.
                 let noise = hash01(gx / 2, gy / 2);
+                // Neighbouring surfaces fade smoothly into each other across the seam; the looser
+                // (more fluid) the two are, the longer and more ragged the fade.
                 let mut surface = part.surface;
                 let prev = parts[(pi + parts.len() - 1) % parts.len()].surface;
                 let next = parts[(pi + 1) % parts.len()].surface;
-                if along < 32.0 && prev != surface && noise < 0.5 * (1.0 - along / 32.0) {
-                    surface = prev;
-                } else if len - along < 32.0
-                    && next != surface
-                    && noise < 0.5 * (1.0 - (len - along) / 32.0)
-                {
-                    surface = next;
+                let variant = if th.paved { 0 } else { v % 3 };
+                let pat = |s: Surface| road_pats[s.index()][variant][py * PAT + px];
+                let mut c = pat(surface);
+                // The seam that matters here: (surface before it, surface after it, signed
+                // distance past the seam). Both sides of a seam evaluate the same function of
+                // position, so there is no step where one part ends and the next begins.
+                let reach = |a: Surface, b: Surface| blend_len(a, b) * 1.5;
+                let seam = if prev != surface && along < reach(prev, surface) {
+                    Some((prev, surface, along))
+                } else if next != surface && len - along < reach(next, surface) {
+                    Some((surface, next, along - len))
+                } else {
+                    None
+                };
+                if let Some((before, after, x)) = seam {
+                    let l = blend_len(before, after);
+                    let fluid = fluidity(before).max(fluidity(after));
+                    // The seam wanders about, more so the more fluid the surfaces are, and its
+                    // edge is slightly frayed.
+                    let wander = (value_noise(p / (14.0 + 20.0 * fluid), 9) - 0.5) * (0.6 + 0.8 * fluid);
+                    let x = x + l * (wander + (noise - 0.5) * 0.12);
+                    let s = ease((0.5 + 0.5 * x / l).clamp(0.0, 1.0));
+                    c = mix_px(pat(before), pat(after), s);
+                    // (what the surface does to cars and what is drawn on it follows the stronger one)
+                    surface = if s < 0.5 { before } else { after };
                 }
-                let mut c =
-                    road_pats[surface.index()][if th.paved { 0 } else { v % 3 }][py * PAT + px];
 
                 if pi == 0 && (along - PIECE as f32 / 2.0).abs() < 12.0 {
                     // Start line: a chequered strip across the middle of the start straight.

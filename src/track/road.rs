@@ -886,8 +886,12 @@ pub(super) fn build_road(
             waves: 0.0,
             firm: 0.0,
             kind,
-            // Squared so that most puddles are shallow and only a few are really deep.
-            depth: 0.15 + 0.85 * rand::gen_range(0.0f32, 1.0).powi(2),
+            // Most puddles are just a film (no real depth); only a few are deep, and not very.
+            depth: if rand::gen_range(0, 10) < 7 {
+                rand::gen_range(0.0f32, 0.08)
+            } else {
+                0.15 + 0.6 * rand::gen_range(0.0f32, 1.0).powi(2)
+            },
         });
         centres.push(i);
     }
@@ -936,7 +940,7 @@ pub(super) fn build_road(
             (rx, hump)
         };
         // About a third of the patches are only a shallow film or hard-baked mud: low and flat.
-        let firm = if rand::gen_range(0, 3) == 0 {
+        let firm = if rand::gen_range(0, 10) < 7 {
             rand::gen_range(0.6f32, 1.0)
         } else {
             0.0
