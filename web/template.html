@@ -33,10 +33,31 @@
 /*__GLUE__*/
 </script>
 <script>
+// Called by the game's Quit entry: leave full screen and close the tab. Browsers only allow
+// closing tabs a script opened, so otherwise reload to the start page (silent, not full screen).
+window.microtoysQuit = function () {
+  try {
+    if (document.exitFullscreen && document.fullscreenElement) document.exitFullscreen();
+    else if (document.webkitExitFullscreen && document.webkitFullscreenElement) document.webkitExitFullscreen();
+  } catch (e) {}
+  try { window.close(); } catch (e) {}
+  setTimeout(function () { location.reload(); }, 200);
+};
 (function () {
   var b64 = "/*__WASM__*/";
   document.getElementById("go").onclick = function () {
     var start = document.getElementById("start");
+    // On a phone or tablet, go full screen (needs this click); portrait and landscape both work.
+    // Browsers without the Fullscreen API (iPhone Safari) just ignore it; "Add to Home Screen"
+    // covers them.
+    if (window.matchMedia("(pointer: coarse)").matches) {
+      var el = document.documentElement;
+      var req = el.requestFullscreen || el.webkitRequestFullscreen;
+      try {
+        var p = req && req.call(el, { navigationUI: "hide" });
+        if (p && p.catch) p.catch(function () {});
+      } catch (e) {}
+    }
     start.firstElementChild.textContent = "Loading…";
     this.remove();
     // Let the "Loading…" text paint, then decode and start (the click also unlocks audio).

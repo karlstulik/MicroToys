@@ -119,7 +119,17 @@ pub struct TouchControls {
     pinch: Option<f32>,
     /// A finger has been seen: show the controls and drive with automatic gas.
     pub seen: bool,
+    /// Direction steering instead of wheel steering: the car turns towards where the joystick is
+    /// pushed and only accelerates while it is pushed (Options > Touch > Steering).
+    pub direction: bool,
+    /// The player's car heading in radians (screen coordinates, y down), for direction steering.
+    pub heading: f32,
 }
+
+/// How far the joystick must be pushed (0..1) to drive in direction mode.
+const DIR_DEAD: f32 = 0.25;
+/// Heading error (radians) within which the car is considered to point the right way.
+const DIR_TOLERANCE: f32 = 0.12;
 
 impl TouchControls {
     /// Process this frame's fingers. `racing`: the car is under the player's control (controls
@@ -201,13 +211,29 @@ impl TouchControls {
         }
 
         if racing {
-            if self.lean.x < -STEER_DEAD {
-                out.held.insert(KeyCode::ArrowLeft);
+            let pushed = self.lean.length() > DIR_DEAD;
+            if self.direction {
+                // Turn the shortest way towards the pushed direction.
+                if pushed {
+                    let want = self.lean.y.atan2(self.lean.x);
+                    let diff = (want - self.heading + std::f32::consts::PI)
+                        .rem_euclid(std::f32::consts::TAU)
+                        - std::f32::consts::PI;
+                    if diff > DIR_TOLERANCE {
+                        out.held.insert(KeyCode::ArrowRight);
+                    } else if diff < -DIR_TOLERANCE {
+                        out.held.insert(KeyCode::ArrowLeft);
+                    }
+                }
+            } else {
+                if self.lean.x < -STEER_DEAD {
+                    out.held.insert(KeyCode::ArrowLeft);
+                }
+                if self.lean.x > STEER_DEAD {
+                    out.held.insert(KeyCode::ArrowRight);
+                }
             }
-            if self.lean.x > STEER_DEAD {
-                out.held.insert(KeyCode::ArrowRight);
-            }
-            if gas && self.seen {
+            if gas && self.seen && (!self.direction || pushed) {
                 out.held.insert(KeyCode::ArrowUp);
             }
             if self.brake.is_some() {
@@ -255,6 +281,28 @@ mod tests {
             "letting go straightens the wheel"
         );
         assert!(t.stick.is_none());
+    }
+
+    #[test]
+    fn direction_joystick_turns_towards_the_push_and_gas_needs_a_push() {
+        let mut t = TouchControls {
+            direction: true,
+            heading: 0.0, // car points right
+            ..default()
+        };
+        let o = t.update(L, &[f(1, 100.0, 250.0, true)], true, true, false);
+        assert!(!o.held.contains(&KeyCode::ArrowUp), "no push, no gas");
+        // Push down (screen y grows): the car, pointing right, must turn right (clockwise).
+        let o = t.update(L, &[f(1, 100.0, 330.0, false)], true, true, false);
+        assert!(o.held.contains(&KeyCode::ArrowUp));
+        assert!(o.held.contains(&KeyCode::ArrowRight));
+        // Push up: turn left.
+        let o = t.update(L, &[f(1, 100.0, 170.0, false)], true, true, false);
+        assert!(o.held.contains(&KeyCode::ArrowLeft));
+        // Pushing the way the car already points: straight on.
+        let o = t.update(L, &[f(1, 180.0, 250.0, false)], true, true, false);
+        assert!(!o.held.contains(&KeyCode::ArrowLeft) && !o.held.contains(&KeyCode::ArrowRight));
+        assert!(o.held.contains(&KeyCode::ArrowUp));
     }
 
     #[test]

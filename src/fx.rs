@@ -154,6 +154,9 @@ pub const DEFAULT_MARK_DIST: f32 = 12000.0;
 pub struct Fx {
     /// Distance each car's tyre tracks stay on the road, in pixels (Options > Graphics).
     pub mark_dist: f32,
+    /// How much spray, dust, splats and smears to keep (Options > Graphics > Effects): 1 all of
+    /// it, down to a tenth. Scales the particle limits below, so fewer things are updated and drawn.
+    pub detail: f32,
     /// Number of cars last updated (the track limit is shared between them).
     cars_seen: usize,
     puffs: Vec<Puff>,
@@ -362,9 +365,15 @@ impl Fx {
         ((self.mark_dist / MARK_STEP * 2.0) as usize * cars.max(1)).min(MAX_MARKS)
     }
 
+    /// A particle limit scaled by the effects level (never below 1).
+    fn cap(&self, max: usize) -> usize {
+        ((max as f32 * self.detail) as usize).max(1)
+    }
+
     pub fn new() -> Self {
         Fx {
             mark_dist: DEFAULT_MARK_DIST,
+            detail: 1.0,
             cars_seen: 4,
             puffs: vec![],
             marks: VecDeque::new(),
@@ -487,7 +496,7 @@ impl Fx {
     }
 
     fn ripple(&mut self, pos: Vec2, z: f32, speed: f32) {
-        if self.ripples.len() >= MAX_RIPPLES {
+        if self.ripples.len() >= self.cap(MAX_RIPPLES) {
             self.ripples.remove(0);
         }
         self.ripples.push(Ripple {
@@ -500,7 +509,7 @@ impl Fx {
     }
 
     fn splat(&mut self, pos: Vec2, z: f32, r: f32, col: Color) {
-        if self.splats.len() >= MAX_SPLATS {
+        if self.splats.len() >= self.cap(MAX_SPLATS) {
             self.splats.pop_front();
         }
         let total = rand::gen_range(5.0, 9.0);
@@ -517,7 +526,7 @@ impl Fx {
     /// Throw `count` droplets out low across the water from `pos`, mainly along `base`.
     fn spray(&mut self, pos: Vec2, z: f32, base: Vec2, count: usize, power: f32) {
         for _ in 0..count {
-            if self.drops.len() >= MAX_DROPS {
+            if self.drops.len() >= self.cap(MAX_DROPS) {
                 self.drops.remove(0);
             }
             let a = rand::gen_range(0.0, std::f32::consts::TAU);
@@ -537,7 +546,7 @@ impl Fx {
 
     /// Fling one particle (water if `clod` is None) with an explicit upward speed.
     fn fling(&mut self, pos: Vec2, z: f32, vel: Vec2, vz: f32, size: f32, clod: Option<Color>) {
-        if self.drops.len() >= MAX_DROPS {
+        if self.drops.len() >= self.cap(MAX_DROPS) {
             self.drops.remove(0);
         }
         self.drops.push(Drop {
@@ -573,7 +582,7 @@ impl Fx {
         grow: f32,
         alpha: f32,
     ) {
-        if self.puffs.len() >= MAX_PUFFS {
+        if self.puffs.len() >= self.cap(MAX_PUFFS) {
             self.puffs.remove(0);
         }
         self.puffs.push(Puff {
@@ -703,7 +712,7 @@ impl Fx {
         }
         for (face, out, z, col) in wall_hits {
             let tan = vec2(-out.y, out.x);
-            if self.smears.len() >= MAX_WALL_SMEARS {
+            if self.smears.len() >= self.cap(MAX_WALL_SMEARS) {
                 self.smears.pop_front();
             }
             self.smears.push_back(WallSmear {
@@ -1030,7 +1039,7 @@ impl Fx {
                     for _ in 0..count {
                         let (face, out, z) = track.wall_face(car.pos, seg);
                         let tan = vec2(-out.y, out.x);
-                        if self.smears.len() >= MAX_WALL_SMEARS {
+                        if self.smears.len() >= self.cap(MAX_WALL_SMEARS) {
                             self.smears.pop_front();
                         }
                         self.smears.push_back(WallSmear {
@@ -1121,7 +1130,7 @@ impl Fx {
                             let clear = ((0.85 - cv.depth) / 0.5).clamp(0.0, 1.0);
                             if clear > 0.05 {
                                 let total = 0.5 + 2.5 * (1.0 - cv.fluid);
-                                if self.wakes.len() >= MAX_WAKES {
+                                if self.wakes.len() >= self.cap(MAX_WAKES) {
                                     self.wakes.pop_front();
                                 }
                                 self.wakes.push_back(Wake {

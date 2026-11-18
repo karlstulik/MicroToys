@@ -104,6 +104,19 @@ fn game_update(
     );
     game.keys2 = merged.p2.clone();
     if game.update(time.delta_secs().min(0.05), &merged.keys) {
+        #[cfg(target_arch = "wasm32")]
+        quit_web();
         exit.write(AppExit::Success);
+    }
+}
+
+/// In the browser, quitting leaves full screen and closes the tab (see `microtoysQuit` in
+/// `web/template.html`; browsers only close tabs a script opened, so it falls back to reloading
+/// the start page).
+#[cfg(target_arch = "wasm32")]
+fn quit_web() {
+    let f = js_sys::Reflect::get(&js_sys::global(), &"microtoysQuit".into()).unwrap_or_default();
+    if f.is_function() {
+        let _ = js_sys::Function::from(f).call0(&js_sys::Object::new());
     }
 }

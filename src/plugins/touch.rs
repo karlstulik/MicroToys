@@ -65,6 +65,8 @@ fn read_touches(
         .collect();
     let (racing, gas) = driving(&game);
     let fixed = game.touch_stick == 1;
+    input.controls.direction = game.touch_steer == 1;
+    input.controls.heading = game.cars.first().map_or(0.0, |c| c.angle);
     let out = input.controls.update(layout, &fingers, racing, gas, fixed);
     input.held = out.held;
     input.taps = out.taps;

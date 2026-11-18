@@ -153,8 +153,12 @@ pub enum Page {
     Display,
     /// Options > Graphics: settings for slower computers.
     Graphics,
-    /// Options > Controls: key bindings and touch joystick style.
+    /// Options > Controls: hub with the Keyboard and (touch devices only) Touch pages.
     Controls,
+    /// Options > Controls > Keyboard: key bindings.
+    Keyboard,
+    /// Options > Controls > Touch (touch devices only): joystick and steering style.
+    Touch,
     /// Quick play: choose how hard the rivals are.
     Difficulty,
     /// Multiplayer: the ways to play with a friend.
@@ -214,6 +218,8 @@ pub struct Game {
     pub display: usize,
     /// Touch joystick style (index into `STICK_STYLES`): 0 floating, 1 fixed.
     pub touch_stick: usize,
+    /// Touch steering style (index into `STEER_STYLES`): 0 wheel, 1 direction.
+    pub touch_steer: usize,
     /// Touch controls are in use: shows Options > Controls. Off in a desktop browser until a
     /// finger touches the screen (see `touch::touch_device`).
     pub touch: bool,
@@ -221,6 +227,16 @@ pub struct Game {
     pub track_dist: u32,
     /// Anti-aliasing level (index into `AA_MODES`: off, 2x, 4x), applied to the cameras by `game_update`.
     pub aa: usize,
+    /// How many particles (spray, dust, splats) are kept (index into `EFFECT_LEVELS`).
+    pub effects: usize,
+    /// Graphics are automatic (Options > Graphics > Preset: Auto): `auto_tune` lowers the preset
+    /// `auto_level` (index into `PRESETS`) when the frame rate is poor.
+    pub auto_quality: bool,
+    pub auto_level: usize,
+    /// Frame-rate watch for `auto_tune`: start-up grace time, and the time and frames sampled.
+    perf_warm: f32,
+    perf_time: f32,
+    perf_frames: u32,
     /// V-sync: frames wait for the display refresh (Options > Graphics), applied by `game_update`.
     pub vsync: bool,
     /// Keyboard keys for the driving actions (Options > Controls).
@@ -304,13 +320,32 @@ impl Game {
                 "Controls".into(),
                 "Back".into(),
             ],
+            Page::Controls => {
+                let mut v: Vec<String> = vec!["Keyboard".into()];
+                if self.touch {
+                    v.push("Touch".into());
+                }
+                v.push("Back".into());
+                v
+            }
+            Page::Touch => vec![
+                format!("Joystick: {}", STICK_STYLES[self.touch_stick]),
+                format!("Steering: {}", STEER_STYLES[self.touch_steer]),
+                "Back".into(),
+            ],
             Page::Graphics => vec![
+                if self.auto_quality {
+                    format!("Preset: Auto ({})", PRESETS[self.auto_level])
+                } else {
+                    format!("Preset: {}", self.preset().map_or("Custom", |p| PRESETS[p]))
+                },
+                format!("Effects: {}", EFFECT_LEVELS[self.effects]),
                 format!("Tyre track distance: {}", self.track_dist),
                 format!("Anti-aliasing: {}", AA_MODES[self.aa]),
                 format!("V-sync: {}", if self.vsync { "On" } else { "Off" }),
                 "Back".into(),
             ],
-            Page::Controls => {
+            Page::Keyboard => {
                 let mut v: Vec<String> = vec![format!("Keys: Player {}", self.key_set + 1)];
                 v.extend(ACTIONS
                     .iter()
@@ -323,9 +358,6 @@ impl Game {
                         }
                     }));
                 v.push("Reset keys".into());
-                if self.touch {
-                    v.push(format!("Joystick: {}", STICK_STYLES[self.touch_stick]));
-                }
                 v.push("Back".into());
                 v
             }
@@ -381,9 +413,16 @@ impl Game {
             cup_msg: vec![],
             display: 0,
             touch_stick: 0,
+            touch_steer: 0,
             touch: crate::touch::touch_device(),
             track_dist: TRACK_DIST_DEFAULT,
             aa: 0,
+            effects: 0,
+            auto_quality: true,
+            auto_level: 0,
+            perf_warm: 0.0,
+            perf_time: 0.0,
+            perf_frames: 0,
             vsync: true,
             binds: Bindings::default(),
             key_set: 0,
@@ -415,6 +454,8 @@ impl Game {
             knock_cd: 0.0,
             autopilot: std::env::var("MICROTOYS_AUTO").is_ok(),
         };
+        // Graphics start automatic: the platform's usual level, lowered if the frame rate is poor.
+        g.start_auto();
         g.start_race();
         g
     }
@@ -610,7 +651,7 @@ impl Game {
             self.menu_open = self.click || keys.get_just_pressed().any(|k| *k != KeyCode::F5);
         } else {
             // The mouse highlights the item under it; a click chooses it.
-            if let Some(i) = self.pointer().and_then(|p| menu_hit(p, n)) {
+            if let Some(i) = self.pointer().and_then(|p| menu_hit(p, n, self.touch)) {
                 sel = i;
                 chosen |= self.click;
             }
@@ -621,25 +662,12 @@ impl Game {
                 sel = (sel + n - 1) % n;
             }
             chosen |= keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
-            if self.page == Page::Graphics && sel == 0 {
+            if self.page == Page::Graphics && sel < GRAPHICS_ROWS {
                 let dir = keys.just_pressed(KeyCode::ArrowRight) as i32
                     - keys.just_pressed(KeyCode::ArrowLeft) as i32;
                 if dir != 0 {
-                    self.adjust_track_dist(dir);
+                    self.step_graphics(sel, dir);
                 }
-            }
-            if self.page == Page::Graphics && sel == 1 {
-                let dir = keys.just_pressed(KeyCode::ArrowRight) as i32
-                    - keys.just_pressed(KeyCode::ArrowLeft) as i32;
-                if dir != 0 {
-                    self.aa = (self.aa as i32 + dir).rem_euclid(AA_MODES.len() as i32) as usize;
-                }
-            }
-            if self.page == Page::Graphics
-                && sel == 2
-                && (keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::ArrowLeft))
-            {
-                self.vsync = !self.vsync;
             }
             if keys.just_pressed(KeyCode::Escape) {
                 match self.page {
@@ -666,6 +694,14 @@ impl Game {
                     Page::Controls => {
                         self.page = Page::Options;
                         sel = 2;
+                    }
+                    Page::Keyboard => {
+                        self.page = Page::Controls;
+                        sel = 0;
+                    }
+                    Page::Touch => {
+                        self.page = Page::Controls;
+                        sel = 1;
                     }
                     Page::Difficulty => {
                         self.page = Page::Main;
@@ -712,7 +748,21 @@ impl Game {
                         self.menu = Some(0);
                     }
                 }
-                Page::Controls => {
+                Page::Controls => match sel {
+                    0 => {
+                        self.page = Page::Keyboard;
+                        self.menu = Some(0);
+                    }
+                    1 if self.touch => {
+                        self.page = Page::Touch;
+                        self.menu = Some(0);
+                    }
+                    _ => {
+                        self.page = Page::Options;
+                        self.menu = Some(2);
+                    }
+                },
+                Page::Keyboard => {
                     let reset = ACTIONS.len() + 1;
                     if sel == 0 {
                         self.key_set = (self.key_set + 1) % SETS;
@@ -720,21 +770,25 @@ impl Game {
                         self.rebinding = Some(sel - 1);
                     } else if sel == reset {
                         self.binds = Bindings::default();
-                    } else if self.touch && sel == reset + 1 {
-                        self.touch_stick = (self.touch_stick + 1) % STICK_STYLES.len();
                     } else {
-                        self.page = Page::Options;
-                        self.menu = Some(2);
+                        self.page = Page::Controls;
+                        self.menu = Some(0);
+                    }
+                }
+                Page::Touch => {
+                    if sel == 0 {
+                        self.touch_stick = (self.touch_stick + 1) % STICK_STYLES.len();
+                    } else if sel == 1 {
+                        self.touch_steer = (self.touch_steer + 1) % STEER_STYLES.len();
+                    } else {
+                        self.page = Page::Controls;
+                        self.menu = Some(1);
                     }
                 }
                 Page::Graphics => {
-                    if sel == 0 {
+                    if sel < GRAPHICS_ROWS {
                         // Enter or a click adds a step (wrapping round); Left / Right adjust too.
-                        self.adjust_track_dist(1);
-                    } else if sel == 1 {
-                        self.aa = (self.aa + 1) % AA_MODES.len();
-                    } else if sel == 2 {
-                        self.vsync = !self.vsync;
+                        self.step_graphics(sel, 1);
                     } else {
                         self.page = Page::Options;
                         self.menu = Some(1);
@@ -815,6 +869,103 @@ impl Game {
             _ => self.update_race(dt, &ButtonInput::default()),
         }
         false
+    }
+
+    /// Automatic graphics: watch the frame rate and, when it stays low, drop to the next lighter
+    /// preset (never back up, so the settings do not flip-flop). Does nothing once the player has
+    /// picked a preset or changed a graphics option by hand.
+    fn auto_tune(&mut self, dt: f32) {
+        if !self.auto_quality || self.auto_level + 1 >= PRESETS.len() {
+            return;
+        }
+        // Let start-up (map generation, loading) settle, and ignore hitches such as a hidden tab.
+        if self.perf_warm < AUTO_WARMUP {
+            self.perf_warm += dt;
+            return;
+        }
+        if dt > 0.2 {
+            return;
+        }
+        self.perf_time += dt;
+        self.perf_frames += 1;
+        if self.perf_time >= AUTO_WINDOW {
+            let avg = self.perf_time / self.perf_frames as f32;
+            self.perf_time = 0.0;
+            self.perf_frames = 0;
+            if avg > AUTO_SLOW_FRAME {
+                self.auto_level += 1;
+                self.apply_preset(self.auto_level);
+            }
+        }
+    }
+
+    /// Start automatic graphics from the platform's usual level (phones and tablets lighter).
+    fn start_auto(&mut self) {
+        self.auto_quality = true;
+        self.auto_level = if self.touch { 1 } else { 0 };
+        self.perf_warm = 0.0;
+        self.perf_time = 0.0;
+        self.perf_frames = 0;
+        self.apply_preset(self.auto_level);
+    }
+
+    /// Which graphics preset the settings match (index into `PRESETS`), or None when customised.
+    pub fn preset(&self) -> Option<usize> {
+        PRESET_VALUES
+            .iter()
+            .position(|&(dist, effects)| dist == self.track_dist && effects == self.effects)
+    }
+
+    /// Set the effects level (index into `EFFECT_LEVELS`).
+    pub fn set_effects(&mut self, i: usize) {
+        self.effects = i.min(EFFECT_LEVELS.len() - 1);
+        self.fx.detail = EFFECT_DETAIL[self.effects];
+    }
+
+    /// Apply a graphics preset (index into `PRESETS`): tyre tracks and effects.
+    pub fn apply_preset(&mut self, i: usize) {
+        let (dist, effects) = PRESET_VALUES[i.min(PRESETS.len() - 1)];
+        self.track_dist = dist;
+        self.fx.mark_dist = dist as f32;
+        self.set_effects(effects);
+    }
+
+    /// Step Options > Graphics row `row` by `dir` (+1 / -1), wrapping round.
+    fn step_graphics(&mut self, row: usize, dir: i32) {
+        match row {
+            0 => {
+                // Auto, then the fixed presets. From a customised state either direction lands on one.
+                let n = PRESETS.len() as i32 + 1;
+                let cur = if self.auto_quality {
+                    Some(0)
+                } else {
+                    self.preset().map(|p| p + 1)
+                };
+                let next = cur.map_or(if dir > 0 { 0 } else { n as usize - 1 }, |c| {
+                    (c as i32 + dir).rem_euclid(n) as usize
+                });
+                if next == 0 {
+                    self.start_auto();
+                } else {
+                    self.auto_quality = false;
+                    self.apply_preset(next - 1);
+                }
+            }
+            1 => {
+                self.auto_quality = false;
+                let n = EFFECT_LEVELS.len() as i32;
+                self.set_effects((self.effects as i32 + dir).rem_euclid(n) as usize);
+            }
+            2 => {
+                self.auto_quality = false;
+                self.adjust_track_dist(dir);
+            }
+            3 => {
+                self.auto_quality = false;
+                self.aa = (self.aa as i32 + dir).rem_euclid(AA_MODES.len() as i32) as usize;
+            }
+            _ => self.vsync = !self.vsync,
+        }
     }
 
     /// Change the tyre-track distance by `steps` (negative lowers it), wrapping past either end.
@@ -903,6 +1054,7 @@ impl Game {
 
     /// Returns true when the game should quit.
     pub fn update(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
+        self.auto_tune(dt);
         // F5 (new random map) works behind the menu and during a quick-play race, but never in
         // a career (where the map is part of the cup).
         let quick_race = self.menu.is_none()
@@ -954,11 +1106,7 @@ impl Game {
             }
             let mut chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
             if let Some(p) = self.pointer() {
-                if let Some(i) = PAUSE_ITEMS.iter().position(|&(y, size)| {
-                    p.y >= y - size * 0.8
-                        && p.y <= y + size * 0.3
-                        && (p.x - SCREEN_W / 2.0).abs() < 260.0
-                }) {
+                if let Some(i) = pause_hit(p, self.touch) {
                     self.pause_sel = i;
                     chosen |= self.click;
                 }
