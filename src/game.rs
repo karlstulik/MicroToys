@@ -1121,7 +1121,9 @@ impl Game {
             // they drive changes. In a career that follows the cup; quick play follows the chosen
             // difficulty and still toughens up a little each race.
             let skill = match (self.mode, self.career.active) {
-                (Mode::Career, Some(cup)) if self.menu.is_none() => {
+                // The menu demo shows everyone driving as well as they can.
+                _ if self.menu.is_some() => 1.0,
+                (Mode::Career, Some(cup)) => {
                     career::rival_skill(cup, self.career.race, i)
                 }
                 _ => {
@@ -1135,7 +1137,12 @@ impl Game {
             rival.stripe_color = PAINTS[contrast_paint(paint)].1;
             rival.logo = RIVAL_LOGOS[i];
             rival.logo_color = rival.stripe_color;
-            rival.personality = personality;
+            // The menu demo has no ramming: the madman drives a tidy race like everyone else.
+            rival.personality = if self.menu.is_some() && personality == Personality::Madman {
+                Personality::Hurricane
+            } else {
+                personality
+            };
             rival.skill = skill;
             rival.kind = other_kinds[i % other_kinds.len()];
             self.cars.push(rival);

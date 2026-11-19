@@ -990,7 +990,7 @@ impl Car {
                 // A jump ramp must not rob the car of the speed it needs to clear the gap.
                 0.0
             } else if slope > 0.0 {
-                (1.0 - 0.12 * trac).max(0.0) * (self.speed.max(0.0) / 40.0).min(1.0)
+                (1.0 - 0.3 * trac).max(0.4) * (self.speed.max(0.0) / 40.0).min(1.0)
             } else {
                 1.0
             };

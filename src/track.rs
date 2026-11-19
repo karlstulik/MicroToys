@@ -735,10 +735,13 @@ impl Track {
     /// True if `p` (on road segment `seg`) is on a jump ramp at a crossing, the only road built
     /// to throw cars into the air (bridge approaches are lifted too, but are not ramps).
     pub fn on_ramp(&self, p: Vec2, seg: usize) -> bool {
+        let (_, _, i, _) = self.nearest_on(p, seg);
+        if self.road.crest[i] {
+            return true; // a ramp built into the road itself
+        }
         if self.road.bridge {
             return false;
         }
-        let (_, _, i, _) = self.nearest_on(p, seg);
         self.road.lift[i] > 0.0
     }
 

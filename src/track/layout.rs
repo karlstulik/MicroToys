@@ -111,7 +111,69 @@ pub(super) fn straight4_line() -> Vec<Vec2> {
     vec![vec2(0.0, 0.5), vec2(2.0, 0.5), vec2(4.0, 0.5)]
 }
 
-pub(super) const PATTERNS: [Pattern; 7] = [
+/// Grand sweeper: a long 90 degree right turn of radius 2 cells over a 3x3 block (like the big
+/// flowing corners at Laguna Seca or Phoenix).
+pub(super) fn grand_sweeper_line() -> Vec<Vec2> {
+    let mut line = vec![vec2(0.0, 0.5)];
+    line.extend((0..=24).map(|k| {
+        let a = -FRAC_PI_2 + k as f32 / 24.0 * FRAC_PI_2;
+        vec2(0.5 + 2.0 * a.cos(), 2.5 + 2.0 * a.sin())
+    }));
+    line.push(vec2(2.5, 3.0));
+    line
+}
+
+/// Long esses: a gentle smoothstep that moves the road one cell sideways over five cells, the
+/// flowing left-right of a road course rather than a sharp chicane.
+pub(super) fn esses_line() -> Vec<Vec2> {
+    (0..=30)
+        .map(|k| {
+            let s = k as f32 / 30.0;
+            vec2(5.0 * s, 0.5 + s * s * (3.0 - 2.0 * s))
+        })
+        .collect()
+}
+
+/// Horseshoe: a wide 180 degree turn of radius 1.5 cells over a 3x4 block, sending the road back
+/// three cells over (the big loops of Mid-Ohio or Road America).
+pub(super) fn horseshoe_line() -> Vec<Vec2> {
+    let mut line = vec![vec2(0.0, 0.5), vec2(1.0, 0.5)];
+    for k in 1..=28 {
+        let a = -FRAC_PI_2 + k as f32 / 28.0 * 2.0 * FRAC_PI_2;
+        line.push(vec2(1.0 + 1.5 * a.cos(), 2.0 + 1.5 * a.sin()));
+    }
+    line.push(vec2(0.0, 3.5));
+    line
+}
+
+pub(super) const PATTERNS: [Pattern; 10] = [
+    Pattern {
+        name: "grand sweeper",
+        cells: &[(0, 0), (1, 0), (2, 0), (2, 1), (2, 2)],
+        exit: 1,
+        extra: &[(0, 1), (1, 1), (0, 2), (1, 2)],
+        line: grand_sweeper_line,
+        weight: 2,
+        style: Style::Plain,
+    },
+    Pattern {
+        name: "esses",
+        cells: &[(0, 0), (1, 0), (2, 0), (2, 1), (3, 1), (4, 1)],
+        exit: 0,
+        extra: &[(0, 1), (1, 1), (3, 0), (4, 0)],
+        line: esses_line,
+        weight: 2,
+        style: Style::Plain,
+    },
+    Pattern {
+        name: "horseshoe",
+        cells: &[(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (2, 3), (1, 3), (0, 3)],
+        exit: 2,
+        extra: &[(0, 1), (1, 1), (0, 2), (1, 2)],
+        line: horseshoe_line,
+        weight: 4,
+        style: Style::Plain,
+    },
     Pattern {
         name: "dogleg",
         cells: &[(0, 0), (1, 0), (1, 1), (2, 1)],

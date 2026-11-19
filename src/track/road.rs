@@ -197,6 +197,8 @@ pub(super) struct Road {
     pub(super) stones: Vec<Stone>,
     /// How far a jump ramp raises each sample above the ground (0 away from a crossing).
     pub(super) lift: Vec<f32>,
+    /// Samples on the climb of a road ramp (a hill built into the road on a straight).
+    pub(super) crest: Vec<bool>,
     /// Samples inside the trench of a jump: no road surface is drawn there (the other road runs
     /// along the floor).
     pub(super) gap: Vec<bool>,
@@ -1188,6 +1190,143 @@ pub(super) fn build_road(
         }
     }
 
+    //    f1) Rolling stretches: the whole road runs over a row of rounded mounds, so the entire
+    //        width rises and falls with the landscape. Horizontal straights on loose surfaces
+    //        only, clear of crossings, puddles, mud and lumps; eased in and out at the ends.
+    let mut rolling = vec![false; n];
+    {
+        const MARGIN: usize = 6;
+        let mut sites = 0;
+        for _ in 0..if all_tar { 0 } else { 1500 } {
+            if sites >= 3 {
+                break;
+            }
+            let i = rand::gen_range(0, n);
+            let d0 = dir(i);
+            if d0.x.abs() < 0.995 {
+                continue;
+            }
+            let dirt = matches!(parts[part[i]].surface, Surface::Dirt | Surface::SnowDirt);
+            if !dirt && rand::gen_range(0.0f32, 1.0) < 0.5 {
+                continue;
+            }
+            let mounds = rand::gen_range(3, 7);
+            let wave = rand::gen_range(14usize, 25); // samples per mound (112..200 px)
+            let amp = rand::gen_range(6.0f32, 15.0) * if dirt { 1.3 } else { 1.0 };
+            let len = mounds * wave;
+            let ok = (0..=len + 2 * MARGIN).all(|j| {
+                let k = (i + n + j - MARGIN) % n;
+                part[k] != 0
+                    && unpaved(k)
+                    && !rolling[k]
+                    && !by_crossing(k)
+                    && !gap[k]
+                    && lift[k] == 0.0
+                    && span[k] == 0.0
+                    && !no_wall[k]
+                    && parts[part[k]].style != Style::Pit
+                    && dir(k).dot(d0) > 0.995
+                    && puddles
+                        .iter()
+                        .chain(mud.iter())
+                        .all(|u| pos[k].distance(u.c) > u.rx.max(u.ry) + 24.0)
+                    && lumps
+                        .iter()
+                        .all(|l| pos[k].distance(l.c) > l.len + l.hw + 24.0)
+            });
+            if !ok {
+                continue;
+            }
+            sites += 1;
+            for j in 0..=len {
+                let k = (i + j) % n;
+                let t = j as f32 / len as f32;
+                // A window fades the waves in and out; each mound is 0 at its feet.
+                let window = (std::f32::consts::PI * t).sin().powi(2);
+                let mound = 0.5 - 0.5 * (std::f32::consts::TAU * mounds as f32 * t).cos();
+                h[k] += amp * window * mound;
+            }
+            // Keep a margin so other features do not butt up against the ends.
+            for j in 0..=len + 2 * MARGIN {
+                rolling[(i + n + j - MARGIN) % n] = true;
+            }
+        }
+    }
+
+    //    f2) Road ramps: a stretch of the road itself climbs in a long rise and drops away
+    //        abruptly, on any straight that runs across the screen (any surface). Fast cars
+    //        leave the ground at the lip. Kept clear of crossings, puddles, mud and lumps.
+    let mut crest = vec![false; n];
+    {
+        const MARGIN: usize = 6;
+        let mut sites: Vec<usize> = vec![];
+        // Never on a tarmac circuit, and never on a paved stretch of a mixed one.
+        for _ in 0..if all_tar { 0 } else { 2000 } {
+            if sites.len() >= 7 {
+                break;
+            }
+            let i = rand::gen_range(0, n);
+            let d0 = dir(i);
+            // Horizontal straights only (running across the screen, so seen from the side).
+            if d0.x.abs() < 0.995 || sites.iter().any(|&s| sample_gap(i, s) < 90) {
+                continue;
+            }
+            // Small kickers to big ones: the bigger, the longer the climb (96..208 px, 12..40 high).
+            // Dirt roads get them most: more of them, and mostly big.
+            let dirt = matches!(parts[part[i]].surface, Surface::Dirt | Surface::SnowDirt);
+            if !dirt && rand::gen_range(0.0f32, 1.0) < 0.6 {
+                continue;
+            }
+            let size = rand::gen_range(0.0f32, 1.0);
+            let (size, scale) = if dirt { (size.sqrt(), 1.35) } else { (size, 1.0) };
+            let up = ((12.0 + size * 14.0) * scale).round() as usize;
+            let down = ((6.0 + size * 4.0) * scale).round() as usize;
+            let hill = (12.0 + size * 28.0) * scale;
+            // A level, rounded-off top between the climb and the drop (64..160 px).
+            let top = ((8.0 + size * 12.0) * scale).round() as usize;
+            let ok = (0..=up + top + down + 2 * MARGIN).all(|j| {
+                let k = (i + n + j - MARGIN) % n;
+                part[k] != 0
+                    && unpaved(k)
+                    && !rolling[k]
+                    && !by_crossing(k)
+                    && !gap[k]
+                    && lift[k] == 0.0
+                    && span[k] == 0.0
+                    && !no_wall[k]
+                    && parts[part[k]].style != Style::Pit
+                    && dir(k).dot(d0) > 0.995
+                    && puddles
+                        .iter()
+                        .chain(mud.iter())
+                        .all(|u| pos[k].distance(u.c) > u.rx.max(u.ry) + 24.0)
+                    && lumps
+                        .iter()
+                        .all(|l| pos[k].distance(l.c) > l.len + l.hw + 24.0)
+            });
+            if !ok {
+                continue;
+            }
+            sites.push(i);
+            for j in 0..=up + top + down {
+                let k = (i + j) % n;
+                // Rounded all over: eased in at the foot and over a domed crest, then a
+                // shorter, still smooth drop.
+                let rise = if j <= up {
+                    let u = j as f32 / up as f32;
+                    u * u * (3.0 - 2.0 * u)
+                } else if j <= up + top {
+                    1.0
+                } else {
+                    let d = (j - up - top) as f32 / down as f32;
+                    1.0 - d * d * (3.0 - 2.0 * d)
+                };
+                h[k] += hill * rise;
+                crest[k] = j <= up;
+            }
+        }
+    }
+
     //    g) Pit straights: open the barrier on the pit side.
     let mut pit_side = vec![0.0f32; n];
     let mut pit_out = vec![0.0f32; n];
@@ -1216,6 +1355,8 @@ pub(super) fn build_road(
             || by_crossing(i)
             || gap[i]
             || lift[i] > 0.0
+            || crest[i]
+            || rolling[i]
             || span[i] > 0.0
             || parts[part[i]].style == Style::Pit
             || all_tar
@@ -1318,6 +1459,7 @@ pub(super) fn build_road(
         pit_out,
         pit_wall,
         lift,
+        crest,
         gap,
         span,
         bridge: kind == Cross::Bridge && cross.is_some() && hubs.is_some(),
