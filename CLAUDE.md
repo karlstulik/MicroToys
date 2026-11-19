@@ -7,7 +7,7 @@ Top-down toy-car racing game. Rust 2021, Bevy 0.20 (`wav` feature only). Single 
 ```bash
 cargo run --release          # play
 cargo dev                    # fast iteration: `run --features dev` (Bevy dynamically linked; not for release)
-cargo test                   # unit tests (car, career, gfx, input, track, ui)
+cargo test                   # unit tests (car, career, gfx, input, net, track, ui)
 cargo clippy                 # main.rs allows too_many_arguments / needless_range_loop on purpose
 ```
 
@@ -40,6 +40,7 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 | `ui/` | `Hud` description (`mod.rs`), 2D drawing (`draw.rs`), menu screens and the shop (`screens.rs`) |
 | `input.rs` | Merges WASD + gamepad into the arrow/Enter/Esc keyboard input the logic reads – add new bindings here, not in game code |
 | `gfx.rs` | `Color`, `GMesh` (CPU triangle mesh uploaded to Bevy), tiny RNG (`gfx::rng`, seeded via `srand`) |
+| `net.rs` | Online play over UDP (std sockets, no extra crate): wire format, `Host`, `Client`, loopback test. Plain Rust, no Bevy. The `online_*`/`net_*` methods at the end of `game.rs` connect it to the race |
 | `fx.rs`, `sfx.rs`, `minimap.rs`, `showroom.rs` | Particles/effects, synthesised WAV sounds, corner minimap, shop test-drive camera / garage turntable |
 
 ## Key concepts
@@ -47,6 +48,7 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 - **Grid track**: map is `COLS`x`ROWS` = 8x7 cells of `PIECE` = 128 px (`SCREEN_W`x`SCREEN_H` = 1024x896). Road shapes (Straight 1 cell, Corner 1, Sweeper 2x2, Chicane 3x2, Hairpin 3x3) are rotated/mirrored into a closed loop. Land texture extends 640 px margin around the screen.
 - **Diagonal pieces**: `dogleg` (3x2, 45° cut-across) and `chamfer` (2x2, 90° turn as two 45° bends) in `track/layout.rs`; their lines are polylines rounded by `rounded()`.
 - **Crossings / jump ramps**: ~60% of maps start from a figure-8 (`layout::figure_eight`) that passes through one cell twice (`crossing_cell`); that cell and its 4 neighbours stay plain straights. In `build_road` the horizontal pass gets ramps (`RAMP_H`/`RAMP_LEN`) and a trench (`GAP_HALF`; `Road::lift`/`gap`/`no_wall`) that cars leap, while the vertical pass runs along the trench floor at the same height. Lumps, puddles and mud keep clear of it.
+- **Online play** (`Mode::Online`, `State::Lobby`, `net.rs`): host-authoritative, up to 4 humans, the rest of the 4 cars are AI run by the host. The host runs the normal race (`update_race_online`), driving guests' cars from their received `Input`, and sends 30 Hz snapshots. A guest runs the same physics on its own car (prediction) and replays the host's controls (`net_ctl`) for the others, then eases everything towards each snapshot (`follow_host`); laps, places and results are the host's. On every machine `cars[0]` is the car that machine drives (`net_order` maps to the host's numbering) so camera, HUD and sounds need no changes. Packets are idempotent state, so there is no resend logic; the map comes from the host's seed (`srand` + `Track::generate`). To try it on one PC: run two copies, Multiplayer > Host Online Game in one, Join Online Game `127.0.0.1` in the other. Changing a packet layout means bumping `net::VERSION`.
 - **Scenery is two-phase**: `plan` runs before terrain is finalised (levels ground under big objects); `Scenery::emit` builds meshes afterwards on the final terrain.
 - **Pseudo-3D**: scene is drawn in screen pixels with y flipped; heights via `depth_z`; `FAR_SCALE` = 1.0 (no perspective). `draw_poly` / `draw_poly_shaded` are the polygon primitives.
 - **Surfaces** (`Surface`) affect car speed/grip; suspension, tyre and body parts soften penalties.

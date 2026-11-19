@@ -137,6 +137,71 @@ impl Game {
         }
     }
 
+    /// The online lobby: who is in, the address to give friends, and this player's car choice.
+    fn lobby_hud(&self, out: &mut Vec<Hud>) {
+        use crate::net::{livery_from, make_distinct, Net};
+        let line = |s: String, y: f32, size: f32, col: Color| Hud::CenterAt { s, y, size, col };
+        let host = matches!(self.net, Some(Net::Host(_)));
+        let title = if host { "HOSTING AN ONLINE RACE" } else { "ONLINE RACE" };
+        out.push(line(title.into(), 150.0, 56.0, YELLOW));
+        if let (Some(addr), Some(Net::Host(h))) = (self.host_address(), &self.net) {
+            out.push(line(format!("Friends on your network join with  {addr}"), 215.0, 30.0, WHITE));
+            out.push(line(
+                format!(
+                    "Over the internet: forward UDP port {} on your router to this PC and share your public IP",
+                    h.port
+                ),
+                252.0,
+                20.0,
+                LIGHTGRAY,
+            ));
+        } else {
+            out.push(line(self.lobby_status(), 215.0, 30.0, WHITE));
+        }
+        // The roster, with the designs and paints as they will be on the grid (nobody shares one).
+        let (mut players, you) = self.lobby_players();
+        make_distinct(&mut players);
+        for slot in 0..crate::net::MAX_PLAYERS {
+            let y = 340.0 + 56.0 * slot as f32;
+            let (s, col) = match players.get(slot) {
+                Some(&l) => {
+                    let l = livery_from(l);
+                    let me = if slot == you { "  (you)" } else { "" };
+                    (
+                        format!("Player {}{me}   {}  {}", slot + 1, KIND_NAMES[l.kind], PAINTS[l.paint].0),
+                        PAINTS[l.paint].1,
+                    )
+                }
+                None => ("waiting for a player...".into(), LIGHTGRAY),
+            };
+            out.push(line(s, y, 34.0, col));
+        }
+        let rows = [
+            format!("Design: {}", KIND_NAMES[self.livery.kind]),
+            format!("Paint: {}", PAINTS[self.livery.paint].0),
+        ];
+        for (i, label) in rows.into_iter().enumerate() {
+            let (s, col) = if i == self.lobby_row {
+                (format!("> {label} <"), WHITE)
+            } else {
+                (label, LIGHTGRAY)
+            };
+            out.push(line(s, 620.0 + 40.0 * i as f32, 30.0, col));
+        }
+        let hint = if host {
+            "Enter: start the race (empty places are filled by computer drivers)"
+        } else {
+            "The host starts the race"
+        };
+        out.push(line(hint.into(), 740.0, 24.0, WHITE));
+        out.push(line(
+            "Up/Down: pick design or paint   Left/Right: change it   Esc: leave".into(),
+            780.0,
+            22.0,
+            LIGHTGRAY,
+        ));
+    }
+
     /// The two-player car choice: both cars on the turntable and a panel for each player.
     fn split_select_hud(&self, out: &mut Vec<Hud>) {
         out.push(Hud::Preview {
@@ -282,11 +347,47 @@ impl Game {
                     });
                     if !self.touch {
                         out.push(Hud::CenterAt {
-                            s: "Player 1: arrows, Right Shift nitro   Player 2: WASD, Left Shift nitro"
+                            s: "Split screen: Player 1 arrows, Right Shift nitro   Player 2 WASD, Left Shift nitro"
                                 .into(),
-                            y: 540.0,
+                            y: 730.0,
                             size: 22.0,
                             col: WHITE,
+                        });
+                    }
+                    if !self.net_msg.is_empty() {
+                        out.push(Hud::CenterAt {
+                            s: self.net_msg.clone(),
+                            y: 790.0,
+                            size: 26.0,
+                            col: Color::new(1.0, 0.45, 0.35, 1.0),
+                        });
+                    }
+                }
+                Page::Join => {
+                    out.push(Hud::CenterAt {
+                        s: "Join Online Game".into(),
+                        y: 380.0,
+                        size: 36.0,
+                        col: YELLOW,
+                    });
+                    out.push(Hud::CenterAt {
+                        s: "Type the host's address (digits, . and :), Enter to connect".into(),
+                        y: 730.0,
+                        size: 22.0,
+                        col: WHITE,
+                    });
+                    out.push(Hud::CenterAt {
+                        s: format!("The port is optional (default {})", crate::net::PORT),
+                        y: 760.0,
+                        size: 22.0,
+                        col: LIGHTGRAY,
+                    });
+                    if !self.net_msg.is_empty() {
+                        out.push(Hud::CenterAt {
+                            s: self.net_msg.clone(),
+                            y: 810.0,
+                            size: 26.0,
+                            col: Color::new(1.0, 0.45, 0.35, 1.0),
                         });
                     }
                 }
@@ -391,6 +492,7 @@ impl Game {
                 | State::SplitSelect
                 | State::CupSelect
                 | State::CupResults
+                | State::Lobby
         ) {
             // The shop has a lot of small text, so it dims the track more.
             out.push(Hud::Dim(if matches!(self.state, State::Shop) {
@@ -455,6 +557,22 @@ impl Game {
                 28.0,
                 WHITE,
             ));
+        } else if self.mode == Mode::Online {
+            if matches!(self.state, State::Race | State::Countdown(_) | State::Results) {
+                out.push(t(
+                    format!(
+                        "Online  Lap {}/{}  Pos {}/4  Nitro {}",
+                        (player.lap + 1).min(LAPS),
+                        LAPS,
+                        pos,
+                        player.nitro_charges().ceil() as u32
+                    ),
+                    10.0,
+                    24.0,
+                    28.0,
+                    WHITE,
+                ));
+            }
         } else {
             out.push(t(
                 format!(
@@ -518,9 +636,13 @@ impl Game {
             State::Results => {
                 let by = self.next_btn_y();
                 let winner = self.car_names()[self.race_order.first().copied().unwrap_or(0)];
+                let online = self.mode == Mode::Online;
                 out.push(Hud::Center {
                     s: if split {
                         format!("{winner} wins!")
+                    } else if online {
+                        let place = self.race_order.iter().position(|&c| c == 0).map_or(4, |p| p + 1);
+                        format!("Finished {place}!")
                     } else {
                         format!(
                             "Finished {}!  +${}",
@@ -574,7 +696,10 @@ impl Game {
                     });
                     self.race_table(&mut out, SCREEN_W / 2.0 - 100.0, 320.0);
                 }
-                let label = if split {
+                let host = matches!(self.net, Some(crate::net::Net::Host(_)));
+                let label = if online && !host {
+                    "Waiting for the host..."
+                } else if split || online {
                     "Race Again"
                 } else if last {
                     "Cup Results"
@@ -639,6 +764,7 @@ impl Game {
                 });
             }
             State::SplitSelect => self.split_select_hud(&mut out),
+            State::Lobby => self.lobby_hud(&mut out),
             State::CupSelect => {
                 out.push(Hud::Center {
                     s: "CAREER".into(),

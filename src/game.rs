@@ -4,6 +4,7 @@ use crate::car::*;
 use crate::career::{Career, CUPS};
 use crate::gfx::{Color, GMesh};
 use crate::input::{self, key_name, Bindings, ACTIONS, SETS};
+use crate::net::{self, Net};
 use crate::track::{Track, SCREEN_H, SCREEN_W};
 use crate::ui::*;
 use crate::{car, career, fx, sfx};
@@ -133,6 +134,8 @@ pub enum State {
     CupSelect,
     /// Career: final standings of a finished cup.
     CupResults,
+    /// Online: waiting for players (host) or for the host to start the race (guest).
+    Lobby,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -141,6 +144,8 @@ pub enum Mode {
     Career,
     /// Two players share the keyboard on a split screen (no shop, no career).
     Split,
+    /// Up to four people race over the network (see `net.rs`): no shop, no career.
+    Online,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -163,6 +168,8 @@ pub enum Page {
     Difficulty,
     /// Multiplayer: the ways to play with a friend.
     Multiplayer,
+    /// Multiplayer > Join: type the host's address.
+    Join,
     /// Key bindings.
     Help,
 }
@@ -290,7 +297,41 @@ pub struct Game {
     pub knock_cd: f32,
     /// Debug: MICROTOYS_AUTO lets the AI drive the player's car.
     pub autopilot: bool,
+    /// The online session (hosting or joined), if one is open. See `net.rs` and the `net_*` methods.
+    pub net: Option<Net>,
+    /// Why the last online attempt ended (shown on the Multiplayer page).
+    pub net_msg: String,
+    /// The address typed on the Join page.
+    pub join_text: String,
+    /// Lobby: the livery row being edited (0 design, 1 paint).
+    pub lobby_row: usize,
+    /// How to build the next online race (set just before `start_race`).
+    net_setup: Option<OnlineSetup>,
+    /// The online race being shown (its id), to notice when the host starts another.
+    net_race: Option<u16>,
+    /// Online: the host's numbering of each car in `cars` (cars[0] is always the car this machine
+    /// drives, so the view, HUD and sounds need not know about online play).
+    net_order: Vec<usize>,
+    /// Online: the name shown for each car.
+    net_names: [&'static str; 4],
+    /// Online: what each car's driver was doing (the host records it, guests replay it).
+    net_ctl: Vec<net::Ctl>,
+    /// Host: seconds since the first human finished (the race ends for everyone after a while).
+    net_end_t: f32,
 }
+
+/// What `start_race` needs to build an online race the same way on every machine.
+struct OnlineSetup {
+    seed: u64,
+    /// The car (host numbering) this machine drives.
+    me: usize,
+    /// Liveries of the human cars, by car (host numbering). The other cars are computer drivers.
+    liveries: Vec<net::LiveryBytes>,
+    race_id: u16,
+}
+
+/// Names of the human drivers online, by car (host numbering).
+const PLAYER_NAMES: [&str; 4] = ["Player 1", "Player 2", "Player 3", "Player 4"];
 
 impl Game {
     /// Number of entries in the menu currently showing (the options list ends with "Back").
@@ -302,7 +343,17 @@ impl Game {
         match self.page {
             Page::Main => MENU_ITEMS.iter().map(|s| s.to_string()).collect(),
             Page::Help => vec!["Back".into()],
-            Page::Multiplayer => vec!["Split Screen".into(), "Back".into()],
+            Page::Multiplayer => vec![
+                "Split Screen".into(),
+                "Host Online Game".into(),
+                "Join Online Game".into(),
+                "Back".into(),
+            ],
+            Page::Join => vec![
+                format!("Address: {}_", self.join_text),
+                "Connect".into(),
+                "Back".into(),
+            ],
             Page::Career if self.save_exists => vec![
                 "Continue Career".into(),
                 "New Career (erases save)".into(),
@@ -453,6 +504,16 @@ impl Game {
             scrape: 0.0,
             knock_cd: 0.0,
             autopilot: std::env::var("MICROTOYS_AUTO").is_ok(),
+            net: None,
+            net_msg: String::new(),
+            join_text: String::new(),
+            lobby_row: 0,
+            net_setup: None,
+            net_race: None,
+            net_order: vec![],
+            net_names: PLAYER_NAMES,
+            net_ctl: vec![],
+            net_end_t: 0.0,
         };
         // Graphics start automatic: the platform's usual level, lowered if the frame rate is poor.
         g.start_auto();
@@ -462,6 +523,10 @@ impl Game {
 
     /// Back to the intro menu, with a fresh demo race running behind it.
     pub fn open_menu(&mut self) {
+        self.net = None; // leaving an online game says goodbye (see `Drop` in net.rs)
+        if self.mode == Mode::Online {
+            self.mode = Mode::Quick;
+        }
         self.track_ready = false;
         self.menu = Some(0);
         self.menu_open = true;
@@ -650,6 +715,9 @@ impl Game {
             // Title screen: the next key or click reveals the menu.
             self.menu_open = self.click || keys.get_just_pressed().any(|k| *k != KeyCode::F5);
         } else {
+            if self.page == Page::Join {
+                self.type_address(keys);
+            }
             // The mouse highlights the item under it; a click chooses it.
             if let Some(i) = self.pointer().and_then(|p| menu_hit(p, n, self.touch)) {
                 sel = i;
@@ -709,6 +777,10 @@ impl Game {
                     }
                     Page::Multiplayer => {
                         self.page = Page::Main;
+                        sel = 2;
+                    }
+                    Page::Join => {
+                        self.page = Page::Multiplayer;
                         sel = 2;
                     }
                     Page::Help => {
@@ -798,11 +870,24 @@ impl Game {
                     self.page = Page::Main;
                     self.menu = Some(4);
                 }
-                Page::Multiplayer => {
-                    if sel == 0 {
-                        self.new_split();
-                    } else {
+                Page::Multiplayer => match sel {
+                    0 => self.new_split(),
+                    1 => self.start_host(),
+                    2 => {
+                        self.net_msg.clear();
+                        self.page = Page::Join;
+                        self.menu = Some(0);
+                    }
+                    _ => {
                         self.page = Page::Main;
+                        self.menu = Some(2);
+                    }
+                },
+                Page::Join => {
+                    if sel < 2 {
+                        self.start_join();
+                    } else {
+                        self.page = Page::Multiplayer;
                         self.menu = Some(2);
                     }
                 }
@@ -978,8 +1063,14 @@ impl Game {
     }
 
     pub fn start_race(&mut self) {
-        // A new random map every race (unless the shop already made the next one).
-        if !std::mem::take(&mut self.track_ready) {
+        let online = self.net_setup.take();
+        if let Some(o) = &online {
+            // Online, the host's seed makes every machine build the same map.
+            crate::gfx::rng::srand(o.seed);
+            self.track_ready = false;
+            self.track = Track::generate();
+        } else if !std::mem::take(&mut self.track_ready) {
+            // A new random map every race (unless the shop already made the next one).
             self.track = Track::generate();
         }
         self.track_dirty = true;
@@ -997,6 +1088,10 @@ impl Game {
         // Every road starts differently worn: anywhere from untouched to churned up.
         self.fx
             .lay_old_tracks(&self.track, crate::gfx::rng::gen_range(0.0, 1.0));
+        if let Some(o) = online {
+            self.build_online_cars(&o, angle, &slot);
+            return;
+        }
         let mut player = Car::new(slot(3), angle, self.livery.color(), true);
         self.livery.apply(&mut player);
         self.tune.apply(&mut player);
@@ -1055,6 +1150,20 @@ impl Game {
     /// Returns true when the game should quit.
     pub fn update(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
         self.auto_tune(dt);
+        self.net_tick(dt);
+        if self.net.is_some() && self.paused && self.menu.is_none() {
+            // Other people are still driving, so the race goes on behind the pause screen
+            // (this car just coasts: the pause menu uses the driving keys).
+            let idle = ButtonInput::<KeyCode>::default();
+            match self.state {
+                State::Countdown(t) => {
+                    let t = t - dt;
+                    self.state = if t <= 0.0 { State::Race } else { State::Countdown(t) };
+                }
+                State::Race => self.update_race(dt, &idle),
+                _ => {}
+            }
+        }
         // F5 (new random map) works behind the menu and during a quick-play race, but never in
         // a career (where the map is part of the cup).
         let quick_race = self.menu.is_none()
@@ -1070,7 +1179,7 @@ impl Game {
             return self.update_menu(sel, dt, keys);
         }
         // Debug cheat (debug builds only): F6 opens the shop and grants 100000 money.
-        if cfg!(debug_assertions) && keys.just_pressed(KeyCode::F6) {
+        if cfg!(debug_assertions) && self.net.is_none() && keys.just_pressed(KeyCode::F6) {
             self.money += 100_000;
             self.paused = false;
             self.shop_sel = 0;
@@ -1091,6 +1200,10 @@ impl Game {
                 self.menu = None;
                 return false;
             }
+        }
+        if matches!(self.state, State::Lobby) && keys.just_pressed(KeyCode::Escape) {
+            self.leave_online(String::new()); // back out of the lobby
+            return false;
         }
         if keys.just_pressed(KeyCode::Escape) {
             self.paused = !self.paused; // pause / resume, progress is kept
@@ -1148,7 +1261,12 @@ impl Game {
                     && self.mouse.is_some_and(|p| {
                         in_centered_rect(p, self.next_btn_y(), NEXT_BTN.1, NEXT_BTN.2)
                     });
-                if (keys.just_pressed(KeyCode::Enter) || clicked) && self.mode == Mode::Split {
+                if self.mode == Mode::Online {
+                    // Only the host can start the next race; guests wait for it.
+                    if keys.just_pressed(KeyCode::Enter) || clicked {
+                        self.host_start_race();
+                    }
+                } else if (keys.just_pressed(KeyCode::Enter) || clicked) && self.mode == Mode::Split {
                     self.start_race(); // another race on a new map, same cars
                 } else if keys.just_pressed(KeyCode::Enter) || clicked {
                     let cup_done = self.mode == Mode::Career
@@ -1165,6 +1283,7 @@ impl Game {
             }
             State::Garage => self.update_garage(keys),
             State::SplitSelect => self.update_split_select(keys),
+            State::Lobby => self.update_lobby(keys),
             State::CupResults => {
                 let clicked = self.click
                     && self
@@ -1211,7 +1330,9 @@ impl Game {
 
     /// The name of each car in tables, by car index.
     pub fn car_names(&self) -> [&'static str; 4] {
-        if self.mode == Mode::Split {
+        if self.mode == Mode::Online {
+            self.net_names
+        } else if self.mode == Mode::Split {
             ["Player 1", "Player 2", RIVALS[0].0, RIVALS[1].0]
         } else {
             ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0]
@@ -1220,6 +1341,9 @@ impl Game {
 
     /// The colour of each car in tables and the HUD: the player, then the three rivals.
     pub fn car_colors(&self) -> [Color; 4] {
+        if self.mode == Mode::Online && self.cars.len() == 4 {
+            return std::array::from_fn(|i| self.cars[i].color);
+        }
         let r = rival_paints(self.livery.paint);
         if self.mode == Mode::Split {
             let r = split_rival_paints(self.livery.paint, self.livery2.paint);
@@ -1458,31 +1582,44 @@ impl Game {
     /// `update_race`).
     fn driver_aids(&mut self, i: usize, dt: f32, keys: &ButtonInput<KeyCode>) {
         let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        let fresh = keys.just_pressed(KeyCode::ShiftLeft) || keys.just_pressed(KeyCode::ShiftRight);
+        let down = keys.pressed(KeyCode::ArrowDown)
+            || keys.pressed(KeyCode::ControlLeft)
+            || keys.pressed(KeyCode::ControlRight);
+        self.apply_aids(i, dt, shift, fresh, down);
+    }
+
+    /// The nitro (`shift`) and brake / reverse (`down`) buttons of human car `i`; `fresh` is a
+    /// nitro press that just started (it makes the whoosh). Returns the controls actually used.
+    fn apply_aids(&mut self, i: usize, dt: f32, shift: bool, fresh: bool, down: bool) -> net::Ctl {
+        let mut used = net::Ctl::default();
         // Nitro burns only while Shift is held, so a quick tap spends just a little.
         if shift && self.menu.is_none() && self.cars[i].place.is_none() {
-            let fresh =
-                keys.just_pressed(KeyCode::ShiftLeft) || keys.just_pressed(KeyCode::ShiftRight);
-            if self.cars[i].burn_nitro(dt) && fresh {
-                let vol = if i == 0 { 1.0 } else { self.loudness(self.cars[i].pos) };
-                self.sfx.push(sfx::Sfx::Nitro { vol });
+            if self.cars[i].burn_nitro(dt) {
+                used.nitro = true;
+                if fresh {
+                    let vol = if i == 0 { 1.0 } else { self.loudness(self.cars[i].pos) };
+                    self.sfx.push(sfx::Sfx::Nitro { vol });
+                }
             }
         }
-        if self.menu.is_none()
-            && self.cars[i].place.is_none()
-            && (keys.pressed(KeyCode::ArrowDown)
-                || keys.pressed(KeyCode::ControlLeft)
-                || keys.pressed(KeyCode::ControlRight))
-        {
+        if self.menu.is_none() && self.cars[i].place.is_none() && down {
             // Brake while rolling forward; once stopped, keep holding to back up.
             if self.cars[i].speed > 0.0 {
                 self.cars[i].brake(dt);
+                used.brake = true;
             } else {
                 self.cars[i].reverse(dt);
+                used.reverse = true;
             }
         }
+        used
     }
 
     pub fn update_race(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
+        if self.net.is_some() && self.menu.is_none() {
+            return self.update_race_online(dt, keys);
+        }
         let throttle = if keys.pressed(KeyCode::ArrowUp) {
             1.0
         } else {
@@ -1538,6 +1675,12 @@ impl Game {
                 }
             }
         }
+        self.race_effects(dt);
+        self.race_after(demo, split);
+    }
+
+    /// Sounds, barrier wear, car-to-car knocks and particles after the cars have moved.
+    fn race_effects(&mut self, dt: f32) {
         for i in 0..self.cars.len() {
             if self.cars[i].landed {
                 let vol = self.loudness(self.cars[i].pos);
@@ -1583,7 +1726,10 @@ impl Game {
             self.fx.burst(at, z + 3.0, strength * 3.0, col);
         }
         self.fx.update(dt, &mut self.cars, &self.track);
+    }
 
+    /// The end of a quick, career, split-screen or demo race: results, prizes and points.
+    fn race_after(&mut self, demo: bool, split: bool) {
         if demo {
             // Keep the background action going: start a new demo race on a new map.
             if self.cars.iter().any(|c| c.place.is_some()) {
@@ -1653,6 +1799,562 @@ impl Game {
         }
         self.fx.draw_ploughs(alpha);
         self.fx.draw_dust(alpha);
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Online play. The host runs the race exactly like a quick race, with remote people's cars driven
+// by their received controls. Guests run the same physics on their own car (so it feels instant)
+// and replay the host's controls for the others, then pull everything towards the host's
+// snapshots. Whatever the host says about laps, places and results is final. See `net.rs`.
+// -------------------------------------------------------------------------------------------------
+
+/// Keys the Join page types, and what they type.
+const ADDRESS_KEYS: [(KeyCode, char); 23] = [
+    (KeyCode::Digit0, '0'),
+    (KeyCode::Digit1, '1'),
+    (KeyCode::Digit2, '2'),
+    (KeyCode::Digit3, '3'),
+    (KeyCode::Digit4, '4'),
+    (KeyCode::Digit5, '5'),
+    (KeyCode::Digit6, '6'),
+    (KeyCode::Digit7, '7'),
+    (KeyCode::Digit8, '8'),
+    (KeyCode::Digit9, '9'),
+    (KeyCode::Numpad0, '0'),
+    (KeyCode::Numpad1, '1'),
+    (KeyCode::Numpad2, '2'),
+    (KeyCode::Numpad3, '3'),
+    (KeyCode::Numpad4, '4'),
+    (KeyCode::Numpad5, '5'),
+    (KeyCode::Numpad6, '6'),
+    (KeyCode::Numpad7, '7'),
+    (KeyCode::Numpad8, '8'),
+    (KeyCode::Numpad9, '9'),
+    (KeyCode::Period, '.'),
+    (KeyCode::NumpadDecimal, '.'),
+    // (Shift + ; is the colon on most keyboards.)
+    (KeyCode::Semicolon, ':'),
+];
+
+/// Longest address that can be typed (`255.255.255.255:65535`).
+const ADDRESS_MAX: usize = 21;
+
+/// How far apart (px) a guest's own car and the host's may be before it is pulled back, at rest
+/// and per px/s of speed: the guest runs ahead of the host by the network delay.
+const OWN_CAR_SLACK: (f32, f32) = (40.0, 0.4);
+/// Distance (px) beyond which a car is simply put where the host says.
+const SNAP_DISTANCE: f32 = 250.0;
+/// After the first human finishes, the race ends for everyone this many seconds later.
+const ONLINE_FINISH_WAIT: f32 = 30.0;
+
+/// Paints for the computer drivers of an online race: their usual colours, bumped off any a human has.
+fn online_rival_paints(used: &[usize], n: usize) -> Vec<usize> {
+    let mut used = used.to_vec();
+    let mut out = vec![];
+    for rival in RIVALS.iter().take(n) {
+        let want = rival.1;
+        let pick = if used.contains(&want) {
+            (0..PAINTS.len()).find(|p| !used.contains(p)).unwrap_or(want)
+        } else {
+            want
+        };
+        used.push(pick);
+        out.push(pick);
+    }
+    out
+}
+
+/// The signed shortest turn from angle `a` to angle `b`.
+fn angle_diff(a: f32, b: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let d = (b - a) % TAU;
+    if d > PI {
+        d - TAU
+    } else if d < -PI {
+        d + TAU
+    } else {
+        d
+    }
+}
+
+impl Game {
+    /// Open a game others can join, and wait for them in the lobby.
+    pub fn start_host(&mut self) {
+        match net::Host::bind(net::livery_bytes(&self.livery)) {
+            Ok(host) => self.enter_lobby(Net::Host(host)),
+            Err(e) => self.net_msg = format!("Could not host a game: {e}"),
+        }
+    }
+
+    /// Join the game at the address typed on the Join page.
+    pub fn start_join(&mut self) {
+        let Some(addr) = net::parse_addr(&self.join_text) else {
+            self.net_msg = "Type the host's address, like 192.168.1.20".into();
+            return;
+        };
+        match net::Client::connect(addr, net::livery_bytes(&self.livery)) {
+            Ok(client) => self.enter_lobby(Net::Client(client)),
+            Err(e) => self.net_msg = format!("Could not connect: {e}"),
+        }
+    }
+
+    fn enter_lobby(&mut self, session: Net) {
+        self.net = Some(session);
+        self.net_msg.clear();
+        self.mode = Mode::Online;
+        self.menu = None;
+        self.paused = false;
+        self.pause_opts = None;
+        self.tune = Tune::default(); // everyone races a stock car online
+        self.money = 0;
+        self.net_race = None;
+        self.lobby_row = 0;
+        self.state = State::Lobby;
+    }
+
+    /// Leave the online game for the Multiplayer menu, saying why if there is something to say.
+    pub fn leave_online(&mut self, why: String) {
+        self.paused = false;
+        self.pause_opts = None;
+        self.open_menu(); // closes the session
+        self.page = Page::Multiplayer;
+        self.menu = Some(1);
+        self.net_msg = why;
+    }
+
+    /// Type into the Join page's address (digits, `.` and `:`), Backspace to delete.
+    fn type_address(&mut self, keys: &ButtonInput<KeyCode>) {
+        for (key, ch) in ADDRESS_KEYS {
+            if keys.just_pressed(key) && self.join_text.len() < ADDRESS_MAX {
+                self.join_text.push(ch);
+            }
+        }
+        if keys.just_pressed(KeyCode::Backspace) {
+            self.join_text.pop();
+        }
+    }
+
+    /// Who is in the lobby (the host first) and which of them is this player.
+    pub fn lobby_players(&self) -> (Vec<net::LiveryBytes>, usize) {
+        match &self.net {
+            Some(Net::Host(h)) => (h.players(), 0),
+            Some(Net::Client(c)) => c
+                .lobby
+                .as_ref()
+                .map_or((vec![], 0), |l| (l.players.clone(), l.you as usize)),
+            None => (vec![], 0),
+        }
+    }
+
+    /// The hosting player's address on this network, for the lobby screen.
+    pub fn host_address(&self) -> Option<String> {
+        match &self.net {
+            Some(Net::Host(h)) => Some(match h.lan {
+                Some(ip) => format!("{ip}:{}", h.port),
+                None => format!("port {}", h.port),
+            }),
+            _ => None,
+        }
+    }
+
+    /// One line on what the guest's connection is doing (empty for the host).
+    pub fn lobby_status(&self) -> String {
+        match &self.net {
+            Some(Net::Client(c)) => match (&c.link, &c.lobby) {
+                (net::Link::Connecting, _) => format!("Connecting to {}...", c.host),
+                (_, Some(l)) if l.racing => "A race is on: you join the next one".into(),
+                _ => "Connected: waiting for the host to start the race".into(),
+            },
+            _ => String::new(),
+        }
+    }
+
+    /// Lobby input: Up / Down pick the design or the paint, Left / Right change it, and the host
+    /// starts the race with Enter.
+    fn update_lobby(&mut self, keys: &ButtonInput<KeyCode>) {
+        if keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::ArrowDown) {
+            self.lobby_row = 1 - self.lobby_row;
+        }
+        let dir = keys.just_pressed(KeyCode::ArrowRight) as i32
+            - keys.just_pressed(KeyCode::ArrowLeft) as i32;
+        if dir != 0 {
+            self.livery.step(self.lobby_row, dir);
+        }
+        if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
+            self.host_start_race();
+        }
+    }
+
+    /// Host: start a race (or the next one) with a new map for everyone connected.
+    fn host_start_race(&mut self) {
+        let hi = crate::gfx::rng::gen_range(0u32, u32::MAX) as u64;
+        let lo = crate::gfx::rng::gen_range(0u32, u32::MAX) as u64;
+        let seed = hi << 32 | lo;
+        let Some(Net::Host(host)) = &mut self.net else {
+            return; // only the host starts races
+        };
+        let liveries = host.begin_race(seed);
+        let race_id = host.race_id;
+        self.net_setup = Some(OnlineSetup {
+            seed,
+            me: 0,
+            liveries,
+            race_id,
+        });
+        self.start_race();
+    }
+
+    /// Put the cars of an online race on the grid. Cars are kept with this machine's own car
+    /// first (so the camera, HUD and sounds, which follow `cars[0]`, work unchanged); `net_order`
+    /// remembers the host's number for each one.
+    fn build_online_cars(&mut self, o: &OnlineSetup, angle: f32, slot: &dyn Fn(usize) -> Vec2) {
+        let humans = o.liveries.len().clamp(1, 4);
+        let liveries: Vec<Livery> = o.liveries.iter().take(humans).map(|&l| net::livery_from(l)).collect();
+        let me = o.me.min(3);
+        let mut order = vec![me];
+        order.extend((0..4).filter(|&h| h != me));
+        let paints: Vec<usize> = liveries.iter().map(|l| l.paint).collect();
+        // Computer drivers get designs and paints no human has.
+        let free_kinds: Vec<usize> = (0..KINDS).filter(|k| liveries.iter().all(|l| l.kind != *k)).collect();
+        let rival_paints = online_rival_paints(&paints, 4 - humans);
+        let base_skill = [0.0, 0.5, 0.9][self.difficulty.min(2)];
+        self.cars.clear();
+        for &h in &order {
+            let car = if h < humans {
+                // People line up at the back, the first player furthest back.
+                let l = &liveries[h];
+                let mut car = Car::new(slot(3 - h), angle, l.color(), true);
+                l.apply(&mut car);
+                Tune::default().apply(&mut car);
+                car
+            } else {
+                let j = h - humans;
+                let paint = rival_paints[j];
+                let mut rival = Car::new(slot(j), angle, PAINTS[paint].1, false);
+                rival.stripe = RIVAL_STRIPES[j];
+                rival.stripe_color = PAINTS[contrast_paint(paint)].1;
+                rival.logo = RIVAL_LOGOS[j];
+                rival.logo_color = rival.stripe_color;
+                rival.personality = RIVALS[j].2;
+                rival.skill = (base_skill + 0.03 * j as f32).min(1.0);
+                rival.kind = free_kinds[j % free_kinds.len().max(1)];
+                rival
+            };
+            self.cars.push(car);
+        }
+        self.net_names = std::array::from_fn(|l| {
+            let h = order[l];
+            if l == 0 {
+                "You"
+            } else if h < humans {
+                PLAYER_NAMES[h]
+            } else {
+                RIVALS[h - humans].0
+            }
+        });
+        self.net_order = order;
+        self.net_ctl = vec![net::Ctl::default(); self.cars.len()];
+        self.net_end_t = 0.0;
+        self.net_race = Some(o.race_id);
+        self.next_place = 1;
+        self.steer_input = 0.0;
+        self.mode = Mode::Online;
+        self.state = State::Countdown(3.0);
+    }
+
+    /// Once a frame: talk to the other machines. The host sends snapshots; a guest takes the
+    /// newest one and follows it, and either side leaves if the connection fails.
+    fn net_tick(&mut self, dt: f32) {
+        let Some(mut session) = self.net.take() else {
+            return;
+        };
+        let (mut failed, mut snap) = (None, None);
+        match &mut session {
+            Net::Host(host) => {
+                host.own = net::livery_bytes(&self.livery);
+                for event in host.poll(dt) {
+                    let net::Event::Dropped(car) = event;
+                    // The computer takes over a car whose driver left.
+                    if let Some(c) = self.cars.get_mut(car) {
+                        c.is_player = false;
+                        c.skill = 0.6;
+                    }
+                }
+            }
+            Net::Client(client) => {
+                client.livery = net::livery_bytes(&self.livery);
+                client.sending = matches!(self.state, State::Race);
+                client.poll(dt);
+                if let net::Link::Failed(msg) = &client.link {
+                    failed = Some(msg.clone());
+                }
+                snap = client.take_snap();
+            }
+        }
+        self.net = Some(session);
+        if let Some(msg) = failed {
+            return self.leave_online(msg);
+        }
+        if let Some(s) = snap {
+            self.net_apply(&s);
+        }
+        self.net_send(dt);
+    }
+
+    /// Host: send the guests the state of the race when a snapshot is due.
+    fn net_send(&mut self, dt: f32) {
+        let (phase, timer) = match self.state {
+            State::Countdown(t) => (net::Phase::Countdown, t),
+            State::Race => (net::Phase::Race, 0.0),
+            State::Results => (net::Phase::Results, 0.0),
+            _ => return,
+        };
+        let Some(Net::Host(host)) = &mut self.net else {
+            return;
+        };
+        if !host.snap_due(dt) {
+            return;
+        }
+        let mut order = [0u8, 1, 2, 3];
+        if phase == net::Phase::Results {
+            for (slot, &car) in order.iter_mut().zip(&self.race_order) {
+                *slot = car as u8;
+            }
+        }
+        let cars: Vec<net::CarSnap> = self
+            .cars
+            .iter()
+            .enumerate()
+            .map(|(i, c)| net::CarSnap {
+                pos: [c.pos.x, c.pos.y],
+                angle: c.angle,
+                speed: c.speed,
+                knock: [c.knock.x, c.knock.y],
+                spin: c.spin,
+                z: c.z,
+                vz: c.vz,
+                air: c.air,
+                reversing: c.reversing,
+                lap: c.lap.min(255) as u8,
+                wp: c.next_wp as u16,
+                place: c.place.map_or(0, |p| p.min(255) as u8),
+                fuel: c.nitro_fuel,
+                ctl: self.net_ctl.get(i).copied().unwrap_or_default(),
+            })
+            .collect();
+        host.send_snaps(phase, timer, order, &cars);
+    }
+
+    /// Guest: take a snapshot from the host. A race we have not seen yet is built from it.
+    fn net_apply(&mut self, s: &net::Snapshot) {
+        if self.net_race != Some(s.race_id) {
+            let humans = (s.humans as usize).clamp(1, 4);
+            self.net_setup = Some(OnlineSetup {
+                seed: s.seed,
+                me: s.you as usize,
+                liveries: s.liveries[..humans].to_vec(),
+                race_id: s.race_id,
+            });
+            self.menu = None;
+            self.start_race();
+        }
+        if s.cars.len() != self.cars.len() {
+            return;
+        }
+        match s.phase {
+            net::Phase::Countdown => {
+                if let State::Countdown(_) = self.state {
+                    self.state = State::Countdown(s.timer.max(0.0));
+                }
+            }
+            net::Phase::Race => {
+                if matches!(self.state, State::Countdown(_)) {
+                    self.state = State::Race;
+                }
+            }
+            net::Phase::Results => {
+                if matches!(self.state, State::Countdown(_) | State::Race) {
+                    self.race_order = s
+                        .order
+                        .iter()
+                        .filter_map(|&h| self.net_order.iter().position(|&x| x == h as usize))
+                        .collect();
+                    self.last_prize = 0;
+                    self.state = State::Results;
+                }
+            }
+        }
+        for (h, snap) in s.cars.iter().enumerate() {
+            if let Some(i) = self.net_order.iter().position(|&x| x == h) {
+                self.follow_host(i, snap);
+            }
+        }
+    }
+
+    /// Pull car `i` towards the host's version of it.
+    fn follow_host(&mut self, i: usize, s: &net::CarSnap) {
+        if self.net_ctl.len() != self.cars.len() {
+            self.net_ctl = vec![net::Ctl::default(); self.cars.len()];
+        }
+        self.net_ctl[i] = s.ctl;
+        let n = self.track.points.len().max(1);
+        let car = &mut self.cars[i];
+        let own = i == 0;
+        let target = Vec2::new(s.pos[0], s.pos[1]);
+        let err = target - car.pos;
+        let dist = err.length();
+        // This machine's own car runs ahead of the host by the network delay, so it is pulled in
+        // only when it strays well off; every other car follows the host closely.
+        let (slack, pull) = if own {
+            (OWN_CAR_SLACK.0 + OWN_CAR_SLACK.1 * car.speed.abs(), 0.25)
+        } else {
+            (0.0, 0.4)
+        };
+        if dist > SNAP_DISTANCE {
+            car.pos = target;
+            car.angle = s.angle;
+            car.speed = s.speed;
+            car.knock = Vec2::new(s.knock[0], s.knock[1]);
+            car.spin = s.spin;
+        } else if dist > slack {
+            car.pos += err * pull;
+        }
+        if !own {
+            let ease = |now: f32, to: f32| now + (to - now) * 0.5;
+            car.angle += angle_diff(car.angle, s.angle) * 0.4;
+            car.speed = ease(car.speed, s.speed);
+            car.knock = Vec2::new(ease(car.knock.x, s.knock[0]), ease(car.knock.y, s.knock[1]));
+            car.spin = ease(car.spin, s.spin);
+            car.z = ease(car.z, s.z);
+            car.vz = ease(car.vz, s.vz);
+            car.air = s.air;
+            car.reversing = s.reversing;
+            car.nitro_fuel = s.fuel;
+        }
+        // Laps and places are the host's word. A guest's own car may be a little ahead of the
+        // host's count (the delay), so it only takes the host's progress when that is further on
+        // or the two disagree a lot.
+        let lap = n as i32;
+        let progress = |lap_no: i32, wp: i32| lap_no * lap + if wp == 0 { lap } else { wp };
+        let mine = progress(car.lap as i32, car.next_wp as i32);
+        let theirs = progress(s.lap as i32, s.wp as i32);
+        if !own || theirs > mine || (theirs - mine).abs() > 3 {
+            car.lap = s.lap as u32;
+            car.next_wp = s.wp as usize % n;
+        }
+        car.place = (s.place > 0).then_some(s.place as usize);
+    }
+
+    /// The controls of the guest driving car `i`, if a guest is (host only).
+    fn guest_input(&self, i: usize) -> Option<net::Input> {
+        match &self.net {
+            Some(Net::Host(h)) => h.input_for(i),
+            _ => None,
+        }
+    }
+
+    /// One frame of an online race, for the host and the guests alike.
+    fn update_race_online(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
+        let host = matches!(self.net, Some(Net::Host(_)));
+        let throttle = if keys.pressed(KeyCode::ArrowUp) { 1.0 } else { 0.0 };
+        let steer = ease_steer(&mut self.steer_input, keys, dt);
+        let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        let fresh = keys.just_pressed(KeyCode::ShiftLeft) || keys.just_pressed(KeyCode::ShiftRight);
+        let down = keys.pressed(KeyCode::ArrowDown)
+            || keys.pressed(KeyCode::ControlLeft)
+            || keys.pressed(KeyCode::ControlRight);
+        self.update_zoom(dt, keys);
+        if let Some(Net::Client(client)) = &mut self.net {
+            client.input = net::Input {
+                throttle,
+                steer,
+                nitro: shift,
+                down,
+            };
+        }
+        if self.net_ctl.len() != self.cars.len() {
+            self.net_ctl = vec![net::Ctl::default(); self.cars.len()];
+        }
+
+        for i in 0..self.cars.len() {
+            if self.cars[i].place.is_some() {
+                // Finished: roll to a stop.
+                self.cars[i].update(dt, 0.0, 0.0, &self.track);
+                self.net_ctl[i] = net::Ctl::default();
+                continue;
+            }
+            let (t, s) = if i == 0 {
+                let mut used = self.apply_aids(0, dt, shift, fresh, down);
+                (used.throttle, used.steer) = (throttle, steer);
+                self.net_ctl[0] = used;
+                (throttle, steer)
+            } else if let (true, Some(input)) = (host, self.guest_input(i)) {
+                // A person on another machine.
+                let mut used = self.apply_aids(i, dt, input.nitro, false, input.down);
+                (used.throttle, used.steer) = (input.throttle, input.steer);
+                self.net_ctl[i] = used;
+                (input.throttle, input.steer)
+            } else if host {
+                // A computer driver (or a car whose driver left).
+                let ai = self.cars[i].ai_controls(&self.track, &self.cars);
+                let car = &mut self.cars[i];
+                let mut used = net::Ctl {
+                    throttle: ai.throttle,
+                    steer: ai.steer,
+                    ..Default::default()
+                };
+                if ai.brake {
+                    car.brake(dt);
+                    used.brake = true;
+                }
+                let fresh = !car.boosting;
+                if ai.nitro && car.burn_nitro(dt) {
+                    used.nitro = true;
+                    if fresh {
+                        let vol = self.loudness(self.cars[i].pos);
+                        self.sfx.push(sfx::Sfx::Nitro { vol });
+                    }
+                }
+                self.net_ctl[i] = used;
+                (ai.throttle, ai.steer)
+            } else {
+                // Guest: every other car does what the host last saw its driver do.
+                let used = self.net_ctl[i];
+                let car = &mut self.cars[i];
+                if used.brake {
+                    car.brake(dt);
+                }
+                if used.reverse {
+                    car.reverse(dt);
+                }
+                if used.nitro {
+                    car.burn_nitro(dt);
+                }
+                (used.throttle, used.steer)
+            };
+            self.cars[i].update(dt, t, s, &self.track);
+            if host && self.cars[i].lap >= LAPS {
+                self.cars[i].place = Some(self.next_place);
+                self.next_place += 1;
+            }
+        }
+        self.race_effects(dt);
+
+        if host {
+            // The race is over once every human has finished (or, after the first has, when the
+            // others have had long enough). Guests are told in the next snapshot.
+            let humans = || self.cars.iter().filter(|c| c.is_player);
+            let all_done = humans().all(|c| c.place.is_some());
+            if humans().any(|c| c.place.is_some()) {
+                self.net_end_t += dt;
+            }
+            if all_done || self.net_end_t > ONLINE_FINISH_WAIT {
+                self.race_order = self.standings();
+                self.last_prize = 0;
+                self.state = State::Results;
+            }
+        }
     }
 }
 

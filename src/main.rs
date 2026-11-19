@@ -11,6 +11,7 @@ mod game;
 mod gfx;
 mod input;
 mod minimap;
+mod net;
 mod plugins;
 mod sfx;
 mod showroom;
