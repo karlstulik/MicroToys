@@ -326,6 +326,31 @@ pub(super) fn build_road_meshes(
         textured.poly(&top, Color::new(lit, lit, lit, 1.0));
     }
 
+    // Raised kerbs on the inside of some bends of loose-surface roads: a low ridge in the theme's
+    // two stripe colours, blocks of two samples each.
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (ki, kj) = (road.kerb[i], road.kerb[j]);
+        if ki * kj <= 0.0 || road.gap[i] || road.gap[j] || road.no_wall[i] || road.no_wall[j] {
+            continue; // none here, or the side flips between the two samples
+        }
+        let side = ki.signum();
+        let base = if (i / 2) % 2 == 0 { th.stripe_a } else { th.stripe_b };
+        let col = c(base.0, base.1, base.2);
+        let r = ROAD_HALF;
+        let cols = [r - KERB_W, r - KERB_W + 2.5, r, r + 2.5];
+        let rise = [0.0, 1.0, 1.0, 0.0];
+        let vert = |s: usize, k: usize, kv: f32| {
+            at(k, side * cols[s], 0.4 + KERB_H * kv.abs().min(1.0) * rise[s])
+        };
+        for s in 0..3 {
+            let q = [vert(s, i, ki), vert(s + 1, i, ki), vert(s + 1, j, kj), vert(s, j, kj)];
+            let nrm = (q[3] - q[0]).cross(q[1] - q[0]);
+            let lit = lighting(vec3(-nrm.x, -nrm.y, nrm.z.abs()));
+            plain.poly(&q, shade(col, lit.min(1.0)));
+        }
+    }
+
     // A bridge casts a shadow on the road beneath it, so it reads as a deck overhead (and so cars
     // passing under it are seen to be below it, not on it).
     if let (true, Some(x)) = (road.bridge, road.cross) {

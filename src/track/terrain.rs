@@ -163,10 +163,14 @@ pub(super) fn land_height(p: Vec2, land: &Land, road: &Road, in_pit: bool) -> f3
     let reach = ROAD_FLAT + ROAD_BLEND + if in_pit { 160.0 } else { 0.0 };
     let mut cand = vec![];
     road.buckets.near(p, reach, &mut cand);
+    let mut closest = (f32::MAX, 0usize, 0.0f32);
     let near: Vec<(f32, f32)> = cand
         .iter()
         .map(|&i| {
             let (d, t) = road.seg_dist(p, i);
+            if d < closest.0 {
+                closest = (d, i, t);
+            }
             (d, road.ground_h(i, t))
         })
         .filter(|&(d, _)| d < reach)
@@ -188,5 +192,14 @@ pub(super) fn land_height(p: Vec2, land: &Land, road: &Road, in_pit: bool) -> f3
     } else {
         1.0 - ease((dmin - ROAD_FLAT) / ROAD_BLEND)
     };
-    natural * (1.0 - w) + (road_h - 1.5) * w
+    let h = natural * (1.0 - w) + (road_h - 1.5) * w;
+    // Under the road and its barriers the land never rises above that road. (Blending in the
+    // heights of neighbouring stretches round a bend could lift it through the road's inner
+    // edge, where it showed the road picture shifted and stretched: smeared kerbs.)
+    let (d, i, t) = closest;
+    if d < road.hw_at(i, t) + BARRIER {
+        h.min(road.ground_h(i, t) - 1.5)
+    } else {
+        h
+    }
 }

@@ -185,6 +185,9 @@ pub(super) struct Road {
     pub(super) buckets: Buckets,
     /// Half-width of the road surface at each sample (constant, apart from one wide section on a lumpy dirt straight).
     pub(super) hw: Vec<f32>,
+    /// Raised kerbs along the inside of bends on loose-surface roads: the sign says which side
+    /// (+1 = the +normal side) and the size how fully it stands (0 = none), easing in and out.
+    pub(super) kerb: Vec<f32>,
     pub(super) puddles: Vec<Puddle>,
     /// Patches of thick mud on dirt stretches (slow the cars down).
     pub(super) mud: Vec<Puddle>,
@@ -214,6 +217,20 @@ pub(super) struct Road {
     /// ends, so cars funnel in and out), and whether the pit wall stands there.
     pub(super) pit_out: Vec<f32>,
     pub(super) pit_wall: Vec<bool>,
+}
+
+/// Raised kerbs on loose-surface bends: how tall they stand, how wide, and how far past the
+/// normal road edge their outer slope reaches.
+pub(super) const KERB_H: f32 = 4.5;
+pub(super) const KERB_W: f32 = 8.0;
+const KERB_FALL: f32 = 2.5;
+
+/// Kerb height (0..1 of full) at signed distance `s` from the centre line, towards the kerb's
+/// side: a ridge between `ROAD_HALF - KERB_W` and `ROAD_HALF`, sloping off both ways.
+pub(super) fn kerb_profile(s: f32) -> f32 {
+    let up = ((s - (ROAD_HALF - KERB_W)) / KERB_FALL).clamp(0.0, 1.0);
+    let down = ((ROAD_HALF + KERB_FALL - s) / KERB_FALL).clamp(0.0, 1.0);
+    ease(up.min(down))
 }
 
 /// Distance from the centre line of the pit wall and the outer edge of the pit lane.
@@ -409,10 +426,23 @@ impl Road {
         self.lumps.iter().map(|l| l.height_at(p)).sum::<f32>() + self.mud_h(p)
     }
 
-    /// Height of the stones lying at `p` (0 on clear road). Cars are jolted by this, not lifted:
-    /// it is kept out of `lump_h` so stones never act as ramps.
+    /// Height of the stones lying at `p` (0 on clear road), plus the raised kerbs. Cars are
+    /// jolted by this, not lifted: it is kept out of `lump_h` so these never act as ramps.
     pub(super) fn stone_h(&self, p: Vec2) -> f32 {
-        self.stones.iter().map(|s| s.height_at(p)).sum()
+        self.stones.iter().map(|s| s.height_at(p)).sum::<f32>() + self.kerb_h(p)
+    }
+
+    /// Height of the raised kerb at `p` (0 away from one).
+    pub(super) fn kerb_h(&self, p: Vec2) -> f32 {
+        let (d, i, t) = self.nearest(p);
+        if d > ROAD_HALF + KERB_FALL || d < ROAD_HALF - KERB_W {
+            return 0.0;
+        }
+        let j = (i + 1) % self.n();
+        let k = self.kerb[i] + (self.kerb[j] - self.kerb[i]) * t;
+        let q = self.pos[i] + (self.pos[j] - self.pos[i]) * t;
+        let s = (p - q).dot(self.lerp_nrm(i, t)) * k.signum();
+        KERB_H * k.abs().min(1.0) * kerb_profile(s)
     }
 
     /// True if `p` is on a dirt lump or a mud hump (anything that heaps the road up to be jumped).
@@ -814,6 +844,81 @@ pub(super) fn build_road(
         ));
     }
     let wide_amp = rand::gen_range(0.4f32, 0.55);
+    //       Run-off: on some bends (any surface) the road opens out beyond the kerb, so the
+    //       barrier sits a little further back than usual, as on a real circuit. Picked from the
+    //       sample index (not the RNG) so the rest of the map is unchanged. Never wider than the
+    //       bend's own radius or the room left by other stretches of road allow.
+    // How sharply the road bends at each sample (smoothed; the sign says which side is the inside).
+    let turn: Vec<f32> = {
+        let raw: Vec<f32> = (0..n).map(|i| nrm[i].perp_dot(nrm[(i + 1) % n])).collect();
+        (0..n)
+            .map(|i| (0..7).map(|k| raw[(i + n + k - 3) % n]).sum::<f32>() / 7.0)
+            .collect()
+    };
+    let bendy = |i: usize| turn[i].abs() > 0.035 && part[i] != 0 && !by_crossing(i);
+    let runoff: Vec<f32> = {
+        // The sharpest bend within reach of each sample (not the smoothed one, which hides kinks
+        // where an edge pushed outwards would fold over itself).
+        let sharp: Vec<f32> = {
+            let raw: Vec<f32> = (0..n)
+                .map(|i| nrm[i].perp_dot(nrm[(i + 1) % n]).abs())
+                .collect();
+            (0..n)
+                .map(|i| {
+                    (0..25)
+                        .map(|k| raw[(i + n + k - 12) % n])
+                        .fold(0.0f32, f32::max)
+                })
+                .collect()
+        };
+        let bend = sharp;
+        // Where each bend starts: wanted or not, decided once per bend.
+        let mut want = vec![0.0f32; n];
+        let first = (0..n).find(|&i| !bendy(i)).unwrap_or(0);
+        let mut i = 0;
+        while i < n {
+            let k = (first + i) % n;
+            if bendy(k) {
+                let mut len = 0;
+                while i + len < n && bendy((first + i + len) % n) {
+                    len += 1;
+                }
+                if hash01(k, 4242) < 0.5 {
+                    let amp = 0.18 + 0.14 * hash01(k, 4243);
+                    for m in 0..len {
+                        want[(first + i + m) % n] = amp;
+                    }
+                }
+                i += len;
+            } else {
+                i += 1;
+            }
+        }
+        // Ease in and out along the road.
+        for _ in 0..3 {
+            let old = want.clone();
+            for i in 0..n {
+                want[i] = (0..9).map(|k| old[(i + n + k - 4) % n]).sum::<f32>() / 9.0;
+            }
+        }
+        (0..n)
+            .map(|i| {
+                if want[i] <= 0.0 {
+                    return 0.0;
+                }
+                // Room: half the distance to any other stretch, less its own half-width and a
+                // slim barrier; and no wider than the bend's radius.
+                let mut room = 0.7 * (STEP / bend[i].max(1e-4)) / ROAD_HALF;
+                for k in 0..n {
+                    let g = (k + n - i) % n;
+                    if g.min(n - g) > 40 && (h[k] - h[i]).abs() <= 14.0 {
+                        room = room.min((pos[k].distance(pos[i]) - ROAD_HALF - 14.0) / ROAD_HALF);
+                    }
+                }
+                want[i].min((room - 1.0).max(0.0))
+            })
+            .collect()
+    };
     let hw: Vec<f32> = (0..n)
         .map(|i| {
             let extra = wide_span.map_or(0.0, |(c, core)| {
@@ -821,9 +926,44 @@ pub(super) fn build_road(
                 let g = g.min(n as f32 - g);
                 wide_amp * ease((1.0 - (g - core) / 9.0).clamp(0.0, 1.0))
             });
-            ROAD_HALF * (1.0 + extra)
+            ROAD_HALF * (1.0 + extra.max(runoff[i]))
         })
         .collect();
+
+    //       Raised kerbs on the inside of bends: on every tarmac bend (over the painted kerb), and
+    //       on some bends of loose-surface roads. Which side, signed, and how strongly: smoothed
+    //       so they ease in and out.
+    let kerb: Vec<f32> = {
+        let paved = |i: usize| parts[part[i]].surface.is_paved();
+        let ok = |i: usize| turn[i].abs() > 0.035 && (paved(i) || bendy(i));
+        let mut side = vec![0.0f32; n];
+        // Only some loose-surface bends get one: decided once per bend (from its index, not
+        // the RNG). Tarmac always has them, matching its painted kerbs.
+        let first = (0..n).find(|&i| !ok(i)).unwrap_or(0);
+        let mut i = 0;
+        while i < n {
+            let k = (first + i) % n;
+            if ok(k) {
+                let mut len = 0;
+                while i + len < n && ok((first + i + len) % n) {
+                    len += 1;
+                }
+                let chosen = hash01(k, 5151) < 0.45;
+                for m in 0..len {
+                    let s = (first + i + m) % n;
+                    if chosen || paved(s) {
+                        side[s] = turn[s].signum();
+                    }
+                }
+                i += len;
+            } else {
+                i += 1;
+            }
+        }
+        (0..n)
+            .map(|i| (0..9).map(|k| side[(i + n + k - 4) % n]).sum::<f32>() / 9.0)
+            .collect()
+    };
 
     // The lumps themselves, now the road width is known.
     let mut lumps: Vec<Lump> = vec![];
@@ -1191,6 +1331,7 @@ pub(super) fn build_road(
         surface,
         buckets,
         hw,
+        kerb,
         puddles,
         mud,
         lumps,

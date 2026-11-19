@@ -843,6 +843,11 @@ impl Track {
         self.road.stone_h(p)
     }
 
+    /// Height (pixels) of the raised kerb at `p` (0 where there is none).
+    pub fn kerb_height(&self, p: Vec2) -> f32 {
+        self.road.kerb_h(p)
+    }
+
     /// True if `p` is in a patch of mud on the road.
     pub fn in_mud(&self, p: Vec2) -> bool {
         self.road.in_mud(p)

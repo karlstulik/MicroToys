@@ -314,8 +314,12 @@ pub(super) fn paint_map(
                 let cj = cur.1 as usize;
                 // Where a bridge deck crosses the road below, the one image serves both, so the
                 // deck wins and the road underneath does not print its markings onto it.
+                // (Only where one of the two really is the deck: elsewhere, such as round a
+                // climbing hairpin, both legs can cover a pixel at different heights, and the
+                // nearest must win or kerbs and lines get painted across the road.)
                 let take = if road.bridge
                     && cur.0 < f32::MAX
+                    && (road.span[i] > 0.0 || road.span[cj] > 0.0)
                     && d < road.hw_at(i, t) + 2.0
                     && cur.0 < road.hw_at(cj, cur.2) + 2.0
                     && (road.h[i] - road.h[cj]).abs() > 14.0
@@ -372,7 +376,11 @@ pub(super) fn paint_map(
                 let len = part.length();
                 let i2 = (seg + 1) % n;
                 let q = road.pos[seg] + (road.pos[i2] - road.pos[seg]) * t;
-                let signed = (p - q).dot(road.lerp_nrm(seg, t));
+                // Signed lateral distance. Using the true distance to the segment (rather than the
+                // projection onto an interpolated normal) keeps edges, kerbs and lines clean on the
+                // inside of tight bends, where the nearest point sits on a vertex (t clamped) and
+                // the projection would shrink and warp the stripes.
+                let signed = d.copysign((p - q).dot(road.lerp_nrm(seg, t)));
 
                 // Surfaces change with a ragged edge instead of a straight cut.
                 let noise = hash01(gx / 2, gy / 2);
@@ -437,11 +445,17 @@ pub(super) fn paint_map(
                         }
                     }
                     let dist = (seg as f32 + t) * STEP; // distance round the lap
-                    let from_edge = hwl - signed.abs();
+                    // Kerbs and lines sit on the normal road edge; where the road opens out into a
+                    // run-off strip beyond it, that strip lies behind them.
+                    let from_edge = hwl.min(ROAD_HALF) - signed.abs();
                     if surface.is_paved() {
                         // Kerbs: red-and-white blocks on the inside of tight bends.
                         let b = bend[seg] * (1.0 - t) + bend[i2] * t;
-                        let kerb = b.abs() > 0.035 && b * signed > 0.0 && from_edge < 8.0;
+                        let kerb =
+                            b.abs() > 0.035 && b * signed > 0.0 && (0.0..8.0).contains(&from_edge);
+                        if from_edge < 0.0 {
+                            c = scale_px(c, 0.9); // run-off strip: a shade duller
+                        }
                         if kerb {
                             let k = if (dist / 12.0) as i32 % 2 == 0 {
                                 stripe_a
@@ -463,7 +477,7 @@ pub(super) fn paint_map(
                             // A darker, rubbered-in racing line through the apex of bends.
                             c = scale_px(c, 0.88 + 0.06 * noise);
                         }
-                    } else if from_edge < 6.0 && hash01(gx, gy) < 0.25 {
+                    } else if hwl - signed.abs() < 6.0 && hash01(gx, gy) < 0.25 {
                         // Loose surfaces: stones kicked out to the edges.
                         c = scale_px(c, 0.7 + 0.5 * hash01(gy, gx));
                     }
