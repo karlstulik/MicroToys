@@ -50,7 +50,8 @@ pub fn showroom(
 ) {
     let shop = matches!(game.state, State::Shop) && game.menu.is_none();
     let open = shop
-        || (matches!(game.state, State::Garage | State::SplitSelect) && game.menu.is_none());
+        || (matches!(game.state, State::Garage | State::SplitSelect | State::Lobby)
+            && game.menu.is_none());
     for (mut c, mut tf, mut proj, mut layers) in &mut cam {
         c.is_active = open;
         let (view, at, layer) = if shop {
@@ -102,13 +103,31 @@ pub fn showroom(
     };
     // Split screen: both players' cars stand side by side, each on its own turntable.
     let pair = matches!(game.state, State::SplitSelect);
-    let stands: Vec<(f32, Livery)> = if pair {
-        vec![(27.0, game.livery), (-27.0, game.livery2)]
+    // Online lobby: everybody's car, in grid order from the left; this player's stand glows.
+    let (lobby, you) = if matches!(game.state, State::Lobby) {
+        game.lobby_players()
     } else {
-        vec![(0.0, game.livery)]
+        (vec![], 0)
     };
-    let r = if pair { 24.0 } else { 27.0 };
-    for (dx, livery) in stands {
+    let stands: Vec<(f32, Livery, bool)> = if !lobby.is_empty() {
+        let mid = (lobby.len() - 1) as f32 / 2.0;
+        lobby
+            .iter()
+            .enumerate()
+            .map(|(i, l)| ((i as f32 - mid) * 27.0, *l, i == you))
+            .collect()
+    } else if pair {
+        vec![(27.0, game.livery, false), (-27.0, game.livery2, false)]
+    } else {
+        vec![(0.0, game.livery, false)]
+    };
+    let r = match stands.len() {
+        1 => 27.0,
+        2 => 24.0,
+        _ => 12.5,
+    };
+    for (dx, livery, own) in stands {
+        let rim = if own { Color::new(1.0, 0.85, 0.2, 1.0) } else { rim };
         let at = SHOW_POS + Vec2::new(dx, 0.0);
         let disc = |r: f32, z: f32| -> Vec<Vec3> {
             (0..40)

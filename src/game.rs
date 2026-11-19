@@ -303,8 +303,8 @@ pub struct Game {
     pub net_msg: String,
     /// The address typed on the Join page.
     pub join_text: String,
-    /// Lobby: the livery row being edited (0 design, 1 paint).
-    pub lobby_row: usize,
+    /// Lobby: the selected row of the car panel (the `Livery` fields, then the start button).
+    pub lobby_sel: usize,
     /// How to build the next online race (set just before `start_race`).
     net_setup: Option<OnlineSetup>,
     /// The online race being shown (its id), to notice when the host starts another.
@@ -507,7 +507,7 @@ impl Game {
             net: None,
             net_msg: String::new(),
             join_text: String::new(),
-            lobby_row: 0,
+            lobby_sel: 0,
             net_setup: None,
             net_race: None,
             net_order: vec![],
@@ -1909,7 +1909,7 @@ impl Game {
         self.tune = Tune::default(); // everyone races a stock car online
         self.money = 0;
         self.net_race = None;
-        self.lobby_row = 0;
+        self.lobby_sel = 0;
         self.state = State::Lobby;
     }
 
@@ -1935,16 +1935,25 @@ impl Game {
         }
     }
 
-    /// Who is in the lobby (the host first) and which of them is this player.
-    pub fn lobby_players(&self) -> (Vec<net::LiveryBytes>, usize) {
-        match &self.net {
+    /// Who is in the lobby (the host first), as they will look on the grid (nobody shares a design
+    /// or paint), and which of them is this player. This player's own row always shows the
+    /// latest choice, without waiting for the host to echo it back.
+    pub fn lobby_players(&self) -> (Vec<Livery>, usize) {
+        let (mut list, you) = match &self.net {
             Some(Net::Host(h)) => (h.players(), 0),
             Some(Net::Client(c)) => c
                 .lobby
                 .as_ref()
                 .map_or((vec![], 0), |l| (l.players.clone(), l.you as usize)),
             None => (vec![], 0),
+        };
+        if list.is_empty() {
+            list.push(net::livery_bytes(&self.livery)); // not heard from the host yet
         }
+        let you = you.min(list.len() - 1);
+        list[you] = net::livery_bytes(&self.livery);
+        net::make_distinct(&mut list);
+        (list.into_iter().map(net::livery_from).collect(), you)
     }
 
     /// The hosting player's address on this network, for the lobby screen.
@@ -1970,18 +1979,23 @@ impl Game {
         }
     }
 
-    /// Lobby input: Up / Down pick the design or the paint, Left / Right change it, and the host
-    /// starts the race with Enter.
+    /// Lobby input, like the garage: Up / Down pick a row of the car panel, Left / Right (or
+    /// clicking either half of a row) change it, and the host's start button (Enter or a click)
+    /// begins the race. Guests have no start button; they wait for the host.
     fn update_lobby(&mut self, keys: &ButtonInput<KeyCode>) {
-        if keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::ArrowDown) {
-            self.lobby_row = 1 - self.lobby_row;
+        let (mut dir, mut go) = (0, false);
+        if let Some((row, d)) = self.pointer().and_then(lobby_hit) {
+            self.lobby_sel = row;
+            if self.click {
+                go = row == LIVERY_ROWS;
+                dir = d;
+            }
         }
-        let dir = keys.just_pressed(KeyCode::ArrowRight) as i32
-            - keys.just_pressed(KeyCode::ArrowLeft) as i32;
-        if dir != 0 {
-            self.livery.step(self.lobby_row, dir);
-        }
-        if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
+        let enter = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+        go |= enter && self.lobby_sel == LIVERY_ROWS;
+        dir += enter as i32; // (Enter on a row steps it on, like clicking its right half)
+        edit_livery(&mut self.lobby_sel, &mut self.livery, keys, dir);
+        if go {
             self.host_start_race();
         }
     }

@@ -137,69 +137,101 @@ impl Game {
         }
     }
 
-    /// The online lobby: who is in, the address to give friends, and this player's car choice.
+    /// The online lobby: everyone's car on a turntable, this player's car panel on the left (like
+    /// the garage), the list of players on the right, and the address to give friends.
     fn lobby_hud(&self, out: &mut Vec<Hud>) {
-        use crate::net::{livery_from, make_distinct, Net};
-        let line = |s: String, y: f32, size: f32, col: Color| Hud::CenterAt { s, y, size, col };
+        use crate::net::{Net, MAX_PLAYERS};
         let host = matches!(self.net, Some(Net::Host(_)));
-        let title = if host { "HOSTING AN ONLINE RACE" } else { "ONLINE RACE" };
-        out.push(line(title.into(), 150.0, 56.0, YELLOW));
-        if let (Some(addr), Some(Net::Host(h))) = (self.host_address(), &self.net) {
-            out.push(line(format!("Friends on your network join with  {addr}"), 215.0, 30.0, WHITE));
-            out.push(line(
-                format!(
-                    "Over the internet: forward UDP port {} on your router to this PC and share your public IP",
-                    h.port
-                ),
-                252.0,
-                20.0,
-                LIGHTGRAY,
-            ));
-        } else {
-            out.push(line(self.lobby_status(), 215.0, 30.0, WHITE));
-        }
-        // The roster, with the designs and paints as they will be on the grid (nobody shares one).
-        let (mut players, you) = self.lobby_players();
-        make_distinct(&mut players);
-        for slot in 0..crate::net::MAX_PLAYERS {
-            let y = 340.0 + 56.0 * slot as f32;
-            let (s, col) = match players.get(slot) {
-                Some(&l) => {
-                    let l = livery_from(l);
-                    let me = if slot == you { "  (you)" } else { "" };
-                    (
-                        format!("Player {}{me}   {}  {}", slot + 1, KIND_NAMES[l.kind], PAINTS[l.paint].0),
-                        PAINTS[l.paint].1,
-                    )
-                }
-                None => ("waiting for a player...".into(), LIGHTGRAY),
-            };
-            out.push(line(s, y, 34.0, col));
-        }
-        let rows = [
-            format!("Design: {}", KIND_NAMES[self.livery.kind]),
-            format!("Paint: {}", PAINTS[self.livery.paint].0),
-        ];
-        for (i, label) in rows.into_iter().enumerate() {
-            let (s, col) = if i == self.lobby_row {
-                (format!("> {label} <"), WHITE)
-            } else {
-                (label, LIGHTGRAY)
-            };
-            out.push(line(s, 620.0 + 40.0 * i as f32, 30.0, col));
-        }
-        let hint = if host {
-            "Enter: start the race (empty places are filled by computer drivers)"
-        } else {
-            "The host starts the race"
+        let (players, you) = self.lobby_players();
+        let me = &players[you];
+        let clear = Color::new(0.0, 0.0, 0.0, 0.0);
+        let dark = Color::new(0.12, 0.13, 0.18, 1.0);
+        let rect = |x, y, w, h, fill, border, lines: Vec<(String, f32, Color)>, align| Hud::Rect {
+            x,
+            y,
+            w,
+            h,
+            fill,
+            border,
+            radius: 10.0,
+            align,
+            lines,
         };
-        out.push(line(hint.into(), 740.0, 24.0, WHITE));
-        out.push(line(
-            "Up/Down: pick design or paint   Left/Right: change it   Esc: leave".into(),
-            780.0,
-            22.0,
-            LIGHTGRAY,
-        ));
+
+        out.push(Hud::Preview {
+            y: SPLIT_PREVIEW.0,
+            w: SPLIT_PREVIEW.1,
+            h: SPLIT_PREVIEW.2,
+            caption: Some((
+                if host {
+                    format!("HOSTING AN ONLINE RACE  -  {} of {MAX_PLAYERS} players", players.len())
+                } else {
+                    "ONLINE RACE".to_string()
+                },
+                YELLOW,
+            )),
+        });
+
+        // Left: this player's car, with the start button at the bottom.
+        let (x, top) = LOBBY_PANEL;
+        let last = if host {
+            ("START RACE", Color::new(0.1, 0.65, 0.25, 1.0))
+        } else {
+            ("WAITING FOR THE HOST", Color::new(0.2, 0.22, 0.28, 1.0))
+        };
+        livery_panel(out, x, top, "YOUR CAR", me.color(), me, Some(self.lobby_sel), last);
+
+        // Right: the players, in grid order, each with a swatch of their paint.
+        let (cx, cw) = (x + LIVERY_PANEL.0 + 16.0, SPLIT_PREVIEW.1 - LIVERY_PANEL.0 - 16.0);
+        let ch = LIVERY_PANEL.1 * (LIVERY_ROWS + 1) as f32 + 62.0;
+        out.push(rect(cx, top - 52.0, cw, ch, Color::new(0.06, 0.07, 0.10, 0.94), Some((YELLOW, 4.0)), vec![], 0));
+        out.push(rect(cx, top - 48.0, cw, 34.0, clear, None, vec![("PLAYERS".into(), 28.0, YELLOW)], 0));
+        let row_h = 56.0;
+        for slot in 0..MAX_PLAYERS {
+            let y = top + (row_h + 6.0) * slot as f32;
+            let Some(l) = players.get(slot) else {
+                let lines = vec![("waiting for a player...".to_string(), 20.0, Color::new(0.5, 0.52, 0.58, 1.0))];
+                out.push(rect(cx + 8.0, y, cw - 16.0, row_h, Color::new(0.09, 0.1, 0.14, 1.0), None, lines, 0));
+                continue;
+            };
+            let tag = match (slot == 0, slot == you) {
+                (true, true) => "  HOST (you)",
+                (true, false) => "  HOST",
+                (false, true) => "  (you)",
+                _ => "",
+            };
+            let lines = vec![
+                (format!("Player {}{tag}", slot + 1), 22.0, WHITE),
+                (format!("{}, {}", KIND_NAMES[l.kind], PAINTS[l.paint].0), 16.0, LIGHTGRAY),
+            ];
+            let border = (slot == you).then_some((YELLOW, 3.0));
+            out.push(rect(cx + 8.0, y, cw - 16.0, row_h, dark, border, lines, -1));
+            out.push(rect(cx + cw - 16.0 - 46.0, y + 10.0, 30.0, row_h - 20.0, l.color(), Some((WHITE, 2.0)), vec![], 0));
+        }
+        // Below the list: how to join (host), or how the connection is going (guest).
+        let info_y = top + (row_h + 6.0) * MAX_PLAYERS as f32 + 4.0;
+        let note = Color::new(0.75, 0.78, 0.85, 1.0);
+        let lines = match (self.host_address(), &self.net) {
+            (Some(addr), Some(Net::Host(h))) => vec![
+                ("Friends on your network join with".to_string(), 16.0, note),
+                (addr, 30.0, WHITE),
+                (format!("Over the internet: forward UDP port {} on your router", h.port), 15.0, note),
+            ],
+            _ => vec![(self.lobby_status(), 20.0, WHITE)],
+        };
+        out.push(rect(cx + 8.0, info_y, cw - 16.0, top + ch - 52.0 - info_y - 8.0, clear, None, lines, 0));
+
+        let hint = if host {
+            "Up/Down: choose   Left/Right or click: change   Start button / Enter: race   Esc: leave"
+        } else {
+            "Up/Down: choose   Left/Right or click: change   Esc: leave"
+        };
+        out.push(Hud::CenterAt {
+            s: hint.into(),
+            y: SCREEN_H - 24.0,
+            size: 20.0,
+            col: LIGHTGRAY,
+        });
     }
 
     /// The two-player car choice: both cars on the turntable and a panel for each player.

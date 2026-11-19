@@ -202,6 +202,15 @@ pub fn panel_hit(p: Vec2, x: f32, top: f32) -> Option<(usize, i32)> {
     Some((row as usize, if row as usize == LIVERY_ROWS { 1 } else { dir }))
 }
 
+/// The online lobby's car panel: left edge and the top of its first row. The player list stands
+/// to its right, and the picture of everyone's cars (`SPLIT_PREVIEW`) is above both.
+pub const LOBBY_PANEL: (f32, f32) = ((SCREEN_W - SPLIT_PREVIEW.1) / 2.0, SPLIT_TOP);
+
+/// `panel_hit` for the online lobby.
+pub fn lobby_hit(p: Vec2) -> Option<(usize, i32)> {
+    panel_hit(p, LOBBY_PANEL.0, LOBBY_PANEL.1)
+}
+
 /// `panel_hit` for the garage.
 pub fn garage_hit(p: Vec2) -> Option<(usize, i32)> {
     panel_hit(p, GARAGE_PANEL.0, GARAGE_PANEL.1)
