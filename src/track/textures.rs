@@ -449,10 +449,13 @@ pub(super) fn paint_map(
                     // run-off strip beyond it, that strip lies behind them.
                     let from_edge = hwl.min(ROAD_HALF) - signed.abs();
                     if surface.is_paved() {
-                        // Kerbs: red-and-white blocks on the inside of tight bends.
+                        // Kerbs: red-and-white blocks on the inside of tight bends, on tarmac only
+                        // (never on ice).
                         let b = bend[seg] * (1.0 - t) + bend[i2] * t;
-                        let kerb =
-                            b.abs() > 0.035 && b * signed > 0.0 && (0.0..8.0).contains(&from_edge);
+                        let kerb = surface == Surface::Asphalt
+                            && b.abs() > 0.035
+                            && b * signed > 0.0
+                            && (0.0..8.0).contains(&from_edge);
                         if from_edge < 0.0 {
                             c = scale_px(c, 0.9); // run-off strip: a shade duller
                         }

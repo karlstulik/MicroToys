@@ -544,7 +544,9 @@ impl Game {
         self.money = 0;
         self.race_no = 0;
         self.last_prize = 0;
+        self.garage_sel = 0;
         self.start_race();
+        self.state = State::Garage; // choose the car, then the shop, then race
     }
 
     /// Two players on one screen against two rivals, on stock cars. They choose their cars first.
@@ -1551,8 +1553,12 @@ impl Game {
         dir += enter as i32;
         edit_livery(&mut self.garage_sel, &mut self.livery, keys, dir);
         if go {
-            self.state = State::CupSelect;
-            self.save_career();
+            if self.mode == Mode::Career {
+                self.state = State::CupSelect;
+                self.save_career();
+            } else {
+                self.open_shop(); // quick game: upgrades next, then the race
+            }
         }
     }
 

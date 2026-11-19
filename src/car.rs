@@ -959,7 +959,7 @@ impl Car {
         }
         if !self.air && track.kerb_height(self.pos) > 0.5 {
             // Riding up on a raised kerb: a bit slower (better suspension copes a little better).
-            top *= (0.82 + 0.03 * susp).min(0.95);
+            top *= (0.78 + 0.03 * susp).min(0.95);
         }
 
         let facing = vec2(self.angle.cos(), self.angle.sin());

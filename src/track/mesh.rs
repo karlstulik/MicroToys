@@ -326,8 +326,9 @@ pub(super) fn build_road_meshes(
         textured.poly(&top, Color::new(lit, lit, lit, 1.0));
     }
 
-    // Raised kerbs on the inside of some bends of loose-surface roads: a low ridge in the theme's
-    // two stripe colours, blocks of two samples each.
+    // Raised kerbs on the inside of some bends of non-tar roads: a low ridge of weathered
+    // concrete blocks (two samples each), stained with the road's own dirt. The red/white
+    // stripes are kept for tarmac's painted kerbs.
     for i in 0..n {
         let j = (i + 1) % n;
         let (ki, kj) = (road.kerb[i], road.kerb[j]);
@@ -335,10 +336,17 @@ pub(super) fn build_road_meshes(
             continue; // none here, or the side flips between the two samples
         }
         let side = ki.signum();
-        let base = if (i / 2) % 2 == 0 { th.stripe_a } else { th.stripe_b };
-        let col = c(base.0, base.1, base.2);
+        let block = if (i / 2) % 2 == 0 { 0.62 } else { 0.52 };
+        let block = block + 0.05 * (hash01(i / 2, 977) - 0.5);
+        let (dr, dg, db) = wear[usize::from(side > 0.0)][i].dirt_col;
+        let col = Color::new(
+            block * 0.7 + dr * 0.3,
+            block * 0.7 + dg * 0.3,
+            block * 0.68 + db * 0.3,
+            1.0,
+        );
         let r = ROAD_HALF;
-        let cols = [r - KERB_W, r - KERB_W + 2.5, r, r + 2.5];
+        let cols = [r - KERB_W, r - KERB_W + KERB_FALL, r, r + KERB_FALL];
         let rise = [0.0, 1.0, 1.0, 0.0];
         let vert = |s: usize, k: usize, kv: f32| {
             at(k, side * cols[s], 0.4 + KERB_H * kv.abs().min(1.0) * rise[s])

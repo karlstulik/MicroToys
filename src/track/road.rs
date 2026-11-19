@@ -221,9 +221,9 @@ pub(super) struct Road {
 
 /// Raised kerbs on loose-surface bends: how tall they stand, how wide, and how far past the
 /// normal road edge their outer slope reaches.
-pub(super) const KERB_H: f32 = 4.5;
-pub(super) const KERB_W: f32 = 8.0;
-const KERB_FALL: f32 = 2.5;
+pub(super) const KERB_H: f32 = 5.0;
+pub(super) const KERB_W: f32 = 9.0;
+pub(super) const KERB_FALL: f32 = 3.0;
 
 /// Kerb height (0..1 of full) at signed distance `s` from the centre line, towards the kerb's
 /// side: a ridge between `ROAD_HALF - KERB_W` and `ROAD_HALF`, sloping off both ways.
@@ -434,8 +434,11 @@ impl Road {
 
     /// Height of the raised kerb at `p` (0 away from one).
     pub(super) fn kerb_h(&self, p: Vec2) -> f32 {
+        if self.kerb.iter().all(|&k| k == 0.0) {
+            return 0.0;
+        }
         let (d, i, t) = self.nearest(p);
-        if d > ROAD_HALF + KERB_FALL || d < ROAD_HALF - KERB_W {
+        if d > ROAD_HALF + KERB_FALL {
             return 0.0;
         }
         let j = (i + 1) % self.n();
@@ -930,15 +933,12 @@ pub(super) fn build_road(
         })
         .collect();
 
-    //       Raised kerbs on the inside of bends: on every tarmac bend (over the painted kerb), and
-    //       on some bends of loose-surface roads. Which side, signed, and how strongly: smoothed
-    //       so they ease in and out.
+    //       Raised kerbs on the inside of bends of loose-surface roads (tarmac has its painted
+    //       ones). Which side, signed, and how strongly: smoothed so they ease in and out.
     let kerb: Vec<f32> = {
-        let paved = |i: usize| parts[part[i]].surface.is_paved();
-        let ok = |i: usize| turn[i].abs() > 0.035 && (paved(i) || bendy(i));
+        let ok = |i: usize| bendy(i) && parts[part[i]].surface != Surface::Asphalt;
         let mut side = vec![0.0f32; n];
-        // Only some loose-surface bends get one: decided once per bend (from its index, not
-        // the RNG). Tarmac always has them, matching its painted kerbs.
+        // Only some bends get one: decided once per bend (from its index, not the RNG).
         let first = (0..n).find(|&i| !ok(i)).unwrap_or(0);
         let mut i = 0;
         while i < n {
@@ -948,10 +948,9 @@ pub(super) fn build_road(
                 while i + len < n && ok((first + i + len) % n) {
                     len += 1;
                 }
-                let chosen = hash01(k, 5151) < 0.45;
-                for m in 0..len {
-                    let s = (first + i + m) % n;
-                    if chosen || paved(s) {
+                if hash01(k, 5151) < 0.45 {
+                    for m in 0..len {
+                        let s = (first + i + m) % n;
                         side[s] = turn[s].signum();
                     }
                 }
