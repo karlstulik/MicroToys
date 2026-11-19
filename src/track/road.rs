@@ -14,9 +14,9 @@ pub(super) const RAMP_H: f32 = 24.0;
 /// A bridge instead lifts the horizontal road onto a flat deck, `BRIDGE_H` above the ground, that
 /// spans `BRIDGE_SPAN` either side of the crossing; the other road runs underneath at ground
 /// level. The deck climbs on and off over `BRIDGE_RAMP`. It crosses exactly one road.
-pub(super) const BRIDGE_SPAN: f32 = 76.0;
-pub(super) const BRIDGE_RAMP: f32 = 116.0;
-pub(super) const BRIDGE_H: f32 = 34.0;
+pub(super) const BRIDGE_SPAN: f32 = 68.0;
+pub(super) const BRIDGE_RAMP: f32 = 124.0;
+pub(super) const BRIDGE_H: f32 = 30.0;
 /// How the two roads of a crossing meet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Cross {
@@ -697,6 +697,23 @@ pub(super) fn build_road(
         for &i in &under {
             h[i] = floor;
         }
+        // Re-levelling leaves a step where the flat zone meets the road around it: smooth the
+        // rest of the lap into it (the zone itself stays pinned) so tar never has a sudden dip.
+        let mut pinned = vec![false; n];
+        for &i in &over {
+            pinned[i] = (pos[i].x - x.x).abs() < flat_to + 16.0;
+        }
+        for &i in &under {
+            pinned[i] = true;
+        }
+        for _ in 0..300 {
+            let old = h.clone();
+            for i in 0..n {
+                if !pinned[i] {
+                    h[i] = 0.5 * old[i] + 0.25 * (old[(i + n - 1) % n] + old[(i + 1) % n]);
+                }
+            }
+        }
     }
 
     // 5b. The road must never dip down as it heads towards the back of the map: the view looks
@@ -1216,7 +1233,8 @@ pub(super) fn build_road(
                 }
                 Cross::Bridge => {
                     let u = (1.0 - (ax - BRIDGE_SPAN) / BRIDGE_RAMP).clamp(0.0, 1.0);
-                    lift[i] = BRIDGE_H * (0.5 * u + 0.5 * ease(u));
+                    // Pure ease: level at both ends, so no kink where the ramp meets the road or the deck.
+                    lift[i] = BRIDGE_H * ease(u);
                     h[i] += lift[i];
                 }
             }

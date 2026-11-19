@@ -411,7 +411,7 @@ impl Layout {
             .unwrap_or(drawn);
         let th = &THEMES[ti];
         // A racetrack has few, long bends; other maps wander more.
-        let wiggles = if th.paved { 6..16 } else { 40..80 };
+        let wiggles = if th.paved { 9..16 } else { 40..80 };
         // Try a number of random loops and keep the one that ended up with the most interesting
         // big shapes.
         let mut best: Option<Candidate> = None;
@@ -451,7 +451,14 @@ impl Layout {
             let has_start = entries.iter().any(
                 |e| matches!(e, Entry::Single(i) if is_straight(&path, *i) && path[*i].1 == BOTTOM),
             );
-            if has_start && best.as_ref().is_none_or(|b| score > b.2) {
+            // Circuits that are too short (a bare rectangle with few bends) are passed over,
+            // unless nothing longer turns up in the tries.
+            let long_enough = path.len() >= 38;
+            let better = best.as_ref().is_none_or(|b| {
+                let b_long = b.0.len() >= 38;
+                (long_enough, score) > (b_long, b.2)
+            });
+            if has_start && better {
                 best = Some((path, entries, score));
             }
         }
@@ -1156,6 +1163,30 @@ mod tests {
             crossings < 50,
             "{crossings} of 150 maps have a jump ramp: too common"
         );
+    }
+
+    /// On tarmac circuits (bridges included) the road never steps or kinks: height changes
+    /// gently from one sample to the next.
+    #[test]
+    fn tar_roads_have_no_sudden_steps() {
+        let _guard = rand::test_lock();
+        let mut checked = 0;
+        for seed in 1..=300u64 {
+            rand::srand(seed);
+            let layout = Layout::random();
+            let r = &layout.road;
+            if !THEMES[layout.theme].paved {
+                continue;
+            }
+            checked += 1;
+            let n = r.n();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let slope = (r.h[j] - r.h[i]).abs() / r.pos[i].distance(r.pos[j]).max(1.0);
+                assert!(slope < 0.45, "seed {seed}: slope {slope} at sample {i}");
+            }
+        }
+        assert!(checked > 0);
     }
 
     /// A bridge carries the horizontal road level over the other road, which stays on the ground;
