@@ -327,6 +327,9 @@ pub struct Game {
     net_ctl: Vec<net::Ctl>,
     /// Host: seconds since the first human finished (the race ends for everyone after a while).
     net_end_t: f32,
+    /// Online: the race is really over (everyone has finished or time ran out). Before that a
+    /// player who has finished already sees the results while the others keep racing.
+    pub net_over: bool,
 }
 
 /// What `start_race` needs to build an online race the same way on every machine.
@@ -527,6 +530,7 @@ impl Game {
             net_names: PLAYER_NAMES,
             net_ctl: vec![],
             net_end_t: 0.0,
+            net_over: false,
         };
         // Graphics start automatic: the platform's usual level, lowered if the frame rate is poor.
         g.start_auto();
@@ -1319,8 +1323,12 @@ impl Game {
                         in_centered_rect(p, self.next_btn_y(), NEXT_BTN.1, NEXT_BTN.2)
                     });
                 if self.mode == Mode::Online {
-                    // Only the host can start the next race; guests wait for it.
-                    if keys.just_pressed(KeyCode::Enter) || clicked {
+                    // The others may still be racing behind the results: keep the race going.
+                    if !self.net_over {
+                        self.update_race_online(dt, keys);
+                    }
+                    // Only the host can start the next race, once it is over; guests wait.
+                    if self.net_over && (keys.just_pressed(KeyCode::Enter) || clicked) {
                         self.host_start_race();
                     }
                 } else if (keys.just_pressed(KeyCode::Enter) || clicked) && self.mode == Mode::Split {
@@ -1926,9 +1934,6 @@ const ADDRESS_KEYS: [(KeyCode, char); 23] = [
 /// Longest address that can be typed (`255.255.255.255:65535`).
 const ADDRESS_MAX: usize = 21;
 
-/// How far apart (px) a guest's own car and the host's may be before it is pulled back, at rest
-/// and per px/s of speed: the guest runs ahead of the host by the network delay.
-const OWN_CAR_SLACK: (f32, f32) = (40.0, 0.4);
 /// Distance (px) beyond which a car is simply put where the host says.
 const SNAP_DISTANCE: f32 = 250.0;
 /// After the first human finishes, the race ends for everyone this many seconds later.
@@ -2156,6 +2161,7 @@ impl Game {
         self.net_order = order;
         self.net_ctl = vec![net::Ctl::default(); self.cars.len()];
         self.net_end_t = 0.0;
+        self.net_over = false;
         self.net_race = Some(o.race_id);
         self.next_place = 1;
         self.steer_input = 0.0;
@@ -2207,7 +2213,9 @@ impl Game {
         let (phase, timer) = match self.state {
             State::Countdown(t) => (net::Phase::Countdown, t),
             State::Race => (net::Phase::Race, 0.0),
-            State::Results => (net::Phase::Results, 0.0),
+            // While some players are still racing the guests are told the race goes on.
+            State::Results if self.net_over => (net::Phase::Results, 0.0),
+            State::Results => (net::Phase::Race, 0.0),
             _ => return,
         };
         let Some(Net::Host(host)) = &mut self.net else {
@@ -2274,7 +2282,10 @@ impl Game {
                 }
             }
             net::Phase::Results => {
-                if matches!(self.state, State::Countdown(_) | State::Race) {
+                if !self.net_over
+                    && matches!(self.state, State::Countdown(_) | State::Race | State::Results)
+                {
+                    self.net_over = true;
                     self.race_order = s
                         .order
                         .iter()
@@ -2304,21 +2315,19 @@ impl Game {
         let target = Vec2::new(s.pos[0], s.pos[1]);
         let err = target - car.pos;
         let dist = err.length();
-        // This machine's own car runs ahead of the host by the network delay, so it is pulled in
-        // only when it strays well off; every other car follows the host closely.
-        let (slack, pull) = if own {
-            (OWN_CAR_SLACK.0 + OWN_CAR_SLACK.1 * car.speed.abs(), 0.25)
-        } else {
-            (0.0, 0.4)
-        };
-        if dist > SNAP_DISTANCE {
+        // This machine's own car is never pulled back: the host takes its state from us, so what
+        // comes back is only an old copy and correcting towards it would make a slow connection
+        // jerk the player's car. Every other car follows the host closely.
+        if own {
+            // (nothing to correct)
+        } else if dist > SNAP_DISTANCE {
             car.pos = target;
             car.angle = s.angle;
             car.speed = s.speed;
             car.knock = Vec2::new(s.knock[0], s.knock[1]);
             car.spin = s.spin;
-        } else if dist > slack {
-            car.pos += err * pull;
+        } else {
+            car.pos += err * 0.4;
         }
         if !own {
             let ease = |now: f32, to: f32| now + (to - now) * 0.5;
@@ -2372,6 +2381,20 @@ impl Game {
                 nitro: shift,
                 down,
             };
+            let c = &self.cars[0];
+            client.state = net::CarSnap {
+                pos: [c.pos.x, c.pos.y],
+                angle: c.angle,
+                speed: c.speed,
+                knock: [c.knock.x, c.knock.y],
+                spin: c.spin,
+                z: c.z,
+                vz: c.vz,
+                air: c.air,
+                reversing: c.reversing,
+                fuel: c.nitro_fuel,
+                ..Default::default()
+            };
         }
         if self.net_ctl.len() != self.cars.len() {
             self.net_ctl = vec![net::Ctl::default(); self.cars.len()];
@@ -2390,7 +2413,24 @@ impl Game {
                 self.net_ctl[0] = used;
                 (throttle, steer)
             } else if let (true, Some(input)) = (host, self.guest_input(i)) {
-                // A person on another machine.
+                // A person on another machine. It drives its own car on its own screen, so the
+                // car is put where the guest says it is whenever a report arrives; a slow
+                // connection then shows up as a stuttering car here, not as trouble for the guest.
+                if let Some(Net::Host(h)) = &mut self.net {
+                    if let Some(st) = h.take_state(i) {
+                        let car = &mut self.cars[i];
+                        car.pos = Vec2::new(st.pos[0], st.pos[1]);
+                        car.angle = st.angle;
+                        car.speed = st.speed;
+                        car.knock = Vec2::new(st.knock[0], st.knock[1]);
+                        car.spin = st.spin;
+                        car.z = st.z;
+                        car.vz = st.vz;
+                        car.air = st.air;
+                        car.reversing = st.reversing;
+                        car.nitro_fuel = st.fuel;
+                    }
+                }
                 let mut used = self.apply_aids(i, dt, input.nitro, false, input.down);
                 (used.throttle, used.steer) = (input.throttle, input.steer);
                 self.net_ctl[i] = used;
@@ -2450,10 +2490,19 @@ impl Game {
                 self.net_end_t += dt;
             }
             if all_done || self.net_end_t > ONLINE_FINISH_WAIT {
+                self.net_over = true;
                 self.race_order = self.standings();
                 self.last_prize = 0;
                 self.state = State::Results;
             }
+        }
+        // Whoever has finished sees the results at once; the table fills in as others come in.
+        if self.cars[0].place.is_some() && matches!(self.state, State::Race) {
+            self.last_prize = 0;
+            self.state = State::Results;
+        }
+        if matches!(self.state, State::Results) && !self.net_over {
+            self.race_order = self.standings();
         }
     }
 }

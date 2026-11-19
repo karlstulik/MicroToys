@@ -52,6 +52,12 @@ pub fn showroom(
     let open = shop
         || (matches!(game.state, State::Garage | State::SplitSelect | State::Lobby)
             && game.menu.is_none());
+    // Online lobby with more than two cars: zoom out so the stands can be spaced further apart.
+    let zoom = if matches!(game.state, State::Lobby) {
+        if game.lobby_players().0.len() > 2 { 2.0 } else { 1.5 }
+    } else {
+        1.0
+    };
     for (mut c, mut tf, mut proj, mut layers) in &mut cam {
         c.is_active = open;
         let (view, at, layer) = if shop {
@@ -61,7 +67,8 @@ pub fn showroom(
             (DRIVE_VIEW, Vec2::new(s.x, -s.y), 0)
         } else {
             let s = track::project3(SHOW_POS, 0.0);
-            (SHOW_VIEW, Vec2::new(s.x, -s.y + SHOW_VIEW.1 * 0.2), 1)
+            let view = (SHOW_VIEW.0 * zoom, SHOW_VIEW.1 * zoom);
+            (view, Vec2::new(s.x, -s.y + view.1 * 0.2), 1)
         };
         tf.translation = at.extend(5.0);
         *layers = RenderLayers::layer(layer);
@@ -114,7 +121,7 @@ pub fn showroom(
         lobby
             .iter()
             .enumerate()
-            .map(|(i, l)| ((i as f32 - mid) * 27.0, *l, i == you))
+            .map(|(i, l)| ((i as f32 - mid) * if lobby.len() > 2 { 38.0 } else { 27.0 }, *l, i == you))
             .collect()
     } else if pair {
         vec![(27.0, game.livery, false), (-27.0, game.livery2, false)]
@@ -124,7 +131,7 @@ pub fn showroom(
     let r = match stands.len() {
         1 => 27.0,
         2 => 24.0,
-        _ => 12.5,
+        _ => 17.0,
     };
     for (dx, livery, own) in stands {
         let rim = if own { Color::new(1.0, 0.85, 0.2, 1.0) } else { rim };

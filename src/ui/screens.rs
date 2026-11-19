@@ -125,7 +125,10 @@ impl Game {
     pub fn race_table(&self, out: &mut Vec<Hud>, x: f32, y0: f32) {
         let names = self.car_names();
         let cols = self.car_colors();
-        for (row, &car) in self.race_order.iter().enumerate() {
+        // Online, while others are still racing, only the cars that have finished are listed.
+        let partial = self.mode == Mode::Online && !self.net_over;
+        let finished = self.race_order.iter().filter(|&&c| !partial || self.cars[c].place.is_some());
+        for (row, &car) in finished.enumerate() {
             let s = format!("{}.  {}", row + 1, names[car]);
             out.push(Hud::Text {
                 s,
@@ -738,7 +741,9 @@ impl Game {
                     self.race_table(&mut out, SCREEN_W / 2.0 - 100.0, 320.0);
                 }
                 let host = matches!(self.net, Some(crate::net::Net::Host(_)));
-                let label = if online && !host {
+                let label = if online && !self.net_over {
+                    "Waiting for the others..."
+                } else if online && !host {
                     "Waiting for the host..."
                 } else if split || online {
                     "Race Again"

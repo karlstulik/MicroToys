@@ -14,7 +14,7 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 /// Port a host listens on (it tries the next few if this one is taken).
 pub const PORT: u16 = 7777;
 /// Bumped whenever the packet layout changes, so different builds refuse to play together.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 /// Most humans in one race (the rest of the four cars are computer drivers).
 pub const MAX_PLAYERS: usize = 4;
 /// Snapshots and inputs per second.
@@ -128,7 +128,8 @@ pub enum Reject {
 #[derive(Clone, Debug, PartialEq)]
 enum Msg {
     Hello(LiveryBytes),
-    Input { race_id: u16, input: Input },
+    /// A guest's controls plus its own car's state (the guest is the authority on its own car).
+    Input { race_id: u16, seq: u16, input: Input, state: CarSnap },
     Bye,
     Reject(Reject),
     Lobby(LobbyInfo),
@@ -244,6 +245,56 @@ fn get_ctl(r: &mut R) -> Option<Ctl> {
     })
 }
 
+fn put_car(w: &mut W, c: &CarSnap) {
+    w.f32(c.pos[0]);
+    w.f32(c.pos[1]);
+    w.f32(c.angle);
+    w.f32(c.speed);
+    w.f32(c.knock[0]);
+    w.f32(c.knock[1]);
+    w.f32(c.spin);
+    w.f32(c.z);
+    w.f32(c.vz);
+    w.u8(c.air as u8 | (c.reversing as u8) << 1);
+    w.u8(c.lap);
+    w.u16(c.wp);
+    w.u8(c.place);
+    w.f32(c.fuel);
+    put_ctl(w, &c.ctl);
+}
+
+fn get_car(r: &mut R) -> Option<CarSnap> {
+    let pos = [r.f32()?, r.f32()?];
+    let angle = r.f32()?;
+    let speed = r.f32()?;
+    let knock = [r.f32()?, r.f32()?];
+    let spin = r.f32()?;
+    let z = r.f32()?;
+    let vz = r.f32()?;
+    let f = r.u8()?;
+    let lap = r.u8()?;
+    let wp = r.u16()?;
+    let place = r.u8()?;
+    let fuel = r.f32()?;
+    let ctl = get_ctl(r)?;
+    Some(CarSnap {
+        pos,
+        angle,
+        speed,
+        knock,
+        spin,
+        z,
+        vz,
+        air: f & 1 != 0,
+        reversing: f & 2 != 0,
+        lap,
+        wp,
+        place,
+        fuel,
+        ctl,
+    })
+}
+
 fn encode(m: &Msg) -> Vec<u8> {
     match m {
         Msg::Hello(l) => {
@@ -251,12 +302,14 @@ fn encode(m: &Msg) -> Vec<u8> {
             w.bytes(l);
             w.0
         }
-        Msg::Input { race_id, input } => {
+        Msg::Input { race_id, seq, input, state } => {
             let mut w = W::new(2);
             w.u16(*race_id);
+            w.u16(*seq);
             w.unit(input.throttle);
             w.signed(input.steer);
             w.u8(input.nitro as u8 | (input.down as u8) << 1);
+            put_car(&mut w, state);
             w.0
         }
         Msg::Bye => W::new(3).0,
@@ -297,21 +350,7 @@ fn encode(m: &Msg) -> Vec<u8> {
             w.bytes(&s.order);
             w.u8(s.cars.len().min(MAX_PLAYERS) as u8);
             for c in s.cars.iter().take(MAX_PLAYERS) {
-                w.f32(c.pos[0]);
-                w.f32(c.pos[1]);
-                w.f32(c.angle);
-                w.f32(c.speed);
-                w.f32(c.knock[0]);
-                w.f32(c.knock[1]);
-                w.f32(c.spin);
-                w.f32(c.z);
-                w.f32(c.vz);
-                w.u8(c.air as u8 | (c.reversing as u8) << 1);
-                w.u8(c.lap);
-                w.u16(c.wp);
-                w.u8(c.place);
-                w.f32(c.fuel);
-                put_ctl(&mut w, &c.ctl);
+                put_car(&mut w, c);
             }
             w.0
         }
@@ -338,17 +377,21 @@ fn parse(kind: u8, r: &mut R) -> Option<Msg> {
         1 => Msg::Hello(r.livery()?),
         2 => {
             let race_id = r.u16()?;
+            let seq = r.u16()?;
             let throttle = r.unit()?;
             let steer = r.signed()?;
             let f = r.u8()?;
+            let state = get_car(r)?;
             Msg::Input {
                 race_id,
+                seq,
                 input: Input {
                     throttle,
                     steer,
                     nitro: f & 1 != 0,
                     down: f & 2 != 0,
                 },
+                state,
             }
         }
         3 => Msg::Bye,
@@ -388,35 +431,7 @@ fn parse(kind: u8, r: &mut R) -> Option<Msg> {
             }
             let mut cars = Vec::with_capacity(n);
             for _ in 0..n {
-                let pos = [r.f32()?, r.f32()?];
-                let angle = r.f32()?;
-                let speed = r.f32()?;
-                let knock = [r.f32()?, r.f32()?];
-                let spin = r.f32()?;
-                let z = r.f32()?;
-                let vz = r.f32()?;
-                let f = r.u8()?;
-                let lap = r.u8()?;
-                let wp = r.u16()?;
-                let place = r.u8()?;
-                let fuel = r.f32()?;
-                let ctl = get_ctl(r)?;
-                cars.push(CarSnap {
-                    pos,
-                    angle,
-                    speed,
-                    knock,
-                    spin,
-                    z,
-                    vz,
-                    air: f & 1 != 0,
-                    reversing: f & 2 != 0,
-                    lap,
-                    wp,
-                    place,
-                    fuel,
-                    ctl,
-                });
+                cars.push(get_car(r)?);
             }
             Msg::Snap(Snapshot {
                 race_id,
@@ -471,6 +486,9 @@ pub struct Peer {
     pub livery: LiveryBytes,
     input: Input,
     input_at: f32,
+    /// The newest packet number seen, and the car state in it until the game has taken it.
+    seq: Option<u16>,
+    state: Option<CarSnap>,
     seen: f32,
     /// The car this guest drives in the current race; `None` while it waits for the next one.
     pub car: Option<usize>,
@@ -550,6 +568,11 @@ impl Host {
         })
     }
 
+    /// The newest state of its own car that the guest driving `car` has reported, once.
+    pub fn take_state(&mut self, car: usize) -> Option<CarSnap> {
+        self.peers.iter_mut().flatten().find(|p| p.car == Some(car))?.state.take()
+    }
+
     fn send(&self, to: SocketAddr, m: &Msg) {
         // A full buffer or an unreachable peer just loses a packet, which the protocol expects.
         let _ = self.sock.send_to(&encode(m), to);
@@ -612,6 +635,8 @@ impl Host {
                                 livery,
                                 input: Input::default(),
                                 input_at: self.now,
+                                seq: None,
+                                state: None,
                                 seen: self.now,
                                 car: None,
                             });
@@ -627,12 +652,17 @@ impl Host {
                 // Answer at once so the joiner sees the lobby without waiting for the next beat.
                 self.announce_to(i);
             }
-            Msg::Input { race_id, input } => {
+            Msg::Input { race_id, seq, input, state } => {
                 if let (Some(i), true) = (known, race_id == self.race_id) {
                     if let Some(p) = &mut self.peers[i] {
                         p.seen = self.now;
-                        p.input = input;
-                        p.input_at = self.now;
+                        // Ignore packets that arrive out of order (UDP may reorder them).
+                        if p.seq.is_none_or(|last| (seq.wrapping_sub(last) as i16) > 0) {
+                            p.seq = Some(seq);
+                            p.input = input;
+                            p.input_at = self.now;
+                            p.state = Some(state);
+                        }
                     }
                 }
             }
@@ -684,6 +714,8 @@ impl Host {
             p.car = Some(car);
             p.input = Input::default();
             p.input_at = self.now;
+            p.seq = None;
+            p.state = None;
             list.push(p.livery);
             car += 1;
         }
@@ -779,6 +811,9 @@ pub struct Client {
     pub livery: LiveryBytes,
     /// The controls to send while `sending` is on.
     pub input: Input,
+    /// The state of this player's own car, sent along with the controls.
+    pub state: CarSnap,
+    seq: u16,
     pub sending: bool,
     /// The race the host is running (inputs are tagged with it).
     race_id: u16,
@@ -803,6 +838,8 @@ impl Client {
             last: None,
             livery,
             input: Input::default(),
+            state: CarSnap::default(),
+            seq: 0,
             sending: false,
             race_id: 0,
         };
@@ -857,9 +894,12 @@ impl Client {
         if self.input_acc >= 1.0 / SEND_RATE {
             self.input_acc %= 1.0 / SEND_RATE;
             if self.sending {
+                self.seq = self.seq.wrapping_add(1);
                 self.send(&Msg::Input {
                     race_id: self.race_id,
+                    seq: self.seq,
                     input: self.input,
+                    state: self.state,
                 });
             }
         }
@@ -990,7 +1030,10 @@ mod tests {
             nitro: true,
             down: false,
         };
-        let Msg::Input { race_id, input: got } = roundtrip(Msg::Input { race_id: 3, input }) else {
+        let state = CarSnap::default();
+        let Msg::Input { race_id, input: got, .. } =
+            roundtrip(Msg::Input { race_id: 3, seq: 1, input, state })
+        else {
             panic!("wrong message");
         };
         assert_eq!(race_id, 3);

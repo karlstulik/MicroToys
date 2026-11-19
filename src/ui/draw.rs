@@ -133,9 +133,12 @@ pub fn hud(
                         BorderColor::all(if selected { WHITE } else { LIGHTGRAY }.bevy()),
                     ))
                     .with_child((
-                        Text::new(label),
+                        Text::new(&label),
                         TextFont {
-                            font_size: (h * 0.55).into(),
+                            // Long labels shrink to fit inside the button.
+                            font_size: (h * 0.55)
+                                .min((w - 40.0) / (label.chars().count().max(1) as f32 * 0.55))
+                                .into(),
                             ..default()
                         },
                         TextColor(if selected { YELLOW } else { WHITE }.bevy()),
