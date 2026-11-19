@@ -51,6 +51,8 @@ fn play_sfx(
     }
     for (e, mut sink) in &mut engines {
         let Some(car) = game.cars.get(e.0) else {
+            // No such car (the tuner removed it): silence the loop, or it keeps its last revs.
+            sfx::set_engine(&mut sink, 0.0, 0.0);
             continue;
         };
         let revving = matches!(game.state, State::Countdown(_));
@@ -83,6 +85,7 @@ fn play_sfx(
     }
     for (e, mut sink) in &mut puddles {
         let Some(car) = game.cars.get(e.0) else {
+            sfx::set_splash(&mut sink, 0.0, 0.0);
             continue;
         };
         let wet = racing && !car.air && game.track.in_puddle(car.pos);

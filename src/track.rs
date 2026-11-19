@@ -512,7 +512,9 @@ impl Layout {
             if has_start && better {
                 best = Some((path, entries, score, dev));
             }
-            if spec.wants_counts() && best.as_ref().is_some_and(|b| b.3 == 0 && b.0.len() >= 38) {
+            // A map that matches the request exactly is good enough (even a short, plain loop,
+            // which is what the minimum settings ask for), so stop searching.
+            if spec.wants_counts() && best.as_ref().is_some_and(|b| b.3 == 0) {
                 break;
             }
         }

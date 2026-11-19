@@ -240,8 +240,10 @@ fn rebuild_when_due(mut st: ResMut<TunerState>, mut game: ResMut<Game>, time: Re
         // Test setup: fully zoomed out, one car, driven by the autopilot.
         game.zoom = 1.0;
         game.view_zoom = 1.0;
+        // No car is racing until the Add car button is pressed: the player's car just waits.
         game.solo = true;
-        game.autopilot = true;
+        game.solo_cars = 0;
+        game.autopilot = false;
     }
     let rev = tuning::rebuild_revision();
     if rev != st.seen_rebuild {
@@ -259,6 +261,7 @@ fn rebuild_when_due(mut st: ResMut<TunerState>, mut game: ResMut<Game>, time: Re
 fn panel(
     ctx: Option<Single<&mut EguiContext, Without<PrimaryEguiContext>>>,
     mut st: ResMut<TunerState>,
+    mut game: ResMut<Game>,
     time: Res<Time>,
 ) {
     let Some(mut ctx) = ctx else { return };
@@ -272,7 +275,7 @@ fn panel(
             .max_rect(ctx.viewport_rect()),
     );
     egui::CentralPanel::default().show(&mut root, |ui| {
-        header(ui, st, time.elapsed_secs());
+        header(ui, st, &mut game, time.elapsed_secs());
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Search");
@@ -335,7 +338,20 @@ fn panel(
 }
 
 /// Buttons and options along the top.
-fn header(ui: &mut egui::Ui, st: &mut TunerState, now: f32) {
+fn header(ui: &mut egui::Ui, st: &mut TunerState, game: &mut Game, now: f32) {
+    ui.horizontal_wrapped(|ui| {
+        let cars = game.solo_cars;
+        if ui
+            .add_enabled(cars < 4, egui::Button::new(format!("Add car ({cars}/4)")))
+            .on_hover_text("Nothing races until you add a car: the first sets the car driving, each press after adds another, up to 4. The race restarts on the same map.")
+            .clicked()
+        {
+            game.add_test_car();
+        }
+        if ui.add_enabled(cars > 0, egui::Button::new("Remove cars")).clicked() {
+            game.clear_test_cars();
+        }
+    });
     ui.horizontal_wrapped(|ui| {
         if ui.button("Save tuning.txt").clicked() {
             st.status = match tuning::save() {

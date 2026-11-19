@@ -262,6 +262,9 @@ pub struct Game {
     /// Tuner: endless test drive: the player's stock car races alone, with no countdown, laps,
     /// finish, prizes or upgrades.
     pub solo: bool,
+    /// Tuner: how many cars are racing (0 = the player's car just sits on the grid; 1 = it drives
+    /// itself; each more adds a rival, up to 4 cars).
+    pub solo_cars: usize,
     /// How long the shop's test car has been (nearly) stopped, to put it back on the road.
     pub test_stuck: f32,
     /// Shop selection: the part slots, then the dials, then the Race button (`TUNE_ROWS`).
@@ -496,6 +499,7 @@ impl Game {
             track_ready: false,
             fixed_seed: None,
             solo: false,
+            solo_cars: 0,
             test_stuck: 0.0,
             shop_flash: 0.0,
             shop_last: 0,
@@ -1103,6 +1107,28 @@ impl Game {
         }
     }
 
+    /// Tuner: one more car joins the test drive (the first one sets the player's car driving, each
+    /// after that adds a rival, up to 4 cars). The race restarts on the same map so they all line
+    /// up on the grid.
+    #[cfg(feature = "tuner")]
+    pub fn add_test_car(&mut self) {
+        if self.solo_cars < RIVALS.len() + 1 {
+            self.solo_cars += 1;
+            self.autopilot = true;
+            self.track_ready = true;
+            self.start_race();
+        }
+    }
+
+    /// Tuner: back to no cars racing (the player's car parked on the grid).
+    #[cfg(feature = "tuner")]
+    pub fn clear_test_cars(&mut self) {
+        self.solo_cars = 0;
+        self.autopilot = false;
+        self.track_ready = true;
+        self.start_race();
+    }
+
     pub fn start_race(&mut self) {
         let online = self.net_setup.take();
         if let Some(o) = &online {
@@ -1137,13 +1163,17 @@ impl Game {
             self.build_online_cars(&o, angle, &slot);
             return;
         }
+        // The tuner can start with no cars on the map at all.
+        let empty_grid = self.solo && self.solo_cars == 0;
         let mut player = Car::new(slot(3), angle, self.livery.color(), true);
         self.livery.apply(&mut player);
         // Test driving uses the stock car, so tweaks are judged without any upgrades.
         if !self.solo {
             self.tune.apply(&mut player);
         }
-        self.cars.push(player);
+        if !empty_grid {
+            self.cars.push(player);
+        }
         // Rivals drive the other designs, so nobody shares the player's.
         let other_kinds: Vec<usize> = (0..car::KINDS)
             .filter(|&k| k != self.livery.kind && !(self.mode == Mode::Split && k == self.livery2.kind))
@@ -1162,7 +1192,7 @@ impl Game {
             rival_paints
         };
         let rivals = if self.solo {
-            0
+            self.solo_cars.saturating_sub(1).min(RIVALS.len())
         } else if split {
             2
         } else {
@@ -1633,7 +1663,7 @@ impl Game {
 
     /// How loud a sound at `at` is: full at the player's car, fading with distance.
     pub fn loudness(&self, at: Vec2) -> f32 {
-        1.0 / (1.0 + self.cars[0].pos.distance(at) / 150.0)
+        self.cars.first().map_or(1.0, |c| 1.0 / (1.0 + c.pos.distance(at) / 150.0))
     }
 
     /// Top of the button on the results screen (lower in a career, to make room for the standings).
@@ -1705,7 +1735,9 @@ impl Game {
             0.0
         };
         self.update_zoom(dt, keys);
-        self.driver_aids(0, dt, keys);
+        if !self.cars.is_empty() {
+            self.driver_aids(0, dt, keys);
+        }
         if split {
             self.zoom2 = zoom_step(self.zoom2, dt, &keys2);
             self.driver_aids(1, dt, &keys2);
@@ -1839,7 +1871,7 @@ impl Game {
             }
             return;
         }
-        if let Some(place) = self.cars[0].place {
+        if let Some(place) = self.cars.first().and_then(|c| c.place) {
             // End once the player has finished; award cash by finish order.
             self.last_prize = career::base_prize(place);
             self.race_order = self.standings();

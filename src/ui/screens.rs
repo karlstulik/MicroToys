@@ -516,6 +516,11 @@ impl Game {
             }
             return out;
         }
+        // The tuner can start with no cars on the map at all.
+        if self.cars.is_empty() {
+            out.push(t("Test drive  no cars yet: press Add car".into(), 10.0, 24.0, 28.0, WHITE));
+            return out;
+        }
         let player = &self.cars[0];
         let order = self.standings();
         let pos = order.iter().position(|&i| i == 0).map_or(1, |p| p + 1);

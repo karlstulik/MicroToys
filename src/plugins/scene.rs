@@ -369,7 +369,7 @@ fn fit_view(
     // Follow while zooming in or out too, so the car never slides out of frame mid-glide.
     // On a tall (portrait) window the view always follows the car, even fully zoomed out.
     let target = if racing && (zoom > 1.01 || portrait) {
-        track::project3(game.cars[0].pos, game.cars[0].z)
+        game.cars.first().map_or(home, |c| track::project3(c.pos, c.z))
     } else {
         home
     };
