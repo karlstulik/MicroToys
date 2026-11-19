@@ -692,6 +692,8 @@ pub struct Car {
 
 /// Downward pull on a car in the air (px/s^2).
 const AIR_G: f32 = 420.0;
+/// Gravity is this much stronger once a car is falling, so jumps float up but drop back fast.
+const FALL_MULT: f32 = 1.9;
 /// Sideways force the tyres can give on grip 1.0 ground (px/s^2): turning harder than this, or
 /// being knocked sideways, makes the car slide.
 const TYRE_GRIP: f32 = 700.0;
@@ -725,9 +727,9 @@ const SLOW_LAUNCH_BONUS: f32 = 0.25;
 /// Fastest upward take-off speed off a jump ramp (px/s).
 const LAUNCH_MAX_VZ: f32 = 260.0;
 /// Share of the rise a car keeps leaving a dirt lump or mud hump (more than a plain crest).
-const LUMP_BOOST: f32 = 1.2;
+const LUMP_BOOST: f32 = 1.8;
 /// Fastest upward take-off speed off a lump or hump (px/s).
-const LUMP_MAX_VZ: f32 = 170.0;
+const LUMP_MAX_VZ: f32 = 260.0;
 /// Share of an ordinary hill's rise the car carries over its crest: the springs soak up the
 /// rest, so only a sharp crest taken fast gives a short hop.
 const CREST_KEEP: f32 = 0.5;
@@ -965,6 +967,16 @@ impl Car {
         let facing = vec2(self.angle.cos(), self.angle.sin());
         let seg = track.follow(self.pos, self.seg, facing);
         let ground_before = track.height_on(self.pos, seg);
+        // Hills: climbing slows the car, rolling downhill speeds it up.
+        let heading = facing;
+        let slope = track.slope_at(self.pos, heading).clamp(-0.5, 0.5);
+        if !self.air && slope > 0.0 && !track.on_ramp(self.pos, seg) {
+            // A steep climb makes the engine labour: less pull and a lower top speed, softened
+            // by good traction and engine upgrades.
+            let strain = (slope * 1.6 * (1.0 - 0.1 * trac).max(0.6)).min(0.45);
+            acc *= 1.0 - strain;
+            top *= 1.0 - strain * 0.5;
+        }
         if !self.air {
             if self.speed > top {
                 self.speed -= 300.0 * dt;
@@ -981,9 +993,7 @@ impl Car {
             let min = if self.reversing { -REVERSE_MAX } else { 0.0 };
             self.speed = self.speed.max(min);
 
-            // Hills: climbing slows the car, rolling downhill speeds it up.
-            let heading = vec2(self.angle.cos(), self.angle.sin());
-            let slope = track.slope_at(self.pos, heading).clamp(-0.5, 0.5);
+            // Gravity along the slope (computed above): climbing slows the car, downhill speeds it.
             // A car crawling up a climb (say after a knock) can always pull away in first gear,
             // even on soft ground, rather than sitting stuck on the slope.
             let hill = if slope > 0.0 && track.on_ramp(self.pos, seg) {
@@ -1079,10 +1089,11 @@ impl Car {
         let ground = track.height_on(self.pos, seg);
         let was_air = self.air;
         let vz_before = self.vz;
-        let z_new = self.z + self.vz * dt - 0.5 * AIR_G * dt * dt;
+        let g = if self.vz < 0.0 { AIR_G * FALL_MULT } else { AIR_G };
+        let z_new = self.z + self.vz * dt - 0.5 * g * dt * dt;
         if z_new > ground + 2.0 {
             self.z = z_new;
-            self.vz -= AIR_G * dt;
+            self.vz -= g * dt;
             self.air = true;
         } else {
             self.z = ground;

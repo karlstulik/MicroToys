@@ -363,6 +363,8 @@ impl Layout {
         score += 1.0 * !r.puddles.is_empty() as u32 as f32;
         score += 1.5 * !r.mud.is_empty() as u32 as f32;
         score += 1.0 * !r.lumps.is_empty() as u32 as f32;
+        // A rally field (a dense run of mounds) is worth hunting for.
+        score += 1.5 * (r.lumps.len() >= 8) as u32 as f32;
         score += if r.gap.iter().any(|&g| g) {
             3.0 // a jump
         } else if r.bridge {

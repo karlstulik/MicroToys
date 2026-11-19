@@ -770,7 +770,7 @@ pub(super) fn build_road(
     let unpaved = |k: usize| !parts[part[k]].surface.is_paved();
     let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
     let by_crossing = |i: usize| cross.is_some_and(|x| pos[i].distance(x) < CROSS_CLEAR);
-    let straight_run = |i: usize| {
+    let straight_run = |i: usize, reach: isize| {
         if by_crossing(i) {
             return false;
         }
@@ -781,7 +781,7 @@ pub(super) fn build_road(
             return false;
         }
         // The road must be straight, dirt, and clear of corners for 12 samples either side.
-        (-4isize..=4).all(|s| {
+        (-reach..=reach).all(|s| {
             let k = (i + n).wrapping_add_signed(s * 3) % n;
             part[k] != 0 && loose(k) && dir(k).dot(d0) > 0.995
         })
@@ -792,15 +792,20 @@ pub(super) fn build_road(
     }
     // A chain: lumps this many samples apart, each one's lip landing before the next slope.
     const CHAIN_GAP: usize = 14;
+    // Rally fields: links this far apart, each holding three mounds `FIELD_STAGGER` apart.
+    const FIELD_GAP: usize = 30;
+    const FIELD_STAGGER: usize = 10;
     let sample_gap = |a: usize, b: usize| {
         let g = (a as i32 - b as i32).unsigned_abs() as usize;
         g.min(n - g)
     };
     let mut starts: Vec<usize> = vec![];
     let mut chains: Vec<Vec<(usize, f32)>> = vec![];
+    // Parallel to `chains`: true for a rally field (mounds everywhere across the road).
+    let mut fields: Vec<bool> = vec![];
 
     for i in order {
-        if starts.iter().any(|&s| sample_gap(i, s) <= 3 * CHAIN_GAP) || !straight_run(i) {
+        if starts.iter().any(|&s| sample_gap(i, s) <= 3 * CHAIN_GAP) || !straight_run(i, 4) {
             continue;
         }
         if starts.len() >= 40 {
@@ -815,14 +820,23 @@ pub(super) fn build_road(
         let mut off_hint = rand::gen_range(-1.0f32, 1.0);
         let mut chain = vec![(i, off_hint)];
         let slalom = rand::gen_range(0, 2) == 0;
-        let links = if muddy {
+        // Some dirt stretches are a proper rally field: a long run of mounds across the whole
+        // width of the road, not just down its middle.
+        let is_field = !muddy && rand::gen_range(0.0f32, 1.0) < 0.6 && straight_run(i, 8);
+        fields.push(is_field);
+        let gap = if is_field { FIELD_GAP } else { CHAIN_GAP };
+        let links = if is_field {
+            rand::gen_range(2, 4) // 2..=3 more
+        } else if muddy {
             rand::gen_range(0, 3) // 0..=2 more
         } else {
             rand::gen_range(1, 4) // 1..=3 more lumps after the first
         };
         for j in 1..=links {
-            let k = (i + j * CHAIN_GAP) % n;
-            if !straight_run(k) || starts.iter().any(|&s| sample_gap(k, s) < CHAIN_GAP) {
+            let k = (i + j * gap) % n;
+            if !straight_run(k, if is_field { 8 } else { 4 })
+                || starts.iter().any(|&s| sample_gap(k, s) < gap)
+            {
                 break;
             }
             starts.push(k);
@@ -841,8 +855,15 @@ pub(super) fn build_road(
     //       of lumps sits on dirt (so there is room to drive round them).
     let mut wide_span: Option<(f32, f32)> = None; // (centre sample, half length of the flat part)
     if !chains.is_empty() {
-        let chain = &chains[rand::gen_range(0, chains.len())];
-        let span = ((chain.len() - 1) * CHAIN_GAP) as f32;
+        // Rally fields get the extra width first: that is where the room is wanted.
+        let pool: Vec<usize> = (0..chains.len()).filter(|&c| fields[c]).collect();
+        let c = if pool.is_empty() {
+            rand::gen_range(0, chains.len())
+        } else {
+            pool[rand::gen_range(0, pool.len())]
+        };
+        let chain = &chains[c];
+        let span = ((chain.len() - 1) * if fields[c] { FIELD_GAP } else { CHAIN_GAP }) as f32;
         wide_span = Some((
             (chain[0].0 as f32 + span / 2.0) % n as f32,
             span / 2.0 + 6.0,
@@ -968,23 +989,41 @@ pub(super) fn build_road(
 
     // The lumps themselves, now the road width is known.
     let mut lumps: Vec<Lump> = vec![];
-    for &(i, off_hint) in chains.iter().flatten() {
-        // A good spread from small to big mounds, with the odd really large one.
-        let mut r = rand::gen_range(0.0f32, 1.0);
-        if rand::gen_range(0.0f32, 1.0) < 0.15 {
-            r = 0.85 + 0.15 * rand::gen_range(0.0f32, 1.0);
+    for (ci, chain) in chains.iter().enumerate() {
+        for &(i0, off0) in chain {
+            // A rally field packs three mounds per link, staggered along the road and spread
+            // over the lanes; an ordinary link has just one.
+            let spots: &[(usize, f32)] = if fields[ci] {
+                &[
+                    (i0, off0),
+                    ((i0 + FIELD_STAGGER) % n, -off0.signum() * rand::gen_range(0.4f32, 1.0)),
+                    ((i0 + 2 * FIELD_STAGGER) % n, rand::gen_range(-1.0f32, 1.0)),
+                ]
+            } else {
+                &[(i0, off0)]
+            };
+            for &(i, off_hint) in spots {
+                // A good spread from small to big mounds, with the odd really large one.
+                let mut r = rand::gen_range(0.0f32, 1.0);
+                if rand::gen_range(0.0f32, 1.0) < 0.15 {
+                    r = 0.85 + 0.15 * rand::gen_range(0.0f32, 1.0);
+                }
+                if fields[ci] {
+                    r *= 0.8; // a bit smaller so there are lines through them
+                }
+                let height = MOUND_H_MAX * (0.2 + 0.8 * r);
+                // Half-width across the road: small ones leave room to drive round, big ones fill it.
+                let w = ((24.0 + 34.0 * r) * rand::gen_range(0.9f32, 1.1)).min(hw[i] - 4.0);
+                let reach = (hw[i] - 4.0 - w).max(0.0);
+                lumps.push(Lump {
+                    c: pos[i] + nrm[i] * (off_hint * reach).clamp(-reach, reach),
+                    dir: dir(i),
+                    len: height / rand::gen_range(0.28f32, 0.34),
+                    hw: w,
+                    h: height,
+                });
+            }
         }
-        let height = MOUND_H_MAX * (0.2 + 0.8 * r);
-        // Half-width across the road: small ones leave room to drive round, big ones fill it.
-        let w = ((24.0 + 34.0 * r) * rand::gen_range(0.9f32, 1.1)).min(hw[i] - 4.0);
-        let reach = (hw[i] - 4.0 - w).max(0.0);
-        lumps.push(Lump {
-            c: pos[i] + nrm[i] * (off_hint * reach).clamp(-reach, reach),
-            dir: dir(i),
-            len: height / rand::gen_range(0.28f32, 0.34),
-            hw: w,
-            h: height,
-        });
     }
 
     //    d) Puddles: flatten a short stretch of road and lay a pool of water on it, away from the
