@@ -1062,7 +1062,7 @@ pub(super) fn build_road(
     }
 
     //    h) Stones: sizes follow a steep curve, so small pebbles are everywhere and the big ones
-    //       rare. They keep off the start, pits, jumps, puddles, mud and heaps of earth.
+    //       rare. They keep off tarmac, the start, pits, jumps, puddles, mud and heaps of earth.
     let mut stones: Vec<Stone> = vec![];
     let mut big = 0;
     for k in 0..400usize {
@@ -1076,6 +1076,7 @@ pub(super) fn build_road(
             || lift[i] > 0.0
             || span[i] > 0.0
             || parts[part[i]].style == Style::Pit
+            || parts[part[i]].surface.is_paved()
         {
             continue;
         }
