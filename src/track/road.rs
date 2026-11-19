@@ -93,12 +93,15 @@ pub(super) struct Stone {
     pub(super) r: f32,
     /// Picks the stone's lumpy shape and tone.
     pub(super) seed: usize,
+    /// Tallest it may stand: stones lying in a deep pool are capped to stay under the liquid
+    /// (`f32::INFINITY` for stones on dry road).
+    pub(super) cap: f32,
 }
 
 impl Stone {
     /// How tall the stone stands above the road (shared by the drawn rock and the physics).
     pub(super) fn peak(&self) -> f32 {
-        self.r * (0.55 + 0.3 * hash01(self.seed, 12))
+        (self.r * (0.55 + 0.3 * hash01(self.seed, 12))).min(self.cap)
     }
 
     /// Height of the stone above the road at `p` (0 outside it): a hard dome that cars bump over.
@@ -1065,7 +1068,7 @@ pub(super) fn build_road(
     //       rare. They keep off tarmac, the start, pits, jumps, puddles, mud and heaps of earth.
     let mut stones: Vec<Stone> = vec![];
     let mut big = 0;
-    for k in 0..400usize {
+    for k in 0..1200usize {
         if stones.len() >= 80 {
             break;
         }
@@ -1076,8 +1079,17 @@ pub(super) fn build_road(
             || lift[i] > 0.0
             || span[i] > 0.0
             || parts[part[i]].style == Style::Pit
-            || parts[part[i]].surface.is_paved()
+            || all_tar
         {
+            continue;
+        }
+        // Most stones lie on dirt; sand, mud and snow get fewer, tarmac the fewest.
+        let liking = match parts[part[i]].surface {
+            Surface::Dirt | Surface::SnowDirt => 1.0,
+            s if s.is_paved() => 0.08,
+            _ => 0.35,
+        };
+        if rand::gen_range(0.0f32, 1.0) > liking {
             continue;
         }
         let r = 1.6 + 7.4 * rand::gen_range(0.0f32, 1.0).powi(5);
@@ -1103,7 +1115,57 @@ pub(super) fn build_road(
             c,
             r,
             seed: k,
+            cap: f32::INFINITY,
         });
+    }
+    // Deep pools hide a few stones on their bed: small ones, flattened so they stay below the
+    // surface (the liquid is drawn over them). Shallow films and mud get none.
+    if !all_tar {
+        for (pi, u) in puddles.iter().enumerate() {
+            if u.kind == Liquid::Ice || u.kind == Liquid::Mud || u.depth < 0.15 {
+                continue;
+            }
+            for t in 0..4usize {
+                // The odd really big rock (first try only) pokes out a bit; small ones stay under.
+                let big = t == 0 && rand::gen_range(0, 10) < 4;
+                let r = if big {
+                    rand::gen_range(4.0f32, 5.5)
+                } else {
+                    rand::gen_range(1.2f32, 2.4)
+                };
+                let (a, b) = if big {
+                    (rand::gen_range(-0.2f32, 0.2), rand::gen_range(-0.2f32, 0.2))
+                } else {
+                    (rand::gen_range(-0.5f32, 0.5), rand::gen_range(-0.5f32, 0.5))
+                };
+                let side = vec2(-u.dir.y, u.dir.x);
+                let c = u.c + u.dir * (a * u.rx) + side * (b * u.ry);
+                let d2 = Road::puddle_d2(u, c);
+                let others = puddles.iter().enumerate().all(|(j, v)| {
+                    j == pi || c.distance(v.c) > v.rx.max(v.ry) + r + 2.0
+                });
+                let rim = (u.rx.min(u.ry) * 0.5).max(r);
+                if d2 > 0.3
+                    || !others
+                    || c.distance(u.c) + r > rim + u.rx.min(u.ry) * 0.2
+                    || stones.iter().any(|s| c.distance(s.c) < s.r + r + 1.0)
+                {
+                    continue;
+                }
+                // Surface here is 0.9 above the road plus the pool's swell; stay a little under.
+                let surface = 0.9 + u.kind.lift() * u.depth * shoal(d2);
+                let cap = if big { surface + 1.5 } else { surface - 0.4 };
+                if cap < 0.3 {
+                    continue;
+                }
+                stones.push(Stone {
+                    c,
+                    r,
+                    seed: 1000 + pi * 8 + t,
+                    cap,
+                });
+            }
+        }
     }
 
     let surface = part.iter().map(|&p| parts[p].surface).collect();
