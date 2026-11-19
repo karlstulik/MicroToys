@@ -293,6 +293,10 @@ pub struct Game {
     pub sfx: Vec<sfx::Sfx>,
     /// How loudly cars are currently scraping each other (0..=1, decays); drives the scrape loop.
     pub scrape: f32,
+    /// How loudly cars are rubbing along barriers (0..=1, decays); drives the wall-scuff loop.
+    pub wall_scrape: f32,
+    /// Cool-down between barrier knock sounds, so a car wobbling against a wall does not rattle.
+    pub wall_cd: f32,
     /// Seconds until the next car-to-car knock may sound, so rapid contact doesn't stack knocks.
     pub knock_cd: f32,
     /// Debug: MICROTOYS_AUTO lets the AI drive the player's car.
@@ -502,6 +506,8 @@ impl Game {
             cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
             sfx: vec![],
             scrape: 0.0,
+            wall_scrape: 0.0,
+            wall_cd: 0.0,
             knock_cd: 0.0,
             autopilot: std::env::var("MICROTOYS_AUTO").is_ok(),
             net: None,
@@ -1694,10 +1700,29 @@ impl Game {
 
     /// Sounds, barrier wear, car-to-car knocks and particles after the cars have moved.
     fn race_effects(&mut self, dt: f32) {
+        self.wall_cd -= dt;
+        self.wall_scrape = (self.wall_scrape - dt * 4.0).max(0.0);
         for i in 0..self.cars.len() {
             if self.cars[i].landed {
                 let vol = self.loudness(self.cars[i].pos);
                 self.sfx.push(sfx::Sfx::Land { vol });
+            }
+            // Rubbing along a barrier (no real impact) makes a continuous scuff that follows speed.
+            let rub = self.cars[i].wall_rub;
+            if rub > 20.0 && self.cars[i].wall_hit < 40.0 {
+                let level = (rub / self.cars[i].top_speed()).clamp(0.0, 1.0)
+                    * self.loudness(self.cars[i].pos);
+                self.wall_scrape = self.wall_scrape.max(level);
+            }
+            // A light nudge into a barrier is a knock; a hard one (below) is a crash.
+            let nudge = self.cars[i].wall_hit;
+            if (15.0..=40.0).contains(&nudge) && self.wall_cd <= 0.0 {
+                let vol = self.loudness(self.cars[i].pos);
+                self.sfx.push(sfx::Sfx::Knock {
+                    strength: nudge * 0.05,
+                    vol,
+                });
+                self.wall_cd = 0.15;
             }
             // A real knock into a barrier (not just scraping along it) clunks and kicks up dust.
             let hit = self.cars[i].wall_hit;
@@ -1730,7 +1755,12 @@ impl Game {
             let vol = self.loudness(at);
             // Knocks are rate-limited; continued contact is carried by the scrape loop instead.
             if self.knock_cd <= 0.0 {
-                self.sfx.push(sfx::Sfx::Bump { strength, vol });
+                // Brushing contact is a light click; a proper hit is a deep bump.
+                if strength < 30.0 {
+                    self.sfx.push(sfx::Sfx::Tap { vol });
+                } else {
+                    self.sfx.push(sfx::Sfx::Bump { strength, vol });
+                }
                 self.knock_cd = 0.18;
             }
             self.scrape = self.scrape.max(vol * (0.5 + 0.2 * strength).min(1.0));

@@ -654,6 +654,9 @@ pub struct Car {
     pub landed: bool,
     /// How hard the car struck a barrier in the last update (px/s into the wall; 0 if it did not).
     pub wall_hit: f32,
+    /// Speed (px/s) while the car was touching a barrier in the last update, 0 if it was clear of it.
+    /// Drives the wall-scrape loop.
+    pub wall_rub: f32,
     /// How the body is tipped, as slopes (height per pixel): nose up along the car, and right
     /// side up across it. Eased towards the road under the wheels so the car tilts smoothly.
     pub pitch: f32,
@@ -786,6 +789,7 @@ impl Car {
             trail: None,
             landed: false,
             wall_hit: 0.0,
+            wall_rub: 0.0,
             pitch: 0.0,
             roll: 0.0,
             seg: None,
@@ -907,14 +911,16 @@ impl Car {
     pub fn update(&mut self, dt: f32, throttle: f32, steer: f32, track: &Track) {
         let n = (dt / MAX_STEP).ceil().max(1.0);
         let h = dt / n;
-        let (mut landed, mut wall_hit) = (false, 0.0f32);
+        let (mut landed, mut wall_hit, mut wall_rub) = (false, 0.0f32, 0.0f32);
         for _ in 0..n as usize {
             self.step(h, throttle, steer, track);
             landed |= self.landed;
             wall_hit = wall_hit.max(self.wall_hit);
+            wall_rub = wall_rub.max(self.wall_rub);
         }
         self.landed = landed;
         self.wall_hit = wall_hit;
+        self.wall_rub = wall_rub;
     }
 
     /// One physics step of `update`.
@@ -1059,7 +1065,9 @@ impl Car {
             self.wrong_way_t = (self.wrong_way_t - 2.0 * dt).max(0.0);
         }
         self.wall_hit = 0.0;
+        self.wall_rub = 0.0;
         if let Some(along) = wall.filter(|_| !self.air) {
+            self.wall_rub = self.speed.abs();
             let armor = (1.0 - 0.15 * self.armor_level()).max(0.1);
             // The speed into the barrier is stopped (with a little bounce back), and the impact
             // drags on the speed along it: a head-on hit costs far more than a glancing one.

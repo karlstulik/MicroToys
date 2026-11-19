@@ -21,6 +21,15 @@ pub enum Sfx {
         strength: f32,
         vol: f32,
     },
+    /// Medium clunk of a car nudging a barrier: harder than a scrape, softer than a `Crash`.
+    Knock {
+        strength: f32,
+        vol: f32,
+    },
+    /// Light plastic click of two cars just touching.
+    Tap {
+        vol: f32,
+    },
     Nitro {
         vol: f32,
     },
@@ -36,9 +45,16 @@ pub struct Sounds {
     crash: Handle<AudioSource>,
     bump: Handle<AudioSource>,
     scrape: Handle<AudioSource>,
+    wall_scrape: Handle<AudioSource>,
+    knock: Handle<AudioSource>,
+    tap: Handle<AudioSource>,
     nitro: Handle<AudioSource>,
     land: Handle<AudioSource>,
 }
+
+/// The looping scuff heard while a car rubs along a barrier.
+#[derive(Component)]
+pub struct WallScrape;
 
 /// The looping engine of car `0`.
 #[derive(Component)]
@@ -265,6 +281,66 @@ fn scrape() -> AudioSource {
     wav(&s)
 }
 
+/// Looping scuff of a body dragging along a barrier: lower, duller and more rumbling than the
+/// car-to-car scrape. Stutter frequencies are whole cycles per loop so it repeats cleanly.
+fn wall_scrape() -> AudioSource {
+    let mut rng = Noise(0x5CAF_F01D);
+    let n = RATE as usize * 2 / 3;
+    let (mut a, mut b, mut c) = (0.0, 0.0, 0.0);
+    let mut s: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let x = rng.next();
+            a += (x - a) * 0.25;
+            b += (a - b) * 0.08;
+            c += (b - c) * 0.3;
+            let drag = 0.5 + 0.5 * (TAU * 6.0 * t).sin().abs() * (0.6 + 0.4 * (TAU * 15.0 * t).sin());
+            (b * 2.2 + (a - b) * 0.5 + c * 1.5) * drag
+        })
+        .collect();
+    let f = 300.min(n / 4);
+    for i in 0..f {
+        let t = i as f32 / f as f32;
+        let tail = s[n - f + i];
+        s[i] = s[i] * t + tail * (1.0 - t);
+    }
+    s.truncate(n - f);
+    wav(&s)
+}
+
+/// Hollow clunk against a barrier: a short mid-pitched "tok" with a ringing body, no crunch.
+fn knock() -> AudioSource {
+    let n = (RATE as f32 * 0.16) as usize;
+    let mut rng = Noise(0x7A11_C0DE);
+    let s: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let tok = (TAU * 190.0 * t).sin() + 0.5 * (TAU * 310.0 * t).sin();
+            let click = rng.next() * (-t * 300.0).exp();
+            (tok * 0.55 + click * 0.5) * (-t * 28.0).exp()
+        })
+        .collect();
+    wav(&s)
+}
+
+/// A tiny high plastic click for cars brushing together.
+fn tap() -> AudioSource {
+    let n = (RATE as f32 * 0.08) as usize;
+    let mut rng = Noise(0x1CED_BEEF);
+    let (mut a, mut b) = (0.0, 0.0);
+    let s: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let x = rng.next();
+            a += (x - a) * 0.7;
+            b += (a - b) * 0.2;
+            let ping = (TAU * 780.0 * t).sin() * 0.4;
+            ((a - b) * 0.9 + ping) * (-t * 60.0).exp()
+        })
+        .collect();
+    wav(&s)
+}
+
 /// Boost: a deep, low-passed whoosh over a sub-bass rumble that sags in pitch as it fades.
 fn nitro() -> AudioSource {
     let mut rng = Noise(0x9E37_79B9);
@@ -306,12 +382,20 @@ pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, c
         crash: sources.add(crash()),
         bump: sources.add(bump()),
         scrape: sources.add(scrape()),
+        wall_scrape: sources.add(wall_scrape()),
+        knock: sources.add(knock()),
+        tap: sources.add(tap()),
         nitro: sources.add(nitro()),
         land: sources.add(land()),
     };
     commands.spawn((
         Scrape,
         AudioPlayer::new(sounds.scrape.clone()),
+        PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
+    ));
+    commands.spawn((
+        WallScrape,
+        AudioPlayer::new(sounds.wall_scrape.clone()),
         PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
     ));
     for i in 0..cars {
@@ -343,6 +427,12 @@ pub fn play(commands: &mut Commands, sounds: &Sounds, events: Vec<Sfx>, master: 
                 (0.05 + 0.06 * strength).min(0.2) * vol,
                 0.9 + 0.1 * strength.min(2.0),
             ),
+            Sfx::Knock { strength, vol } => (
+                &sounds.knock,
+                (0.12 + 0.05 * strength).min(0.25) * vol,
+                0.9 + 0.1 * strength.min(2.0),
+            ),
+            Sfx::Tap { vol } => (&sounds.tap, 0.12 * vol, 1.0),
             // Squared so a boost across the track is nearly inaudible.
             Sfx::Nitro { vol } => (&sounds.nitro, 0.12 * vol * vol, 1.0),
             Sfx::Land { vol } => (&sounds.land, 0.7 * vol, 1.0),
@@ -374,6 +464,12 @@ pub fn set_splash(sink: &mut AudioSink, speed_frac: f32, loudness: f32) {
 /// Scrape loudness follows how recently and hard cars have been rubbing; pitch rises with it.
 pub fn set_scrape(sink: &mut AudioSink, level: f32, loudness: f32) {
     sink.set_speed(0.85 + 0.3 * level.clamp(0.0, 1.0));
+    sink.set_volume(Volume::Linear(loudness));
+}
+
+/// Wall-scuff loudness follows how fast the car rubs along the barrier; pitch rises with speed.
+pub fn set_wall_scrape(sink: &mut AudioSink, level: f32, loudness: f32) {
+    sink.set_speed(0.8 + 0.4 * level.clamp(0.0, 1.0));
     sink.set_volume(Volume::Linear(loudness));
 }
 
