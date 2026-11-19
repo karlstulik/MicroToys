@@ -21,6 +21,7 @@ pub(super) struct Land {
 impl Land {
     /// `zigzag` makes the whole map a steeper climb towards the back.
     pub(super) fn new(zigzag: bool) -> Self {
+        let spec = spec::get();
         // `(ylo, yhi)` is the stretch of the map (as a fraction of its depth) the bumps may sit in.
         let bumps = |count: usize,
                      rlo: f32,
@@ -56,12 +57,16 @@ impl Land {
             hills: {
                 // A few ordinary hills, plus one huge mountain the whole track sits on the flank
                 // of. Its peak lies far beyond the top of the window, so only the slope shows.
+                let drawn = rand::gen_range(8, 13);
+                let n = spec.feature(spec::HILLS).unwrap_or(drawn);
+                spec::note_feature(spec::HILLS, n);
+                let (hs, hh) = (crate::tuning::hill_size(), crate::tuning::hill_height());
                 let mut v = bumps(
-                    rand::gen_range(8, 13),
-                    100.0,
-                    230.0,
-                    60.0,
-                    170.0,
+                    n,
+                    100.0 * hs,
+                    230.0 * hs,
+                    60.0 * hh,
+                    170.0 * hh,
                     -0.5,
                     0.05,
                 );
@@ -72,7 +77,13 @@ impl Land {
                 ));
                 v
             },
-            dips: bumps(rand::gen_range(3, 6), 60.0, 130.0, 25.0, 55.0, 0.6, 1.0),
+            dips: {
+                let drawn = rand::gen_range(3, 6);
+                let n = spec.feature(spec::DIPS).unwrap_or(drawn);
+                spec::note_feature(spec::DIPS, n);
+                let d = crate::tuning::dip_depth();
+                bumps(n, 60.0, 130.0, 25.0 * d, 55.0 * d, 0.6, 1.0)
+            },
             lakes: vec![],
         }
     }
@@ -88,6 +99,8 @@ impl Land {
             2 => (rand::gen_range(0, 2), 40.0, 75.0),
             _ => (rand::gen_range(1, 3), 70.0, 140.0),
         };
+        let count = spec::get().feature(spec::LAKES).unwrap_or(count);
+        let (rlo, rhi) = (rlo * crate::tuning::lake_size(), rhi * crate::tuning::lake_size());
         for _ in 0..count {
             for _ in 0..40 {
                 let c = vec2(

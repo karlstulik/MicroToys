@@ -368,8 +368,8 @@ pub(super) fn build_road_meshes(
             .collect();
         if !floors.is_empty() {
             let floor = floors.iter().sum::<f32>() / floors.len() as f32 + 0.5;
-            let d = BRIDGE_H * 0.3; // cast away from the light, like the cars' shadows
-            let (hx, hy) = (BRIDGE_SPAN + d, ROAD_HALF + BARRIER);
+            let d = bridge_h() * 0.3; // cast away from the light, like the cars' shadows
+            let (hx, hy) = (bridge_span() + d, ROAD_HALF + BARRIER);
             let corner = |sx: f32, sy: f32| vec3(x.x + sx * hx + d, x.y + sy * hy + d, floor);
             water.poly(
                 &[

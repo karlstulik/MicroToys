@@ -301,6 +301,7 @@ pub(super) fn plan(path: &[(i32, i32)], shapes: &[&str], zigzag: bool) -> (Vec<E
     let mut leader: Vec<Option<(usize, bool, usize)>> = vec![None; n];
     let mut taken: Vec<(i32, i32)> = vec![];
     let mut score = 0;
+    let spec = spec::get();
     let first = rand::gen_range(0, n);
     // Where the loop crosses itself, the cell and its four neighbours stay plain straights (the
     // jump ramp goes there).
@@ -315,7 +316,12 @@ pub(super) fn plan(path: &[(i32, i32)], shapes: &[&str], zigzag: bool) -> (Vec<E
         let mut order: Vec<usize> = (0..PATTERNS.len())
             .filter(|&k| {
                 let name = PATTERNS[k].name;
-                name.contains("straight") || shapes.contains(&name)
+                // The map spec can ban a shape (count 0) or ask for one the theme lacks.
+                match spec.count(k) {
+                    Some(0) => false,
+                    Some(_) => true,
+                    None => name.contains("straight") || shapes.contains(&name),
+                }
             })
             .collect();
         for k in (1..order.len()).rev() {
@@ -549,4 +555,40 @@ pub(super) fn random_loop(wiggles: std::ops::Range<i32>, figure8: bool) -> Vec<(
         }
     }
     path
+}
+
+/// Names of the countable road elements: the library shapes, then the plain straight and corner.
+/// Index of the plain one-cell straight and corner among the countable elements.
+pub(super) const STRAIGHT: usize = PATTERNS.len();
+pub(super) const CORNER: usize = PATTERNS.len() + 1;
+
+pub(super) fn element_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = PATTERNS.iter().map(|p| p.name).collect();
+    names.extend(["straight", "corner"]);
+    names
+}
+
+/// How many of each element (see `element_names`) a planned circuit has.
+pub(super) fn count_elements(path: &[(i32, i32)], entries: &[Entry]) -> Vec<usize> {
+    let mut counts = vec![0; PATTERNS.len() + 2];
+    for e in entries {
+        match *e {
+            Entry::Multi { pat, .. } => counts[pat] += 1,
+            Entry::Single(i) if is_straight(path, i) => counts[STRAIGHT] += 1,
+            Entry::Single(_) => counts[CORNER] += 1,
+        }
+    }
+    counts
+}
+
+/// (min, max) count of each element (see `element_names`): the most that could fit on the grid.
+#[cfg(feature = "tuner")]
+pub(super) fn element_ranges() -> Vec<(usize, usize)> {
+    let cells = COLS * ROWS;
+    let mut r: Vec<(usize, usize)> =
+        PATTERNS.iter().map(|p| (0, cells / (p.cells.len() + p.extra.len()).max(1))).collect();
+    // Plain straights and corners: a loop always has a start straight and at least four corners
+    // (a bare rectangle).
+    r.extend([(1, cells), (4, cells)]);
+    r
 }

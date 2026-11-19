@@ -644,7 +644,7 @@ pub struct Car {
     pub kind: usize,
     /// Sideways drift from knocks (px/s) and spin from off-centre hits (rad/s).
     pub knock: Vec2,
-    /// In reverse gear: `speed` may be negative (down to `-REVERSE_MAX`) until the car stops.
+    /// In reverse gear: `speed` may be negative (down to `-crate::tuning::reverse_max()`) until the car stops.
     pub reversing: bool,
     pub spin: f32,
     /// Last steering input, where the rear wheels were last frame (for tyre tracks), and whether
@@ -693,51 +693,12 @@ pub struct Car {
     pub logo_color: Color,
 }
 
-/// Downward pull on a car in the air (px/s^2).
-const AIR_G: f32 = 420.0;
-/// Gravity is this much stronger once a car is falling, so jumps float up but drop back fast.
-const FALL_MULT: f32 = 1.9;
-/// Sideways force the tyres can give on grip 1.0 ground (px/s^2): turning harder than this, or
-/// being knocked sideways, makes the car slide.
-const TYRE_GRIP: f32 = 700.0;
-/// Fastest the car can back up (px/s).
-const REVERSE_MAX: f32 = 90.0;
-/// Once the tyres are sliding they hold only this share of their grip, so a slide carries on
-/// until the car is pointing the way it is going (or slows down).
-const SLIDE_GRIP: f32 = 0.7;
 /// Colour of mud caked on a car.
 pub const MUD_STAIN: (f32, f32, f32) = (0.30, 0.21, 0.12);
 
-/// Bounciness of the barriers: the share of the speed into a wall that comes back out of it.
-const WALL_BOUNCE: f32 = 0.3;
-/// How much faster the wheel swings the nose round on slippery ground (times `Surface::slide`).
-const SLIDE_TURN: f32 = 0.5;
-/// Share of the speed into a barrier that is also lost along it (the scrape of the impact).
-const WALL_DRAG: f32 = 0.15;
 /// Longest physics step (s): slower frames are split up so the car behaves the same at any rate.
 const MAX_STEP: f32 = 1.0 / 60.0;
-/// Upward road speed (px/s) below which a rise in the road is just a bump: the car stays on it
-/// instead of hopping.
-const TAKEOFF_MIN_VZ: f32 = 30.0;
-/// Extra launch given to a car leaving a jump ramp, for longer, higher jumps.
-const LAUNCH_BOOST: f32 = 1.5;
-/// Most upward take-off speed a ramp gives, as a multiple of the car's forward speed.
-const LAUNCH_VZ_PER_SPEED: f32 = 0.8;
-/// Share of the speed kept by a car that misses the landing ramp and drops into the trench.
-const GAP_LANDING_KEEP: f32 = 0.25;
-/// Extra launch share (at a standstill, fading to none at top speed) so slow cars still jump.
-const SLOW_LAUNCH_BONUS: f32 = 0.25;
-/// Fastest upward take-off speed off a jump ramp (px/s).
-const LAUNCH_MAX_VZ: f32 = 260.0;
-/// Share of the rise a car keeps leaving a dirt lump or mud hump (more than a plain crest).
-const LUMP_BOOST: f32 = 1.8;
-/// Fastest upward take-off speed off a lump or hump (px/s).
-const LUMP_MAX_VZ: f32 = 260.0;
-/// Share of an ordinary hill's rise the car carries over its crest: the springs soak up the
-/// rest, so only a sharp crest taken fast gives a short hop.
-const CREST_KEEP: f32 = 0.5;
-/// Fastest upward take-off speed off an ordinary crest (px/s).
-const CREST_MAX_VZ: f32 = 90.0;
+// The grip, jump, wall and gravity numbers live in `tuning.rs` so they can be tweaked live.
 
 /// Wrap an angle into -PI..=PI.
 fn wrap_angle(mut a: f32) -> f32 {
@@ -849,7 +810,7 @@ impl Car {
     /// the rest is sideways (or backwards) slide.
     fn set_velocity(&mut self, v: Vec2) {
         let f = vec2(self.angle.cos(), self.angle.sin());
-        let min = if self.reversing { -REVERSE_MAX } else { 0.0 };
+        let min = if self.reversing { -crate::tuning::reverse_max() } else { 0.0 };
         self.speed = v.dot(f).max(min);
         self.knock = v - f * self.speed;
     }
@@ -902,7 +863,7 @@ impl Car {
     pub fn reverse(&mut self, dt: f32) {
         if !self.air {
             self.reversing = true;
-            self.speed = (self.speed - 300.0 * dt).max(-REVERSE_MAX);
+            self.speed = (self.speed - 300.0 * dt).max(-crate::tuning::reverse_max());
         }
     }
 
@@ -996,7 +957,7 @@ impl Car {
             } else {
                 (self.speed + friction).min(0.0)
             };
-            let min = if self.reversing { -REVERSE_MAX } else { 0.0 };
+            let min = if self.reversing { -crate::tuning::reverse_max() } else { 0.0 };
             self.speed = self.speed.max(min);
 
             // Gravity along the slope (computed above): climbing slows the car, downhill speeds it.
@@ -1026,7 +987,7 @@ impl Car {
         // Slippery ground: the wheel still swings the nose round, but the tyres cannot hold the
         // line, so the tail steps out (a little less with better traction).
         let slide = track.surface_at(self.pos).slide() * (1.0 - 0.1 * trac).max(0.3);
-        self.angle += steer * steer_dir * self.turn_rate() * grip * (1.0 + SLIDE_TURN * slide) * dt;
+        self.angle += steer * steer_dir * self.turn_rate() * grip * (1.0 + crate::tuning::slide_turn() * slide) * dt;
         self.steer = steer;
         if self.air {
             self.spin = 0.0; // no turning in the air
@@ -1037,9 +998,9 @@ impl Car {
         if !self.air {
             // Tyres scrub off sideways motion, up to their grip: past it the car slides, and a
             // sliding tyre grips less, so a slide holds until the car straightens up.
-            let mut limit = TYRE_GRIP * surf_grip * self.mods.grip;
+            let mut limit = crate::tuning::tyre_grip() * surf_grip * self.mods.grip;
             if self.knock.length() > limit * dt {
-                limit *= SLIDE_GRIP;
+                limit *= crate::tuning::slide_grip();
             }
             self.knock = shrink(self.knock, limit * dt);
         }
@@ -1075,7 +1036,7 @@ impl Car {
             let mut v = self.velocity();
             let into = -v.dot(n);
             if into > 0.0 {
-                v = shrink(v + n * into * (1.0 + WALL_BOUNCE), WALL_DRAG * into * armor);
+                v = shrink(v + n * into * (1.0 + crate::tuning::wall_bounce()), crate::tuning::wall_drag() * into * armor);
                 self.wall_hit = into;
             }
             // Scraping along it slows the car and turns it to run alongside (turning the body
@@ -1097,7 +1058,7 @@ impl Car {
         let ground = track.height_on(self.pos, seg);
         let was_air = self.air;
         let vz_before = self.vz;
-        let g = if self.vz < 0.0 { AIR_G * FALL_MULT } else { AIR_G };
+        let g = if self.vz < 0.0 { crate::tuning::air_g() * crate::tuning::fall_mult() } else { crate::tuning::air_g() };
         let z_new = self.z + self.vz * dt - 0.5 * g * dt * dt;
         if z_new > ground + 2.0 {
             self.z = z_new;
@@ -1109,11 +1070,11 @@ impl Car {
             // (boosted, so jumps carry higher and further); an ordinary hill only lets it carry
             // part of its climb over the top, so it hops at most a little off a sharp crest.
             let rise = (ground - ground_before) / dt.max(1e-3);
-            self.vz = if rise < TAKEOFF_MIN_VZ {
+            self.vz = if rise < crate::tuning::takeoff_min_vz() {
                 if vz_before > 0.0 && track.on_lump(self.pos) {
                     // Over the flat crest of a lump the car keeps the upward speed it gained on
                     // the climb (slowing only as gravity pulls), so the drop-off lip lets it fly.
-                    (vz_before - AIR_G * dt).max(rise.clamp(-120.0, 0.0))
+                    (vz_before - crate::tuning::air_g() * dt).max(rise.clamp(-120.0, 0.0))
                 } else {
                     rise.clamp(-120.0, 0.0)
                 }
@@ -1121,22 +1082,22 @@ impl Car {
                 // A slow car gets a little extra lift so it still clears the jump.
                 let slow = (1.0 - self.speed / self.top_speed()).clamp(0.0, 1.0);
                 // Never faster upward than the car is travelling, so a crawling car only hops.
-                (rise * LAUNCH_BOOST * (1.0 + SLOW_LAUNCH_BONUS * slow))
-                    .min(LAUNCH_MAX_VZ)
-                    .min(self.speed.max(0.0) * LAUNCH_VZ_PER_SPEED)
+                (rise * crate::tuning::launch_boost() * (1.0 + crate::tuning::slow_launch_bonus() * slow))
+                    .min(crate::tuning::launch_max_vz())
+                    .min(self.speed.max(0.0) * crate::tuning::launch_vz_per_speed())
             } else if track.on_lump(self.pos) {
                 // Dirt lumps and mud humps act as small ramps.
-                (rise * LUMP_BOOST)
-                    .min(LUMP_MAX_VZ)
-                    .min(self.speed.max(0.0) * LAUNCH_VZ_PER_SPEED)
+                (rise * crate::tuning::lump_boost())
+                    .min(crate::tuning::lump_max_vz())
+                    .min(self.speed.max(0.0) * crate::tuning::launch_vz_per_speed())
             } else {
-                (rise * CREST_KEEP).min(CREST_MAX_VZ)
+                (rise * crate::tuning::crest_keep()).min(crate::tuning::crest_max_vz())
             };
             self.air = false;
             self.landed = was_air;
             // Falling short into the trench is a crash landing: most of the momentum is lost.
             if was_air && track.in_gap(self.pos, seg) {
-                self.set_velocity(self.velocity() * GAP_LANDING_KEEP);
+                self.set_velocity(self.velocity() * crate::tuning::gap_landing_keep());
             }
         }
 

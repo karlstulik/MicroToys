@@ -2,21 +2,69 @@
 
 use super::*;
 
-/// Tallest dirt lump on the road (also the headroom kept above the road so lumps stay on screen).
-pub(super) const MOUND_H_MAX: f32 = 26.0;
+// Crossing and lump sizes (`ramp_len`, `ramp_h`, `bridge_ramp`, `bridge_slope`, `bridge_deck`,
+// `bridge_h`, `mound_h_max`) live in `tuning.rs` so they can be tweaked live; see there for what
+// each one does.
+/// Half-width of the trench at a jump crossing. It follows the road automatically: just wider than
+/// the road that runs along its floor, so changing the road width never leaves a gap or a wall.
+pub(super) fn gap_half() -> f32 {
+    ROAD_HALF + 4.0
+}
 
-/// Where the circuit crosses itself, the horizontal stretch climbs a ramp, leaps over the other
-/// road (which runs along the floor of a trench) and lands on a matching ramp beyond it. The
-/// trench is `GAP_HALF` either side of the crossing, each ramp is `RAMP_LEN` long and `RAMP_H` high.
-pub(super) const GAP_HALF: f32 = 54.0;
-pub(super) const RAMP_LEN: f32 = 100.0;
-pub(super) const RAMP_H: f32 = 24.0;
-/// A bridge instead lifts the horizontal road onto a flat deck, `BRIDGE_H` above the ground, that
-/// spans `BRIDGE_SPAN` either side of the crossing; the other road runs underneath at ground
-/// level. The deck climbs on and off over `BRIDGE_RAMP`. It crosses exactly one road.
-pub(super) const BRIDGE_SPAN: f32 = 68.0;
-pub(super) const BRIDGE_RAMP: f32 = 124.0;
-pub(super) const BRIDGE_H: f32 = 30.0;
+/// Steepest a jump ramp may be (rise per pixel of length): the slope of the default ramp.
+/// Whatever sets the sizes (the tuner, `tuning.txt` or `MICROTOYS_TUNE`), a ramp that would be
+/// steeper is made longer when the road is built, so every circuit gets the same ramp rules.
+const JUMP_SLOPE: f32 = 24.0 / 100.0;
+
+/// How far either way from the crossing the road is guaranteed to run straight: the crossing cell
+/// and its four neighbours are plain straights, so one and a half cells. A ramp, deck or approach
+/// that ran past this would climb round a bend and lose its smooth profile, so the generator never
+/// lets one.
+pub(super) const CROSS_STRAIGHT: f32 = crate::tuning::CROSSING_STRAIGHT;
+/// The shortest bridge approach (also what a long deck leaves of the straight).
+const MIN_APPROACH: f32 = crate::tuning::BRIDGE_MIN_APPROACH;
+
+/// Length of each jump ramp: as asked, but never so short that the ramp is steeper than
+/// `JUMP_SLOPE`, and never so long that it leaves the straight (the slope rule gives way).
+fn ramp_len() -> f32 {
+    crate::tuning::ramp_len()
+        .max(crate::tuning::ramp_h() / JUMP_SLOPE)
+        .min(CROSS_STRAIGHT - gap_half())
+}
+
+/// Half-length of the bridge deck: as asked, but long enough to span the road it crosses (plus its
+/// barriers) with a margin, and short enough to leave room for an approach on the straight.
+pub(super) fn bridge_span() -> f32 {
+    (crate::tuning::bridge_deck() / 2.0)
+        .max(ROAD_HALF + BARRIER + 6.0)
+        .min(CROSS_STRAIGHT - MIN_APPROACH)
+}
+
+/// Length of each bridge approach: as asked, but cut short where deck plus approach would run past
+/// the straight road around the crossing (a bend there would spoil the smooth profile).
+fn bridge_ramp() -> f32 {
+    crate::tuning::bridge_ramp()
+        .max(MIN_APPROACH)
+        .min(CROSS_STRAIGHT - bridge_span())
+}
+
+/// Height of the bridge deck: never smaller than the smallest bridge (cars must pass under it and
+/// it must read as a bridge) and never more than the approach can climb at its gradient, however
+/// the values were set. The gradient is raised if the smallest bridge needs a steeper approach.
+pub(super) fn bridge_h() -> f32 {
+    let len = bridge_ramp();
+    let slope = crate::tuning::bridge_slope()
+        .max(crate::tuning::BRIDGE_MIN_H / len)
+        .min(crate::tuning::BRIDGE_MAX_SLOPE);
+    crate::tuning::bridge_h().max(crate::tuning::BRIDGE_MIN_H).min(len * slope)
+}
+
+/// Smoother-step: 0 to 1 with zero slope and zero curvature at both ends (smoother than `ease`).
+fn smoother(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * t * (t * (6.0 * t - 15.0) + 10.0)
+}
+
 /// How the two roads of a crossing meet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Cross {
@@ -516,12 +564,12 @@ pub(super) fn build_road(
     kind: Cross,
 ) -> Road {
     let reach = match kind {
-        Cross::Bridge => BRIDGE_SPAN + BRIDGE_RAMP,
-        _ => GAP_HALF + RAMP_LEN,
+        Cross::Bridge => bridge_span() + bridge_ramp(),
+        _ => gap_half() + ramp_len(),
     };
     let flat_to = match kind {
-        Cross::Bridge => BRIDGE_SPAN,
-        _ => GAP_HALF,
+        Cross::Bridge => bridge_span(),
+        _ => gap_half(),
     };
     // 1. One dense polyline, remembering which shape each point came from.
     let mut dense: Vec<(Vec2, usize, f32)> = vec![];
@@ -750,7 +798,7 @@ pub(super) fn build_road(
     let mut fit = 1.0f32;
     for i in 0..n {
         let (sp, scale) = project(pos[i]);
-        let ceiling = (sp.y - TOP_MARGIN) / scale - WALL_H - MOUND_H_MAX - 3.0;
+        let ceiling = (sp.y - TOP_MARGIN) / scale - WALL_H - crate::tuning::mound_h_max() - 3.0;
         if h[i] > ceiling.max(1.0) {
             fit = fit.min(ceiling.max(1.0) / h[i]);
         }
@@ -816,6 +864,16 @@ pub(super) fn build_road(
         let g = (a as i32 - b as i32).unsigned_abs() as usize;
         g.min(n - g)
     };
+    // The map spec (tuner) can cap how many of each road feature are placed.
+    let spec = spec::get();
+    let cap = |f: usize, usual: usize| spec.feature(f).unwrap_or(usual);
+    let (chain_cap, field_cap) = (cap(spec::LUMP_CHAINS, usize::MAX), cap(spec::FIELDS, usize::MAX));
+    // Normally at most 40 lump starts; asking for more chains lifts the limit.
+    let start_limit = if spec.feature(spec::LUMP_CHAINS).is_some() {
+        chain_cap.saturating_mul(4).max(40)
+    } else {
+        40
+    };
     let mut starts: Vec<usize> = vec![];
     let mut chains: Vec<Vec<(usize, f32)>> = vec![];
     // Parallel to `chains`: true for a rally field (mounds everywhere across the road).
@@ -825,7 +883,7 @@ pub(super) fn build_road(
         if starts.iter().any(|&s| sample_gap(i, s) <= 3 * CHAIN_GAP) || !straight_run(i, 4) {
             continue;
         }
-        if starts.len() >= 40 {
+        if starts.len() >= start_limit || chains.len() >= chain_cap {
             break;
         }
         // Mud roads get slightly fewer mounds than dirt, in shorter chains.
@@ -839,7 +897,10 @@ pub(super) fn build_road(
         let slalom = rand::gen_range(0, 2) == 0;
         // Some dirt stretches are a proper rally field: a long run of mounds across the whole
         // width of the road, not just down its middle.
-        let is_field = !muddy && rand::gen_range(0.0f32, 1.0) < 0.6 && straight_run(i, 8);
+        let is_field = !muddy
+            && rand::gen_range(0.0f32, 1.0) < 0.6
+            && straight_run(i, 8)
+            && fields.iter().filter(|&&f| f).count() < field_cap;
         fields.push(is_field);
         let gap = if is_field { FIELD_GAP } else { CHAIN_GAP };
         let links = if is_field {
@@ -1028,7 +1089,7 @@ pub(super) fn build_road(
                 if fields[ci] {
                     r *= 0.8; // a bit smaller so there are lines through them
                 }
-                let height = MOUND_H_MAX * (0.2 + 0.8 * r);
+                let height = crate::tuning::mound_h_max() * (0.2 + 0.8 * r);
                 // Half-width across the road: small ones leave room to drive round, big ones fill it.
                 let w = ((24.0 + 34.0 * r) * rand::gen_range(0.9f32, 1.1)).min(hw[i] - 4.0);
                 let reach = (hw[i] - 4.0 - w).max(0.0);
@@ -1056,7 +1117,7 @@ pub(super) fn build_road(
         g.min(n - g)
     };
     for i in tries {
-        if puddles.len() >= 10 {
+        if puddles.len() >= cap(spec::PUDDLES, 10) {
             break;
         }
         if part[i] == 0 || part[(i + 12) % n] == 0 || part[(i + n - 12) % n] == 0 || by_crossing(i)
@@ -1070,7 +1131,7 @@ pub(super) fn build_road(
         if starts.iter().any(|&s| gap(i, s) < 24) || centres.iter().any(|&c| gap(i, c) < 28) {
             continue;
         }
-        let ry = rand::gen_range(14.0f32, 20.0).min(hw[i] * 0.5);
+        let ry = (rand::gen_range(14.0f32, 20.0) * crate::tuning::puddle_size()).min(hw[i] * 0.5);
         let reach = hw[i] - 12.0 - ry;
         if reach < 0.0 {
             continue;
@@ -1118,7 +1179,7 @@ pub(super) fn build_road(
         puddles.push(Puddle {
             c: pos[i] + nrm[i] * off,
             dir: tangent,
-            rx: rand::gen_range(24.0, 34.0),
+            rx: rand::gen_range(24.0, 34.0) * crate::tuning::puddle_size(),
             ry,
             z: zc + 0.9,
             hump: 0.0,
@@ -1126,11 +1187,12 @@ pub(super) fn build_road(
             firm: 0.0,
             kind,
             // Most puddles are just a film (no real depth); only a few are deep, and not very.
-            depth: if rand::gen_range(0, 10) < 7 {
+            depth: ((if rand::gen_range(0, 10) < 7 {
                 rand::gen_range(0.0f32, 0.08)
             } else {
                 0.15 + 0.6 * rand::gen_range(0.0f32, 1.0).powi(2)
-            },
+            }) * crate::tuning::puddle_depth())
+            .min(1.0),
         });
         centres.push(i);
     }
@@ -1143,7 +1205,7 @@ pub(super) fn build_road(
         tries.swap(k, rand::gen_range(0, k + 1));
     }
     for i in tries {
-        if mud.len() >= 10 {
+        if mud.len() >= cap(spec::MUD, 10) {
             break;
         }
         if part[i] == 0 || part[(i + 14) % n] == 0 || part[(i + n - 14) % n] == 0 || by_crossing(i)
@@ -1159,14 +1221,14 @@ pub(super) fn build_road(
         {
             continue;
         }
-        let ry = (hw[i] * rand::gen_range(0.6f32, 0.95))
+        let ry = (hw[i] * rand::gen_range(0.6f32, 0.95) * crate::tuning::mud_size())
             .max(16.0)
             .min(hw[i] - 4.0);
         let reach = (hw[i] - 3.0 - ry).max(0.0);
         let off = (rand::gen_range(-0.3f32, 0.3) * hw[i]).clamp(-reach, reach);
         let tangent = vec2(nrm[i].y, -nrm[i].x);
-        let rx = rand::gen_range(52.0, 110.0); // long, flowing mounds along the road
-        let hump = rand::gen_range(14.0, 24.0);
+        let rx = rand::gen_range(52.0, 110.0) * crate::tuning::mud_size(); // long, flowing mounds along the road
+        let hump = rand::gen_range(14.0, 24.0) * crate::tuning::mud_hump();
         let waves = if rand::gen_range(0, 2) == 0 {
             0.0
         } else {
@@ -1212,29 +1274,31 @@ pub(super) fn build_road(
             match kind {
                 // A flat crossing: no barriers where the two roads run into each other.
                 Cross::Flat => no_wall[i] = ax < ROAD_HALF + BARRIER + 4.0,
-                Cross::Jump if ax < GAP_HALF => {
+                Cross::Jump if ax < gap_half() => {
                     gap[i] = true;
                     no_wall[i] = true;
                     h[i] = floor;
                 }
                 Cross::Jump => {
-                    let u = 1.0 - (ax - GAP_HALF) / RAMP_LEN;
+                    let u = 1.0 - (ax - gap_half()) / ramp_len();
                     // Eased in at the foot (no kink where it leaves the road), then climbing
                     // steadily to the lip.
                     let u = u.clamp(0.0, 1.0);
-                    lift[i] = RAMP_H * u * u * (1.5 - 0.5 * u);
+                    lift[i] = crate::tuning::ramp_h() * u * u * (1.5 - 0.5 * u);
                     h[i] += lift[i];
                 }
-                Cross::Bridge if ax < BRIDGE_SPAN => {
+                Cross::Bridge if ax < bridge_span() => {
                     // The deck: level, with barriers, over the other road.
-                    lift[i] = BRIDGE_H;
-                    span[i] = BRIDGE_H;
-                    h[i] = floor + BRIDGE_H;
+                    lift[i] = bridge_h();
+                    span[i] = bridge_h();
+                    h[i] = floor + bridge_h();
                 }
                 Cross::Bridge => {
-                    let u = (1.0 - (ax - BRIDGE_SPAN) / BRIDGE_RAMP).clamp(0.0, 1.0);
-                    // Pure ease: level at both ends, so no kink where the ramp meets the road or the deck.
-                    lift[i] = BRIDGE_H * ease(u);
+                    let u = (1.0 - (ax - bridge_span()) / bridge_ramp()).clamp(0.0, 1.0);
+                    // One smooth curve from the road's own height to the deck: level (and with no
+                    // change in curvature) at both ends, and the road's own bumps and slopes fade
+                    // out as it climbs, so the approach has no lumps or kinks.
+                    lift[i] = (floor + bridge_h() - h[i]) * smoother(u);
                     h[i] += lift[i];
                 }
             }
@@ -1254,8 +1318,8 @@ pub(super) fn build_road(
     {
         const MARGIN: usize = 6;
         let mut sites = 0;
-        for _ in 0..if all_tar { 0 } else { 1500 } {
-            if sites >= 3 {
+        for _ in 0..if all_tar { 0 } else { 1500usize.max(cap(spec::ROLLING, 3).saturating_mul(500)) } {
+            if sites >= cap(spec::ROLLING, 3) {
                 break;
             }
             let i = rand::gen_range(0, n);
@@ -1268,8 +1332,8 @@ pub(super) fn build_road(
                 continue;
             }
             let mounds = rand::gen_range(3, 7);
-            let wave = rand::gen_range(14usize, 25); // samples per mound (112..200 px)
-            let amp = rand::gen_range(6.0f32, 15.0) * if dirt { 1.3 } else { 1.0 };
+            let wave = ((rand::gen_range(14usize, 25) as f32 * crate::tuning::rolling_length()).round() as usize).max(4); // samples per mound (112..200 px)
+            let amp = rand::gen_range(6.0f32, 15.0) * if dirt { 1.3 } else { 1.0 } * crate::tuning::rolling_height();
             let len = mounds * wave;
             let ok = (0..=len + 2 * MARGIN).all(|j| {
                 let k = (i + n + j - MARGIN) % n;
@@ -1318,8 +1382,8 @@ pub(super) fn build_road(
         const MARGIN: usize = 6;
         let mut sites: Vec<usize> = vec![];
         // Never on a tarmac circuit, and never on a paved stretch of a mixed one.
-        for _ in 0..if all_tar { 0 } else { 2000 } {
-            if sites.len() >= 7 {
+        for _ in 0..if all_tar { 0 } else { 2000usize.max(cap(spec::RAMPS, 7).saturating_mul(285)) } {
+            if sites.len() >= cap(spec::RAMPS, 7) {
                 break;
             }
             let i = rand::gen_range(0, n);
@@ -1338,7 +1402,7 @@ pub(super) fn build_road(
             let (size, scale) = if dirt { (size.sqrt(), 1.35) } else { (size, 1.0) };
             let up = ((12.0 + size * 14.0) * scale).round() as usize;
             let down = ((6.0 + size * 4.0) * scale).round() as usize;
-            let hill = (12.0 + size * 28.0) * scale;
+            let hill = (12.0 + size * 28.0) * scale * crate::tuning::crest_height();
             // A level, rounded-off top between the climb and the drop (64..160 px).
             let top = ((8.0 + size * 12.0) * scale).round() as usize;
             let ok = (0..=up + top + down + 2 * MARGIN).all(|j| {
@@ -1403,8 +1467,9 @@ pub(super) fn build_road(
     //       rare. They keep off tarmac, the start, pits, jumps, puddles, mud and heaps of earth.
     let mut stones: Vec<Stone> = vec![];
     let mut big = 0;
-    for k in 0..1200usize {
-        if stones.len() >= 80 {
+    // More tries when more stones are asked for (1200 tries is plenty for the usual 80).
+    for k in 0..1200usize.max(cap(spec::STONES, 80).saturating_mul(15)) {
+        if stones.len() >= cap(spec::STONES, 80) {
             break;
         }
         let i = rand::gen_range(0, n);
@@ -1429,8 +1494,9 @@ pub(super) fn build_road(
         if rand::gen_range(0.0f32, 1.0) > liking {
             continue;
         }
-        let r = 1.6 + 7.4 * rand::gen_range(0.0f32, 1.0).powi(5);
-        if r > 6.0 && big >= 5 {
+        let unit = 1.6 + 7.4 * rand::gen_range(0.0f32, 1.0).powi(5);
+        let r = unit * crate::tuning::stone_size();
+        if unit > 6.0 && big >= 5 {
             continue;
         }
         let reach = hw[i] - r - 3.0;
@@ -1447,7 +1513,7 @@ pub(super) fn build_road(
         if !clear {
             continue;
         }
-        big += (r > 6.0) as usize;
+        big += (unit > 6.0) as usize;
         stones.push(Stone {
             c,
             r,
@@ -1509,6 +1575,22 @@ pub(super) fn build_road(
     let cross_near = cross.map_or(vec![], |x| {
         (0..n).filter(|&i| pos[i].distance(x) < 200.0).collect()
     });
+    // Report what the road ended up with (see `spec::last_features`).
+    let runs = |v: &[bool]| (0..n).filter(|&i| v[i] && !v[(i + n - 1) % n]).count();
+    for (f, n) in [
+        chains.len(),
+        fields.iter().filter(|&&f| f).count(),
+        puddles.len(),
+        mud.len(),
+        runs(&rolling),
+        runs(&crest),
+        stones.len(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        spec::note_feature(f, n);
+    }
     Road {
         cross,
         cross_near,

@@ -5,6 +5,7 @@ mod layout;
 mod mesh;
 mod road;
 mod scenery;
+pub mod spec;
 mod terrain;
 mod textures;
 
@@ -346,6 +347,8 @@ struct Layout {
     pit_cells: Vec<Vec<bool>>,
     land: Land,
     road: Road,
+    /// How many of each road element the circuit has (see `layout::element_names`).
+    counts: Vec<usize>,
 }
 
 impl Layout {
@@ -400,7 +403,7 @@ impl Layout {
     /// Pick a random theme and loop, cover it with road shapes and lay the road.
     fn random() -> Self {
         /// A candidate loop: its path, the planned shapes and their score.
-        type Candidate = (Vec<(i32, i32)>, Vec<Entry>, usize);
+        type Candidate = (Vec<(i32, i32)>, Vec<Entry>, usize, usize);
         // Debug: MICROTOYS_THEME=0..4 (meadow, racetrack, desert, snow, autumn) forces the theme.
         // The random draw still happens so a fixed MICROTOYS_SEED gives the same loop either way.
         let drawn = rand::gen_range(0, THEMES.len());
@@ -409,9 +412,21 @@ impl Layout {
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|&i| i < THEMES.len())
             .unwrap_or(drawn);
+        // The map spec (tuner / MICROTOYS_MAP) can pin the theme, the crossing and element counts.
+        let spec = spec::get();
+        let ti = spec.theme.filter(|&i| i < THEMES.len()).unwrap_or(ti);
         let th = &THEMES[ti];
         // A racetrack has few, long bends; other maps wander more.
-        let wiggles = if th.paved { 9..16 } else { 40..80 };
+        let wiggles = match spec.count(CORNER) {
+            // Asking for few corners means few detours: every wiggle adds about two corners to the
+            // bare rectangle's four (so 4 corners gives the plainest loop there is).
+            Some(c) => {
+                let w = (c.saturating_sub(4) / 2) as i32;
+                w..w + 1
+            }
+            None if th.paved => 9..16,
+            None => 40..80,
+        };
         // Try a number of random loops and keep the one that ended up with the most interesting
         // big shapes.
         let mut best: Option<Candidate> = None;
@@ -444,8 +459,42 @@ impl Layout {
             _ => {}
         }
         // Some maps are a zigzag climb: stacked hairpins up a much steeper slope.
-        let zigzag = !th.paved && rand::gen_range(0, 10) < 3;
-        for _ in 0..30 {
+        match spec.cross {
+            spec::CrossPick::Auto => {}
+            spec::CrossPick::None => figure8 = false,
+            pick => {
+                let k = match pick {
+                    spec::CrossPick::Jump => Cross::Jump,
+                    spec::CrossPick::Bridge => Cross::Bridge,
+                    _ => Cross::Flat,
+                };
+                if !th.paved || k == Cross::Bridge {
+                    figure8 = true;
+                    kind = k;
+                }
+            }
+        }
+        // Crossing counters (0 or 1): asking for one kind picks it, asking for none of a kind
+        // rules it out (no counters set leaves the choice random).
+        let wanted = [
+            (spec::JUMPS, Cross::Jump),
+            (spec::BRIDGES, Cross::Bridge),
+            (spec::FLATS, Cross::Flat),
+        ];
+        if let Some(&(_, k)) = wanted.iter().find(|(f, _)| spec.feature(*f) == Some(1)) {
+            if !th.paved || k == Cross::Bridge {
+                figure8 = true;
+                kind = k;
+            }
+        } else if figure8 && wanted.iter().any(|&(f, k)| k == kind && spec.feature(f) == Some(0)) {
+            figure8 = false;
+        }
+        let drawn_zigzag = !th.paved && rand::gen_range(0, 10) < 3;
+        let zigzag = spec.feature(spec::ZIGZAG).map_or(drawn_zigzag, |n| n > 0 && !th.paved);
+        spec::note_feature(spec::ZIGZAG, zigzag as usize);
+        // Asked for particular element counts? Look through many more loops for the closest.
+        let tries = if spec.wants_counts() { 600 } else { 30 };
+        for _ in 0..tries {
             let path = random_loop(wiggles.clone(), figure8);
             let (entries, score) = plan(&path, th.shapes, zigzag);
             let has_start = entries.iter().any(
@@ -454,15 +503,20 @@ impl Layout {
             // Circuits that are too short (a bare rectangle with few bends) are passed over,
             // unless nothing longer turns up in the tries.
             let long_enough = path.len() >= 38;
+            let dev = spec.deviation(&count_elements(&path, &entries));
             let better = best.as_ref().is_none_or(|b| {
                 let b_long = b.0.len() >= 38;
-                (long_enough, score) > (b_long, b.2)
+                (std::cmp::Reverse(dev), long_enough, score)
+                    > (std::cmp::Reverse(b.3), b_long, b.2)
             });
             if has_start && better {
-                best = Some((path, entries, score));
+                best = Some((path, entries, score, dev));
+            }
+            if spec.wants_counts() && best.as_ref().is_some_and(|b| b.3 == 0 && b.0.len() >= 38) {
+                break;
             }
         }
-        let (path, entries, _) = best.unwrap_or_else(|| {
+        let (path, entries, _, _) = best.unwrap_or_else(|| {
             // Fallback: a plain loop of single pieces with a straight along the bottom row.
             let path = loop {
                 let path = random_loop(wiggles.clone(), figure8);
@@ -471,9 +525,14 @@ impl Layout {
                 }
             };
             let entries = (0..path.len()).map(Entry::Single).collect();
-            (path, entries, 0)
+            (path, entries, 0, 0)
         });
+        let counts = count_elements(&path, &entries);
         let mut parts: Vec<Part> = entries.iter().map(|e| build_part(&path, e)).collect();
+        for (f, k) in wanted {
+            let has = figure8 && crossing_cell(&path).is_some() && kind == k;
+            spec::note_feature(f, has as usize);
+        }
         let cross =
             crossing_cell(&path).map(|c| vec2(c.0 as f32 + 0.5, c.1 as f32 + 0.5) * PIECE as f32);
 
@@ -487,11 +546,18 @@ impl Layout {
 
         // Surface sections: a few runs of the same surface around the loop.
         let m = parts.len();
-        let sections = rand::gen_range(3usize, 6);
+        let drawn_sections = rand::gen_range(3usize, 6);
+        let sections = spec.feature(spec::SECTIONS).unwrap_or(drawn_sections).max(1);
+        spec::note_feature(spec::SECTIONS, sections);
         let mut cur = th.surfaces[0];
-        let cuts: Vec<usize> = (0..sections)
-            .map(|s| s * m / sections + rand::gen_range(0, m / sections / 2 + 1))
-            .collect();
+        // One section means no surface changes at all.
+        let cuts: Vec<usize> = if sections <= 1 {
+            vec![]
+        } else {
+            (0..sections)
+                .map(|s| s * m / sections + rand::gen_range(0, m / sections / 2 + 1))
+                .collect()
+        };
         for (i, part) in parts.iter_mut().enumerate() {
             if cuts.contains(&i) {
                 let choices: Vec<Surface> =
@@ -568,6 +634,7 @@ impl Layout {
         let mut land = Land::new(zigzag);
         let road = build_road(&parts, &mut land, cross, kind);
         land.add_lakes(ti, &road);
+        spec::note_feature(spec::LAKES, land.lakes.len());
         Layout {
             theme: ti,
             parts,
@@ -575,6 +642,7 @@ impl Layout {
             pit_cells,
             land,
             road,
+            counts,
         }
     }
 }
@@ -607,7 +675,9 @@ impl Track {
             pit_cells,
             land,
             road,
+            counts,
         } = layout;
+        spec::set_last(counts);
         let th = &THEMES[ti];
 
         // Waypoints for the AI and lap counting: every 40px along the road from the start line.
@@ -1151,9 +1221,9 @@ mod tests {
                 r.h[mid],
                 r.h[k]
             );
-            // Ramps lift the road to RAMP_H right next to the trench.
+            // Ramps lift the road to `ramp_h` right next to the trench.
             let top = r.lift.iter().copied().fold(0.0, f32::max);
-            assert!(top > RAMP_H * 0.9, "seed {seed}: ramps only {top} high");
+            assert!(top > crate::tuning::ramp_h() * 0.9, "seed {seed}: ramps only {top} high");
         }
         assert!(
             crossings >= 3,
@@ -1223,7 +1293,7 @@ mod tests {
                 for &k in &below {
                     let clearance = r.h[i] - r.h[k];
                     assert!(
-                        clearance > BRIDGE_H * 0.8,
+                        clearance > bridge_h() * 0.8,
                         "seed {seed}: only {clearance} clearance"
                     );
                 }
@@ -1239,7 +1309,7 @@ mod tests {
             // The deck is level and the ramps are not steeper than the road elsewhere.
             let top = r.lift.iter().copied().fold(0.0, f32::max);
             assert!(
-                (top - BRIDGE_H).abs() < 0.01,
+                (top - bridge_h()).abs() < 0.01,
                 "seed {seed}: deck {top} high"
             );
             for i in 0..n {
@@ -1305,3 +1375,20 @@ mod tests {
         assert_eq!(dir_of((0, 0), (0, -1)), 3);
     }
 }
+
+/// Names of the road elements the map spec can count, in order: every shape of the library, then
+/// the plain one-cell straight and corner.
+pub fn element_names() -> Vec<&'static str> {
+    layout::element_names()
+}
+
+/// (min, max) count of each element, in the order of `element_names`.
+#[cfg(feature = "tuner")]
+pub fn element_ranges() -> Vec<(usize, usize)> {
+    layout::element_ranges()
+}
+
+/// How far either way from a crossing the road is guaranteed to be straight (px): deck plus
+/// approach, or trench plus ramp, are kept within this.
+#[cfg(feature = "tuner")]
+pub const CROSSING_REACH: f32 = CROSS_STRAIGHT;

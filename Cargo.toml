@@ -7,9 +7,12 @@ edition = "2021"
 # Fast dev iteration: link Bevy as a DLL. Use `cargo dev` (see .cargo/config.toml). Not for release
 # builds, which would need bevy_dylib shipped next to the exe.
 dev = ["bevy/dynamic_linking"]
+# Second window with live sliders for every value in `src/tuning.rs`. Use `cargo tune`.
+tuner = ["dep:bevy_egui"]
 
 [dependencies]
 bevy = { version = "0.20", features = ["wav"] }
+bevy_egui = { version = "0.43", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 winit = "0.30"

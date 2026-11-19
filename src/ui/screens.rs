@@ -541,6 +541,15 @@ impl Game {
         let split = self.mode == Mode::Split;
         if matches!(self.state, State::Shop) {
             // The shop draws its own cash display.
+        } else if self.solo {
+            // Test drive: just the speed, no laps, places or cash.
+            out.push(t(
+                format!("Test drive  Speed {}", player.speed.max(0.0) as i32),
+                10.0,
+                24.0,
+                28.0,
+                WHITE,
+            ));
         } else if split {
             if matches!(self.state, State::Race | State::Countdown(_)) {
                 for i in 0..2 {

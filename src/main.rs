@@ -17,6 +17,7 @@ mod sfx;
 mod showroom;
 mod touch;
 mod track;
+mod tuning;
 mod ui;
 
 use bevy::prelude::*;
@@ -57,18 +58,20 @@ fn clock_seed() -> u64 {
 
 fn main() {
     // Debug helpers: MICROTOYS_SEED fixes the random map (see `plugins::debug` for the rest).
+    tuning::init();
+    track::spec::init(&track::element_names());
     let now = clock_seed();
-    rand::srand(
-        cli_seed()
-            .or_else(|| env("MICROTOYS_SEED").and_then(|s| s.parse().ok()))
-            .unwrap_or(now),
-    );
+    let seed = cli_seed()
+        .or_else(|| env("MICROTOYS_SEED").and_then(|s| s.parse().ok()))
+        .unwrap_or(now);
+    rand::srand(seed);
 
     let mut game = Game::new();
     apply_debug_start(&mut game);
-    App::new()
-        .add_plugins(DefaultPlugins.set(window_plugin()))
-        .insert_resource(game)
-        .add_plugins(MicroToysPlugins)
-        .run();
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(window_plugin()))
+        .insert_resource(game);
+    #[cfg(feature = "tuner")]
+    app.insert_resource(plugins::MapSeed(seed));
+    app.add_plugins(MicroToysPlugins).run();
 }

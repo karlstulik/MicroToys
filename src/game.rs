@@ -257,6 +257,11 @@ pub struct Game {
     pub display_dirty: bool,
     /// `track` was made in the shop for the next race, so `start_race` keeps it.
     pub track_ready: bool,
+    /// Tuner: every new map is built from this seed instead of a random one.
+    pub fixed_seed: Option<u64>,
+    /// Tuner: endless test drive: the player's stock car races alone, with no countdown, laps,
+    /// finish, prizes or upgrades.
+    pub solo: bool,
     /// How long the shop's test car has been (nearly) stopped, to put it back on the road.
     pub test_stuck: f32,
     /// Shop selection: the part slots, then the dials, then the Race button (`TUNE_ROWS`).
@@ -486,6 +491,8 @@ impl Game {
             display_dirty: false,
             shop_sel: 0,
             track_ready: false,
+            fixed_seed: None,
+            solo: false,
             test_stuck: 0.0,
             shop_flash: 0.0,
             shop_last: 0,
@@ -1070,6 +1077,28 @@ impl Game {
         self.fx.mark_dist = self.track_dist as f32;
     }
 
+    /// Tuner: builds the map of `seed` again (after a track value changed) and, if a race is on,
+    /// restarts it on that map, closing any menu.
+    #[cfg(feature = "tuner")]
+    pub fn rebuild_track(&mut self, seed: u64) {
+        crate::gfx::rng::srand(seed);
+        self.track = Track::generate();
+        self.track_dirty = true;
+        if (matches!(self.state, State::Race | State::Countdown(_))
+            || (self.solo && matches!(self.state, State::Results)))
+            && self.net.is_none()
+        {
+            // Straight into the race: no splash, menu or pause screen over the result.
+            self.splash = false;
+            self.menu = None;
+            self.menu_open = false;
+            self.paused = false;
+            self.pause_opts = None;
+            self.track_ready = true;
+            self.start_race();
+        }
+    }
+
     pub fn start_race(&mut self) {
         let online = self.net_setup.take();
         if let Some(o) = &online {
@@ -1078,7 +1107,11 @@ impl Game {
             self.track_ready = false;
             self.track = Track::generate();
         } else if !std::mem::take(&mut self.track_ready) {
-            // A new random map every race (unless the shop already made the next one).
+            // A new random map every race (unless the shop already made the next one, or the
+            // tuner pins the seed so tweaks are always compared on the same map).
+            if let Some(seed) = self.fixed_seed {
+                crate::gfx::rng::srand(seed);
+            }
             self.track = Track::generate();
         }
         self.track_dirty = true;
@@ -1102,7 +1135,10 @@ impl Game {
         }
         let mut player = Car::new(slot(3), angle, self.livery.color(), true);
         self.livery.apply(&mut player);
-        self.tune.apply(&mut player);
+        // Test driving uses the stock car, so tweaks are judged without any upgrades.
+        if !self.solo {
+            self.tune.apply(&mut player);
+        }
         self.cars.push(player);
         // Rivals drive the other designs, so nobody shares the player's.
         let other_kinds: Vec<usize> = (0..car::KINDS)
@@ -1121,7 +1157,13 @@ impl Game {
         } else {
             rival_paints
         };
-        let rivals = if split { 2 } else { RIVALS.len() };
+        let rivals = if self.solo {
+            0
+        } else if split {
+            2
+        } else {
+            RIVALS.len()
+        };
         for (i, &(_, _, personality)) in RIVALS.iter().enumerate().take(rivals) {
             // Every rival drives a stock car, exactly as the player's starts out: only how well
             // they drive changes. In a career that follows the cup; quick play follows the chosen
@@ -1155,7 +1197,7 @@ impl Game {
         }
         self.next_place = 1;
         // The demo behind the menu drives off immediately; a real race gets the countdown.
-        self.state = if self.menu.is_some() {
+        self.state = if self.menu.is_some() || self.solo {
             State::Race
         } else {
             State::Countdown(3.0)
@@ -1688,7 +1730,8 @@ impl Game {
                     (ai.throttle, ai.steer)
                 };
                 self.cars[i].update(dt, t, s, &self.track);
-                if self.cars[i].lap >= LAPS {
+                // Test driving (tuner) never ends: no finish, results, prize or shop.
+                if self.cars[i].lap >= LAPS && !self.solo {
                     self.cars[i].place = Some(self.next_place);
                     self.next_place += 1;
                 }

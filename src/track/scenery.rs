@@ -7,7 +7,7 @@
 //! the final terrain.
 
 use super::{
-    depth_z, ease, hash01, lighting, project3, Builder, Part, Road, Style, BARRIER, GCOLS, GRID,
+    spec, depth_z, ease, hash01, lighting, project3, Builder, Part, Road, Style, BARRIER, GCOLS, GRID,
     GROWS, LAND_H, LAND_ORIGIN, LAND_VIEW_H, LAND_VIEW_W, LAND_W, SCREEN_H, SCREEN_W, STEP,
     WATER_H,
 };
@@ -1193,6 +1193,7 @@ impl<'a> Planner<'a> {
     fn boulders(&mut self, hgt: &Hgt) {
         // Tries to stand one boulder of half-length `rx` at `p`.
         let put = |s: &mut Self, p: Vec2, rx: f32, pad: f32| -> bool {
+            let rx = rx * crate::tuning::boulder_size();
             let (ry, lump) = match ri(0, 3) {
                 0 => (rx * rf(0.9, 1.0), 0.04),   // round
                 1 => (rx * rf(0.45, 0.65), 0.06), // oval
@@ -1217,15 +1218,22 @@ impl<'a> Planner<'a> {
             );
             true
         };
+        let sp = spec::get();
+        // (how many, tries) for a kind of boulder: the usual, or what was asked for with enough tries.
+        let lim = |f: usize, usual: usize, tries: usize| match sp.feature(f) {
+            Some(c) => (c, tries.max(c.saturating_mul(tries / usual))),
+            None => (usual, tries),
+        };
         let anywhere = || vec2(rf(LX.0, LX.1), rf(LY.0, LY.1));
         // Mountain-like boulders: vast, tall and knobbly, placed first so they get the room.
         let mut peaks = 0;
-        for _ in 0..60 {
-            if peaks >= 3 {
+        let (peak_cap, peak_tries) = lim(spec::PEAKS, 3, 60);
+        for _ in 0..peak_tries {
+            if peaks >= peak_cap {
                 break;
             }
             let p = anywhere();
-            let rx = rf(90.0, 140.0);
+            let rx = rf(90.0, 140.0) * crate::tuning::boulder_size();
             let h = rx * rf(1.2, 1.8);
             let rect = Rect::square(p, rx);
             if gh(hgt, p) < WATER_H + 3.0 || !self.fits(hgt, &rect, h, 80.0 + rx, 4.0) {
@@ -1247,8 +1255,9 @@ impl<'a> Planner<'a> {
         }
         // Clumps of massive boulders: a heap of giants packed round a middle one.
         let mut clumps = 0;
-        for _ in 0..40 {
-            if clumps >= 3 {
+        let (clump_cap, clump_tries) = lim(spec::CLUMPS, 3, 40);
+        for _ in 0..clump_tries {
+            if clumps >= clump_cap {
                 break;
             }
             let mid = anywhere();
@@ -1265,8 +1274,9 @@ impl<'a> Planner<'a> {
         // Patches: a few even bigger boulders, each ringed by many smaller individual boulders
         // standing almost touching.
         let mut patches = 0;
-        for _ in 0..40 {
-            if patches >= 2 {
+        let (ring_cap, ring_tries) = lim(spec::RINGS, 2, 40);
+        for _ in 0..ring_tries {
+            if patches >= ring_cap {
                 break;
             }
             let mid = anywhere();
@@ -1284,19 +1294,30 @@ impl<'a> Planner<'a> {
         }
         // Plenty of single boulders besides.
         let mut singles = 0;
-        for _ in 0..200 {
-            if singles >= 16 {
+        let (single_cap, single_tries) = lim(spec::SINGLES, 16, 200);
+        for _ in 0..single_tries {
+            if singles >= single_cap {
                 break;
             }
             singles += put(self, anywhere(), rf(14.0, 34.0), 2.0) as usize;
+        }
+        for (f, n) in [(spec::PEAKS, peaks), (spec::CLUMPS, clumps), (spec::RINGS, patches), (spec::SINGLES, singles)] {
+            spec::note_feature(f, n);
         }
     }
 
     /// Loose rocks across the open land, from pebbles to huge boulders: the bigger, the rarer.
     fn rocks(&mut self, hgt: &Hgt) {
-        for _ in 0..170 {
+        // Normally up to 170 tries; asking for a number caps the rocks and gives enough tries.
+        let cap = spec::get().feature(spec::ROCKS);
+        let tries = cap.map_or(170, |c| 170usize.max(c.saturating_mul(3)));
+        let mut placed = 0;
+        for _ in 0..tries {
+            if cap.is_some_and(|c| placed >= c) {
+                break;
+            }
             let p = vec2(rf(LX.0, LX.1), rf(LY.0, LY.1));
-            let r = 3.0 + 42.0 * rf(0.0, 1.0).powi(8);
+            let r = (3.0 + 42.0 * rf(0.0, 1.0).powi(8)) * crate::tuning::rock_size();
             // Boulders are squat; the huge ones stand a little taller.
             let height = r * rf(0.6, 0.85);
             let rect = Rect::square(p, r);
@@ -1314,17 +1335,22 @@ impl<'a> Planner<'a> {
                         seed: ri(0, 100000),
                     },
                 );
+                placed += 1;
             }
         }
+        spec::note_feature(spec::ROCKS, placed);
     }
 
     /// Random round patches of grass tufts and of bushes, each patch dense in the middle and
     /// thinning out towards its edge. Patch count, place, size and type all vary per map.
     fn patches(&mut self, hgt: &Hgt) {
-        for _ in 0..ri(9, 15) {
+        let drawn_patches = ri(9, 15);
+        let n_patches = spec::get().feature(spec::PATCHES).unwrap_or(drawn_patches);
+        spec::note_feature(spec::PATCHES, n_patches);
+        for _ in 0..n_patches {
             let bushes = rf(0.0, 1.0) < 0.4;
             let centre = vec2(rf(LX.0, LX.1), rf(LY.0, LY.1));
-            let radius = if bushes { rf(40.0, 85.0) } else { rf(60.0, 130.0) };
+            let radius = (if bushes { rf(40.0, 85.0) } else { rf(60.0, 130.0) }) * crate::tuning::patch_size();
             let tries = (radius * radius / if bushes { 150.0 } else { 55.0 }) as usize;
             for _ in 0..tries {
                 // Uniform over the disc, then pulled in so the middle is the thickest.
@@ -1361,11 +1387,18 @@ impl<'a> Planner<'a> {
         let ph = (rf(0.0, TAU), rf(0.0, TAU));
         let ti = self.ti;
         // Woods are random round patches; between them only a few lone trees stand.
-        let woods: Vec<(Vec2, f32)> = (0..ri(6, 11))
+        let sp = spec::get();
+        let drawn_woods = ri(6, 11);
+        let n_woods = sp.feature(spec::WOODS).unwrap_or(drawn_woods);
+        spec::note_feature(spec::WOODS, n_woods);
+        // Chance that a spot outside a wood holds a lone tree.
+        let lone = sp.feature(spec::LONE_TREES).map_or(0.04, |p| p as f32 / 100.0);
+        spec::note_feature(spec::LONE_TREES, (lone * 100.0).round() as usize);
+        let woods: Vec<(Vec2, f32)> = (0..n_woods)
             .map(|_| {
                 (
                     vec2(rf(LX.0, LX.1), rf(LY.0, LY.1)),
-                    rf(70.0, 160.0),
+                    rf(70.0, 160.0) * crate::tuning::wood_size(),
                 )
             })
             .collect();
@@ -1384,9 +1417,9 @@ impl<'a> Planner<'a> {
                     .any(|(c, rad)| (p - *c).length() / rad + wobble < 1.0);
                 let chance = match (ti, forest) {
                     (2, true) => 0.5,
-                    (2, false) => 0.04,
+                    (2, false) => lone,
                     (_, true) => 0.95,
-                    (_, false) => 0.04,
+                    (_, false) => lone,
                 };
                 if rf(0.0, 1.0) > chance {
                     continue;
@@ -1433,6 +1466,12 @@ impl<'a> Planner<'a> {
                             (4, rf(5.0, 9.0), 0.0)
                         }
                     }
+                };
+                // Trees (not boulders) are scaled by the tuner's tree size.
+                let (r, h) = if kind == 4 {
+                    (r, h)
+                } else {
+                    (r * crate::tuning::tree_size(), h * crate::tuning::tree_size())
                 };
                 let height = if kind == 4 { r * 0.7 } else { h };
                 let rect = Rect::square(p, r);

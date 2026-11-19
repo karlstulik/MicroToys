@@ -1,3 +1,5 @@
 [alias]
 # Fast-iteration run: dev profile + dynamically linked Bevy.
 dev = "run --features dev"
+# Run with the live tuning window (see src/tuning.rs).
+tune = "run --features dev,tuner"
