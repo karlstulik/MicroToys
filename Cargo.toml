@@ -13,28 +13,10 @@ tuner = ["dep:bevy_egui"]
 [dependencies]
 bevy = { version = "0.20", features = ["wav"] }
 bevy_egui = { version = "0.43", optional = true }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 winit = "0.30"
-
-# Browser build (see `web/build.sh`): WebGL2 rendering, `localStorage` for the career save and the
-# JS clock for the map seed.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-bevy = { version = "0.20", features = ["wav", "webgl2"] }
-js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Storage", "MediaQueryList"] }
 
 [build-dependencies]
 winresource = "0.1"
-
-# Small, fast single-file web build: `cargo build --profile web --target wasm32-unknown-unknown`.
-[profile.web]
-inherits = "release"
-opt-level = "s"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = "debuginfo"
 
 [profile.dev]
 opt-level = 1

@@ -1,6 +1,5 @@
 //! Feeds input and time into the `Game` resource each frame.
 
-use super::touch::TouchInput;
 use super::Frame;
 use crate::game::{Game, Mode, State};
 use crate::input;
@@ -22,7 +21,6 @@ fn game_update(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     pads: Query<&Gamepad>,
-    touch: Res<TouchInput>,
     mut merged: Local<input::Merged>,
     mut exit: MessageWriter<AppExit>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
@@ -62,29 +60,14 @@ fn game_update(
         let off_x = (w.width() / scale - SCREEN_W) / 2.0;
         p / scale - Vec2::new(off_x, 0.0)
     };
-    let mut cursor = windows
+    let cursor = windows
         .iter()
         .next()
         .and_then(|w| w.cursor_position().map(|p| to_game(w, p)));
-    let mut click = mouse.just_pressed(MouseButton::Left);
-    // A finger on the screen means touch controls are in use, whatever the browser reported.
-    if touch.controls.seen && !game.touch {
-        game.touch = true;
-    }
-    // A tap on the screen acts as a mouse click at that spot.
-    if let Some(tap) = touch.tap {
-        if let Some(w) = windows.iter().next() {
-            cursor = Some(to_game(w, tap));
-            click = true;
-        }
-    }
+    let click = mouse.just_pressed(MouseButton::Left);
     game.mouse_moved = cursor.is_some() && cursor != game.mouse;
     game.mouse = cursor;
     game.click = click;
-    // Pinch zooms the race camera (the camera then follows the car, see `scene::fit_view`).
-    if touch.racing && touch.zoom != 1.0 {
-        game.zoom = (game.zoom * touch.zoom).clamp(1.0, 3.0);
-    }
     // Gamepads drive the car while racing and navigate everywhere else.
     // (The split-screen car choice reads each player's own keys, like racing does.)
     let racing = game.menu.is_none()
@@ -95,28 +78,9 @@ fn game_update(
         );
     game.captured = keys.get_just_pressed().next().copied();
     merged.split = game.mode == Mode::Split;
-    merged.update(
-        &keys,
-        pads.iter(),
-        racing,
-        (&touch.held, &touch.taps),
-        &game.binds,
-    );
+    merged.update(&keys, pads.iter(), racing, &game.binds);
     game.keys2 = merged.p2.clone();
     if game.update(time.delta_secs().min(0.05), &merged.keys) {
-        #[cfg(target_arch = "wasm32")]
-        quit_web();
         exit.write(AppExit::Success);
-    }
-}
-
-/// In the browser, quitting leaves full screen and closes the tab (see `microtoysQuit` in
-/// `web/template.html`; browsers only close tabs a script opened, so it falls back to reloading
-/// the start page).
-#[cfg(target_arch = "wasm32")]
-fn quit_web() {
-    let f = js_sys::Reflect::get(&js_sys::global(), &"microtoysQuit".into()).unwrap_or_default();
-    if f.is_function() {
-        let _ = js_sys::Function::from(f).call0(&js_sys::Object::new());
     }
 }

@@ -105,53 +105,27 @@ pub const MENU_SIZE: f32 = 44.0;
 
 /// First baseline, pitch and text size for a menu of `n` entries: long lists (the key bindings)
 /// are packed tighter to fit the screen.
-pub fn menu_layout(n: usize, touch: bool) -> (f32, f32, f32) {
+pub fn menu_layout(n: usize) -> (f32, f32, f32) {
     if n > 6 {
         (420.0, 40.0, 30.0)
-    } else if touch {
-        // Fat buttons for fingers.
-        (MENU_Y.0, TOUCH_PITCH, MENU_SIZE)
     } else {
         (MENU_Y.0, MENU_Y.1, MENU_SIZE)
     }
 }
 
-/// Pitch of the menu rows (main menu and pause menu) when touch controls are in use.
-pub const TOUCH_PITCH: f32 = 80.0;
-
-/// Which of the `n` menu entries is under the point, if any. With touch, every entry owns its whole
-/// row (no gaps between rows) and is wider, so a finger cannot miss.
-pub fn menu_hit(p: Vec2, n: usize, touch: bool) -> Option<usize> {
-    let (y0, pitch, size) = menu_layout(n, touch);
+/// Which of the `n` menu entries is under the point, if any.
+pub fn menu_hit(p: Vec2, n: usize) -> Option<usize> {
+    let (y0, pitch, size) = menu_layout(n);
     (0..n).find(|&i| {
         let y = y0 + pitch * i as f32;
-        if touch {
-            (p.y - (y - size * 0.25)).abs() <= pitch / 2.0 && (p.x - SCREEN_W / 2.0).abs() < 380.0
-        } else {
-            p.y >= y - size * 0.8
-                && p.y <= y + size * 0.3
-                && (p.x - SCREEN_W / 2.0).abs() < 300.0
-        }
+        p.y >= y - size * 0.8 && p.y <= y + size * 0.3 && (p.x - SCREEN_W / 2.0).abs() < 300.0
     })
 }
 
-/// Pause menu entries (text baseline, size): spaced out for fingers when touch is in use.
-pub fn pause_items(touch: bool) -> [(f32, f32); 3] {
-    if touch {
-        [(450.0, 44.0), (530.0, 44.0), (610.0, 44.0)]
-    } else {
-        PAUSE_ITEMS
-    }
-}
-
 /// Which pause menu entry is under the point, if any.
-pub fn pause_hit(p: Vec2, touch: bool) -> Option<usize> {
-    pause_items(touch).iter().position(|&(y, size)| {
-        if touch {
-            (p.y - (y - size * 0.25)).abs() <= TOUCH_PITCH / 2.0 && (p.x - SCREEN_W / 2.0).abs() < 380.0
-        } else {
-            p.y >= y - size * 0.8 && p.y <= y + size * 0.3 && (p.x - SCREEN_W / 2.0).abs() < 260.0
-        }
+pub fn pause_hit(p: Vec2) -> Option<usize> {
+    PAUSE_ITEMS.iter().position(|&(y, size)| {
+        p.y >= y - size * 0.8 && p.y <= y + size * 0.3 && (p.x - SCREEN_W / 2.0).abs() < 260.0
     })
 }
 
@@ -229,18 +203,6 @@ pub fn cup_hit(p: Vec2) -> Option<usize> {
     in_centered_rect(p, CUP_BACK_Y, 400.0, 56.0).then_some(CUPS.len())
 }
 pub const DIFFICULTIES: [&str; 3] = ["Easy", "Normal", "Hard"];
-/// Touch steering styles (Options > Touch) and a line explaining each.
-pub const STEER_STYLES: [&str; 2] = ["Wheel", "Direction"];
-pub const STEER_HINTS: [&str; 2] = [
-    "Lean left or right to steer; the car always drives",
-    "Push the way you want to go; the car turns to it and drives while pushed",
-];
-/// Touch joystick styles (Options > Touch) and a line explaining each.
-pub const STICK_STYLES: [&str; 2] = ["Floating", "Fixed"];
-pub const STICK_HINTS: [&str; 2] = [
-    "Appears under your left thumb wherever you touch",
-    "Always in the bottom left corner",
-];
 /// Options > Graphics: how far (pixels of driving, per car) tyre tracks stay on the road. Lower
 /// is cheaper to draw on slower computers. Adjusted in steps of `TRACK_DIST_STEP`.
 pub const TRACK_DIST_MIN: u32 = 0;
@@ -410,21 +372,8 @@ mod tests {
                 SCREEN_W / 2.0,
                 MENU_Y.0 + MENU_Y.1 * i as f32 - MENU_SIZE * 0.3,
             );
-            assert_eq!(menu_hit(p, n, false), Some(i));
+            assert_eq!(menu_hit(p, n), Some(i));
         }
-        assert_eq!(menu_hit(Vec2::new(2.0, 2.0), n, false), None);
-    }
-
-    #[test]
-    fn touch_rows_have_no_gaps() {
-        let n = MENU_ITEMS.len();
-        let (y0, pitch, _) = menu_layout(n, true);
-        for i in 0..n {
-            for dy in [-30.0, 0.0, 30.0] {
-                let p = Vec2::new(SCREEN_W / 2.0 + 350.0, y0 + pitch * i as f32 - 11.0 + dy);
-                assert_eq!(menu_hit(p, n, true), Some(i));
-            }
-        }
-        assert_eq!(pause_hit(Vec2::new(SCREEN_W / 2.0, 535.0), true), Some(1));
+        assert_eq!(menu_hit(Vec2::new(2.0, 2.0), n), None);
     }
 }

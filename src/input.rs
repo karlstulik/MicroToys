@@ -153,14 +153,13 @@ pub struct Merged {
 }
 
 impl Merged {
-    /// Rebuild the merged input from this frame's keyboard, gamepads and touch controls. `racing` picks the
+    /// Rebuild the merged input from this frame's keyboard and gamepads. `racing` picks the
     /// driving layout for the pads (held buttons); otherwise they navigate menus (single presses).
     pub fn update<'a>(
         &mut self,
         real: &ButtonInput<KeyCode>,
         pads: impl Iterator<Item = &'a Gamepad>,
         racing: bool,
-        touch: (&HashSet<KeyCode>, &[KeyCode]),
         binds: &Bindings,
     ) {
         self.keys.clear();
@@ -196,9 +195,6 @@ impl Merged {
                 }
             }
         }
-        // Touch controls (see `touch.rs`) hold and tap keys just like the keyboard.
-        held.extend(touch.0.iter().copied());
-        taps.extend(touch.1.iter().copied());
 
         let mut stick = IVec2::ZERO;
         for pad in pads {
@@ -290,21 +286,21 @@ mod tests {
         let mut m = Merged::default();
         let b = Bindings::default();
         real.press(KeyCode::KeyW);
-        m.update(&real, std::iter::empty(), true, (&HashSet::new(), &[]), &b);
+        m.update(&real, std::iter::empty(), true, &b);
         assert!(m.keys.pressed(KeyCode::ArrowUp));
         assert!(m.keys.just_pressed(KeyCode::ArrowUp));
         real.clear();
-        m.update(&real, std::iter::empty(), true, (&HashSet::new(), &[]), &b);
+        m.update(&real, std::iter::empty(), true, &b);
         assert!(m.keys.pressed(KeyCode::ArrowUp));
         assert!(!m.keys.just_pressed(KeyCode::ArrowUp));
         real.release(KeyCode::KeyW);
         real.clear();
-        m.update(&real, std::iter::empty(), true, (&HashSet::new(), &[]), &b);
+        m.update(&real, std::iter::empty(), true, &b);
         assert!(!m.keys.pressed(KeyCode::ArrowUp));
         // A key pressed and released within one frame is still seen as just pressed.
         real.press(KeyCode::Enter);
         real.release(KeyCode::Enter);
-        m.update(&real, std::iter::empty(), false, (&HashSet::new(), &[]), &b);
+        m.update(&real, std::iter::empty(), false, &b);
         assert!(m.keys.just_pressed(KeyCode::Enter));
         assert!(!m.keys.pressed(KeyCode::Enter));
     }
@@ -315,28 +311,27 @@ mod tests {
         b.set(0, 0, KeyCode::KeyZ); // player 1 gas on Z
         let mut real = ButtonInput::default();
         let mut m = Merged::default();
-        let none = (&HashSet::new(), &[][..]);
         real.press(KeyCode::KeyZ);
-        m.update(&real, std::iter::empty(), true, none, &b);
+        m.update(&real, std::iter::empty(), true, &b);
         assert!(m.keys.pressed(KeyCode::ArrowUp) && m.keys.just_pressed(KeyCode::ArrowUp));
         // The old player 1 gas key no longer drives, but player 2's W still does.
         real.release(KeyCode::KeyZ);
         real.press(KeyCode::ArrowUp);
-        m.update(&real, std::iter::empty(), true, none, &b);
+        m.update(&real, std::iter::empty(), true, &b);
         assert!(!m.keys.pressed(KeyCode::ArrowUp));
         real.press(KeyCode::KeyW);
-        m.update(&real, std::iter::empty(), true, none, &b);
+        m.update(&real, std::iter::empty(), true, &b);
         assert!(m.keys.pressed(KeyCode::ArrowUp));
         real.release(KeyCode::KeyW);
         // Untouched actions keep their keys.
         real.press(KeyCode::KeyA);
-        m.update(&real, std::iter::empty(), true, none, &b);
+        m.update(&real, std::iter::empty(), true, &b);
         assert!(m.keys.pressed(KeyCode::ArrowLeft));
         // Menus ignore the bindings.
         real.release(KeyCode::ArrowUp);
         real.release(KeyCode::KeyA);
         real.press(KeyCode::KeyZ);
-        m.update(&real, std::iter::empty(), false, none, &b);
+        m.update(&real, std::iter::empty(), false, &b);
         assert!(!m.keys.pressed(KeyCode::ArrowUp));
     }
 

@@ -330,25 +330,6 @@ impl Game {
                         col: WHITE,
                     });
                 }
-                Page::Touch => {
-                    out.push(Hud::CenterAt {
-                        s: "Touch".into(),
-                        y: 380.0,
-                        size: 36.0,
-                        col: YELLOW,
-                    });
-                    for (i, s) in [STICK_HINTS[self.touch_stick], STEER_HINTS[self.touch_steer]]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        out.push(Hud::CenterAt {
-                            s: s.into(),
-                            y: 700.0 + 34.0 * i as f32,
-                            size: 22.0,
-                            col: WHITE,
-                        });
-                    }
-                }
                 Page::Graphics => {
                     out.push(Hud::CenterAt {
                         s: "Graphics".into(),
@@ -356,16 +337,12 @@ impl Game {
                         size: 36.0,
                         col: YELLOW,
                     });
-                    // Keyboard hint; on touch the bigger buttons sit where it would be.
-                    if !self.touch {
-                        out.push(Hud::CenterAt {
-                            s: "Left / Right to change. Tyre tracks: pixels of driving (0 = none)"
-                                .into(),
-                            y: 800.0,
-                            size: 22.0,
-                            col: WHITE,
-                        });
-                    }
+                    out.push(Hud::CenterAt {
+                        s: "Left / Right to change. Tyre tracks: pixels of driving (0 = none)".into(),
+                        y: 800.0,
+                        size: 22.0,
+                        col: WHITE,
+                    });
                 }
                 Page::Difficulty => out.push(Hud::CenterAt {
                     s: "Difficulty".into(),
@@ -380,15 +357,13 @@ impl Game {
                         size: 36.0,
                         col: YELLOW,
                     });
-                    if !self.touch {
-                        out.push(Hud::CenterAt {
-                            s: "Split screen: Player 1 arrows, Right Shift nitro   Player 2 WASD, Left Shift nitro"
-                                .into(),
-                            y: 730.0,
-                            size: 22.0,
-                            col: WHITE,
-                        });
-                    }
+                    out.push(Hud::CenterAt {
+                        s: "Split screen: Player 1 arrows, Right Shift nitro   Player 2 WASD, Left Shift nitro"
+                            .into(),
+                        y: 730.0,
+                        size: 22.0,
+                        col: WHITE,
+                    });
                     if !self.net_msg.is_empty() {
                         out.push(Hud::CenterAt {
                             s: self.net_msg.clone(),
@@ -458,14 +433,9 @@ impl Game {
                 }
                 Page::Main => {}
             }
-            let (y0, pitch, size) = menu_layout(items.len(), self.touch);
+            let (y0, pitch, size) = menu_layout(items.len());
             for (i, item) in items.iter().enumerate() {
                 let y = y0 + pitch * i as f32;
-                // Long lists (key bindings) are packed too tight for button boxes.
-                if self.touch && pitch >= 60.0 {
-                    out.push(touch_button(item, y, size, pitch, i == sel));
-                    continue;
-                }
                 let (s, col) = if i == sel {
                     (format!("> {} <", item), WHITE)
                 } else {
@@ -484,13 +454,8 @@ impl Game {
                 size: 90.0,
                 col: YELLOW,
             });
-            let items = pause_items(self.touch);
             for (i, label) in ["Resume", "Options", "Quit to main menu"].iter().enumerate() {
-                let (y, size) = items[i];
-                if self.touch {
-                    out.push(touch_button(label, y, size, TOUCH_PITCH, i == self.pause_sel));
-                    continue;
-                }
+                let (y, size) = PAUSE_ITEMS[i];
                 let (s, col) = if i == self.pause_sel {
                     (format!("> {} <", label), WHITE)
                 } else {
@@ -498,18 +463,16 @@ impl Game {
                 };
                 out.push(Hud::CenterAt { s, y, size, col });
             }
-            if !self.touch {
-                out.push(Hud::CenterAt {
-                    s: "Up/Down or mouse: choose   Enter/click: select   Esc: resume".into(),
-                    y: 640.0,
-                    size: 20.0,
-                    col: LIGHTGRAY,
-                });
-            }
+            out.push(Hud::CenterAt {
+                s: "Up/Down or mouse: choose   Enter/click: select   Esc: resume".into(),
+                y: 640.0,
+                size: 20.0,
+                col: LIGHTGRAY,
+            });
             if self.mode == Mode::Career {
                 out.push(Hud::CenterAt {
                     s: "Career progress is saved after every race".into(),
-                    y: if self.touch { 710.0 } else { 600.0 },
+                    y: 600.0,
                     size: 22.0,
                     col: LIGHTGRAY,
                 });
@@ -868,28 +831,6 @@ impl Game {
 /// A colour scaled towards black.
 fn shade(c: Color, k: f32) -> Color {
     Color::new(c.r * k, c.g * k, c.b * k, 1.0)
-}
-
-/// A menu entry drawn as a big rounded button (touch), centred on the text baseline `y` of a row
-/// `pitch` tall; the selected one is brighter with a white border.
-fn touch_button(s: &str, y: f32, size: f32, pitch: f32, selected: bool) -> Hud {
-    let (w, h) = (700.0, pitch - 12.0);
-    let (fill, border, col) = if selected {
-        (Color::new(0.30, 0.34, 0.45, 0.95), (WHITE, 3.0), WHITE)
-    } else {
-        (Color::new(0.12, 0.14, 0.2, 0.85), (LIGHTGRAY, 2.0), LIGHTGRAY)
-    };
-    Hud::Rect {
-        x: (SCREEN_W - w) / 2.0,
-        y: y - size * 0.25 - h / 2.0,
-        w,
-        h,
-        fill,
-        border: Some(border),
-        radius: 16.0,
-        align: 0,
-        lines: vec![(s.to_string(), size, col)],
-    }
 }
 
 /// A box with no text.

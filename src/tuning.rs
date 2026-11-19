@@ -353,7 +353,6 @@ pub fn apply_text(text: &str) -> Vec<String> {
 /// Loads `tuning.txt` (if any) and then `MICROTOYS_TUNE`. Call once at start-up.
 pub fn init() {
     let mut unknown = Vec::new();
-    #[cfg(not(target_arch = "wasm32"))]
     if let Ok(text) = std::fs::read_to_string(FILE) {
         unknown.extend(apply_text(&text));
     }
@@ -370,22 +369,18 @@ pub fn init() {
 }
 
 /// Saves the changed values to `tuning.txt` (written via a tmp file + rename; removes the file
-/// when everything is at its default). No-op in the browser.
+/// when everything is at its default).
 pub fn save() -> std::io::Result<()> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let text = overrides_text();
-        if text.is_empty() {
-            return match std::fs::remove_file(FILE) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            };
-        }
-        let tmp = format!("{FILE}.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, FILE)?;
+    let text = overrides_text();
+    if text.is_empty() {
+        return match std::fs::remove_file(FILE) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
     }
-    Ok(())
+    let tmp = format!("{FILE}.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, FILE)
 }
 
 #[cfg(test)]

@@ -158,12 +158,10 @@ pub enum Page {
     Display,
     /// Options > Graphics: settings for slower computers.
     Graphics,
-    /// Options > Controls: hub with the Keyboard and (touch devices only) Touch pages.
+    /// Options > Controls: hub (currently just the Keyboard page).
     Controls,
     /// Options > Controls > Keyboard: key bindings.
     Keyboard,
-    /// Options > Controls > Touch (touch devices only): joystick and steering style.
-    Touch,
     /// Quick play: choose how hard the rivals are.
     Difficulty,
     /// Multiplayer: the ways to play with a friend.
@@ -223,13 +221,6 @@ pub struct Game {
     pub cup_msg: Vec<String>,
     /// Chosen display mode (index into DISPLAY_MODES), applied to the window by `game_update`.
     pub display: usize,
-    /// Touch joystick style (index into `STICK_STYLES`): 0 floating, 1 fixed.
-    pub touch_stick: usize,
-    /// Touch steering style (index into `STEER_STYLES`): 0 wheel, 1 direction.
-    pub touch_steer: usize,
-    /// Touch controls are in use: shows Options > Controls. Off in a desktop browser until a
-    /// finger touches the screen (see `touch::touch_device`).
-    pub touch: bool,
     /// How far tyre tracks are remembered, in pixels of driving per car (Options > Graphics).
     pub track_dist: u32,
     /// Anti-aliasing level (index into `AA_MODES`: off, 2x, 4x), applied to the cameras by `game_update`.
@@ -386,19 +377,7 @@ impl Game {
                 "Controls".into(),
                 "Back".into(),
             ],
-            Page::Controls => {
-                let mut v: Vec<String> = vec!["Keyboard".into()];
-                if self.touch {
-                    v.push("Touch".into());
-                }
-                v.push("Back".into());
-                v
-            }
-            Page::Touch => vec![
-                format!("Joystick: {}", STICK_STYLES[self.touch_stick]),
-                format!("Steering: {}", STEER_STYLES[self.touch_steer]),
-                "Back".into(),
-            ],
+            Page::Controls => vec!["Keyboard".into(), "Back".into()],
             Page::Graphics => vec![
                 if self.auto_quality {
                     format!("Preset: Auto ({})", PRESETS[self.auto_level])
@@ -478,9 +457,6 @@ impl Game {
             cup_sel: 0,
             cup_msg: vec![],
             display: 0,
-            touch_stick: 0,
-            touch_steer: 0,
-            touch: crate::touch::touch_device(),
             track_dist: TRACK_DIST_DEFAULT,
             aa: 0,
             effects: 0,
@@ -742,7 +718,7 @@ impl Game {
                 self.type_address(keys);
             }
             // The mouse highlights the item under it; a click chooses it.
-            if let Some(i) = self.pointer().and_then(|p| menu_hit(p, n, self.touch)) {
+            if let Some(i) = self.pointer().and_then(|p| menu_hit(p, n)) {
                 sel = i;
                 chosen |= self.click;
             }
@@ -789,10 +765,6 @@ impl Game {
                     Page::Keyboard => {
                         self.page = Page::Controls;
                         sel = 0;
-                    }
-                    Page::Touch => {
-                        self.page = Page::Controls;
-                        sel = 1;
                     }
                     Page::Difficulty => {
                         self.page = Page::Main;
@@ -848,10 +820,6 @@ impl Game {
                         self.page = Page::Keyboard;
                         self.menu = Some(0);
                     }
-                    1 if self.touch => {
-                        self.page = Page::Touch;
-                        self.menu = Some(0);
-                    }
                     _ => {
                         self.page = Page::Options;
                         self.menu = Some(2);
@@ -868,16 +836,6 @@ impl Game {
                     } else {
                         self.page = Page::Controls;
                         self.menu = Some(0);
-                    }
-                }
-                Page::Touch => {
-                    if sel == 0 {
-                        self.touch_stick = (self.touch_stick + 1) % STICK_STYLES.len();
-                    } else if sel == 1 {
-                        self.touch_steer = (self.touch_steer + 1) % STEER_STYLES.len();
-                    } else {
-                        self.page = Page::Controls;
-                        self.menu = Some(1);
                     }
                 }
                 Page::Graphics => {
@@ -1007,10 +965,10 @@ impl Game {
         }
     }
 
-    /// Start automatic graphics from the platform's usual level (phones and tablets lighter).
+    /// Start automatic graphics from the heaviest preset.
     fn start_auto(&mut self) {
         self.auto_quality = true;
-        self.auto_level = if self.touch { 1 } else { 0 };
+        self.auto_level = 0;
         self.perf_warm = 0.0;
         self.perf_time = 0.0;
         self.perf_frames = 0;
@@ -1310,7 +1268,7 @@ impl Game {
             }
             let mut chosen = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
             if let Some(p) = self.pointer() {
-                if let Some(i) = pause_hit(p, self.touch) {
+                if let Some(i) = pause_hit(p) {
                     self.pause_sel = i;
                     chosen |= self.click;
                 }

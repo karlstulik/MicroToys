@@ -98,8 +98,7 @@ pub const POINTS: [u32; 4] = [10, 6, 3, 1];
 
 const SAVE_FILE: &str = "career.sav";
 
-/// Where the save text lives: a file next to the game, or the browser's `localStorage` on the web.
-#[cfg(not(target_arch = "wasm32"))]
+/// Where the save text lives: a file next to the game.
 mod store {
     use super::SAVE_FILE;
 
@@ -113,25 +112,6 @@ mod store {
         let tmp = format!("{SAVE_FILE}.tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, SAVE_FILE)
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod store {
-    use super::SAVE_FILE;
-
-    fn storage() -> Option<web_sys::Storage> {
-        web_sys::window()?.local_storage().ok()?
-    }
-
-    pub fn read() -> Option<String> {
-        storage()?.get_item(SAVE_FILE).ok()?
-    }
-
-    pub fn write(text: &str) -> std::io::Result<()> {
-        storage()
-            .and_then(|s| s.set_item(SAVE_FILE, text).ok())
-            .ok_or_else(|| std::io::Error::other("localStorage is not available"))
     }
 }
 

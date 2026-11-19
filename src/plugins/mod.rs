@@ -11,7 +11,6 @@ mod logic;
 mod minimap;
 mod scene;
 mod showroom;
-mod touch;
 #[cfg(feature = "tuner")]
 mod tuner;
 mod window;
@@ -53,7 +52,6 @@ impl PluginGroup for MicroToysPlugins {
             .add(showroom::ShowroomPlugin)
             .add(hud::HudPlugin)
             .add(minimap::MinimapPlugin)
-            .add(touch::TouchPlugin)
             .add(audio::AudioPlugin)
             .add(debug::DebugPlugin);
         // Second window with live tuning sliders (`cargo tune`).

@@ -351,18 +351,12 @@ fn fit_view(
     // On a tall (portrait) window the base view fits the map's width, which shows the whole map
     // far too small; while racing, zoom in until the view is as tall as the map, then follow the car.
     let portrait = a < 1.0;
-    // On a touch device the title screen's demo race is followed too (zoomed in), instead of
-    // showing the whole map tiny behind the menu.
-    let title_follow = !racing && on_track && game.touch;
     let fit = if portrait { (vh / SCREEN_H).max(1.0) } else { 1.0 };
     let want = if racing {
         game.zoom * fit
-    } else if title_follow {
-        fit.max(1.6)
     } else {
         1.0
     };
-    let racing = racing || title_follow;
     game.view_zoom += (want - game.view_zoom) * (1.0 - (-5.0 * time.delta_secs()).exp());
     let zoom = game.view_zoom.max(1.0);
     let home = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
