@@ -661,6 +661,10 @@ pub struct Car {
     /// side up across it. Eased towards the road under the wheels so the car tilts smoothly.
     pub pitch: f32,
     pub roll: f32,
+    /// Extra tip from stones and kerbs under the wheels (same units as `pitch` / `roll`). Only
+    /// drawn: the physics ground has no stones, so this never changes how the car drives.
+    pub rock_pitch: f32,
+    pub rock_roll: f32,
     /// The road segment the car is on (see `Track::follow`); None until first placed.
     pub seg: Option<usize>,
     /// AI driver skill, 0 (easy) ..= 1 (expert). Sets pace, steering sharpness and nitro use.
@@ -753,6 +757,8 @@ impl Car {
             wall_rub: 0.0,
             pitch: 0.0,
             roll: 0.0,
+            rock_pitch: 0.0,
+            rock_roll: 0.0,
             seg: None,
             skill: 1.0,
             personality: Personality::Steady,
@@ -1120,6 +1126,23 @@ impl Car {
         let k = 1.0 - (-rate * dt).exp();
         self.pitch += (target_pitch - self.pitch) * k;
         self.roll += (target_roll - self.roll) * k;
+
+        // Climbing over stones: each wheel rides up on whatever is under it, so the body tips
+        // nose-up, tail-up or onto one side as the wheels roll on and off a rock. Quick to follow
+        // (a wheel climbs a stone in a few frames) but eased so it does not flicker.
+        let (rock_pitch, rock_roll) = if self.air {
+            (0.0, 0.0)
+        } else {
+            let s = |l: f32, w: f32| track.stone_height(self.pos + fwd * l + side * w);
+            let (fl, fr, bl, br) = (s(9.0, -7.0), s(9.0, 7.0), s(-9.0, -7.0), s(-9.0, 7.0));
+            (
+                (((fl + fr) - (bl + br)) / 36.0).clamp(-0.45, 0.45),
+                (((fr + br) - (fl + bl)) / 28.0).clamp(-0.35, 0.35),
+            )
+        };
+        let k = 1.0 - (-30.0 * dt).exp();
+        self.rock_pitch += (rock_pitch - self.rock_pitch) * k;
+        self.rock_roll += (rock_roll - self.rock_roll) * k;
 
         self.suspension(dt, track, was_air, vz_before, speed_before, angle_before);
 
@@ -1604,8 +1627,11 @@ impl Car {
         ];
         // The car is a rigid model: one frame (forward, across, up) tipped by the car's pitch and
         // roll, so every part tilts together instead of the body being stretched to fit the road.
-        let f3 = vec3(fwd.x, fwd.y, self.pitch).normalize();
-        let up = f3.cross(vec3(side.x, side.y, self.roll)).normalize();
+        // (Stones under the wheels add their own tip on top of the road's slope.)
+        let f3 = vec3(fwd.x, fwd.y, self.pitch + self.rock_pitch).normalize();
+        let up = f3
+            .cross(vec3(side.x, side.y, self.roll + self.rock_roll))
+            .normalize();
         let s3 = up.cross(f3);
         let base = self.z.max(ground(self.pos));
         let origin = vec3(self.pos.x, self.pos.y, base);
