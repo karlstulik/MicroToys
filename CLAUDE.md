@@ -9,6 +9,9 @@ cargo run --release          # play
 cargo dev                    # fast iteration: `run --features dev` (Bevy dynamically linked; not for release)
 cargo tune -- puddles        # `run --features dev,bench`: small window, infinite eastbound strip (sliding window, tiled dirt), ramping sliders (see `src/bench.rs`, `src/track/bench.rs`)
 cargo tune -- 42 mud_patches # optional seed before feature name; aliases: mud, jump, crest, ...
+cargo build-release          # compile the play build (`build --release`)
+cargo build-dev              # compile the fast-iteration build (`build --features dev`)
+cargo build-tune             # compile the feature bench (`build --features dev,bench`)
 cargo test                   # unit tests (car, career, gfx, input, net, track, tuning, ui)
 cargo clippy                 # main.rs allows too_many_arguments / needless_range_loop on purpose
 cargo cmds                   # cheat sheet of the commands above (`xtask`; `cargo help` is reserved)

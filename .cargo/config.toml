@@ -3,5 +3,9 @@
 dev = "run --features dev"
 # Run with the live tuning window (see src/tuning.rs).
 tune = "run --features dev,bench"
+# Compile the same three builds without launching the game.
+build-release = "build --release"
+build-dev = "build --features dev"
+build-tune = "build --features dev,bench"
 # Project cheat sheet (see xtask/). `cargo help` is reserved by Cargo.
 cmds = "run --quiet -p xtask --"

@@ -10,9 +10,10 @@ resolver = "2"
 
 [features]
 # Fast dev iteration: link Bevy as a DLL. Use `cargo dev` (see .cargo/config.toml). Not for release
-# builds, which would need bevy_dylib shipped next to the exe.
+# builds, which would need bevy_dylib shipped next to the exe. `cargo build-dev` compiles it.
 dev = ["bevy/dynamic_linking"]
 # In-game feature ramp bench with egui overlay. Use `cargo tune -- <feature>`.
+# `cargo build-tune` compiles it.
 bench = ["dep:bevy_egui"]
 
 [dependencies]

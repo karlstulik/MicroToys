@@ -120,6 +120,9 @@ MicroToys
   cargo dev                       fast iteration (Bevy linked as a DLL)
   cargo run -- <seed>             fixed map; also -- --seed <seed>
   cargo tune -- [feature]          feature bench; pick another in the features window (cargo tune -- 42 mud)
+  cargo build-release             compile the play build
+  cargo build-dev                 compile the fast-iteration build
+  cargo build-tune                compile the feature bench
   cargo test                      unit tests
   cargo clippy                    lints
   cargo cmds                      this list
@@ -191,6 +194,14 @@ mod tests {
                 text.contains(&format!("cargo tune -- {name}")),
                 "help text missing {name}"
             );
+        }
+    }
+
+    #[test]
+    fn lists_compile_commands() {
+        let text = help();
+        for cmd in ["cargo build-release", "cargo build-dev", "cargo build-tune"] {
+            assert!(text.contains(cmd), "help text missing {cmd}");
         }
     }
 }
