@@ -309,6 +309,15 @@ fn card_frame() -> Frame {
         .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(55, 58, 68)))
 }
 
+/// Inset strip that groups − / value / + (and reset) under one label.
+fn control_strip() -> Frame {
+    Frame::new()
+        .fill(egui::Color32::from_rgb(32, 35, 42))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(Margin::symmetric(8, 6))
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(50, 54, 64)))
+}
+
 fn section_title(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).strong().color(ACCENT).size(13.0));
     ui.add_space(4.0);
@@ -636,7 +645,7 @@ fn map_section(ui: &mut egui::Ui, st: &mut TunerState, now: f32, track: bool) {
         for (e, name) in names.iter().enumerate() {
             let (lo, hi) = ranges.get(e).copied().unwrap_or((0, 60));
             let help = spec::element_help(name);
-            let want = count_row(ui, name, help, st.map.count(e), actual.get(e).copied().unwrap_or(0), lo, hi);
+            let want = count_row(ui, name, help, st.map.count(e), actual.get(e).copied().unwrap_or(0), lo, hi, false);
             st.map.set_count(e, want);
         }
         ui.add_space(8.0);
@@ -675,11 +684,46 @@ fn map_section(ui: &mut egui::Ui, st: &mut TunerState, now: f32, track: bool) {
             continue;
         }
         let (lo, hi) = spec::FEATURE_RANGES[f];
-        let want = count_row(ui, name, spec::FEATURE_HELP[f], st.map.feature(f), feats.get(f).copied().unwrap_or(0), lo, hi);
-        st.map.set_feature(f, want);
-        // The settings that shape a feature open as a drop-down right under its counter.
-        for group in feature_groups(f) {
-            group_rows(ui, st, group, f);
+        let groups = feature_groups(f);
+        let put = |st: &mut TunerState, want: Option<usize>| st.map.set_feature(f, want);
+        if groups.is_empty() {
+            let want = count_row(
+                ui,
+                name,
+                spec::FEATURE_HELP[f],
+                st.map.feature(f),
+                feats.get(f).copied().unwrap_or(0),
+                lo,
+                hi,
+                false,
+            );
+            put(st, want);
+        } else {
+            card_frame().show(ui, |ui| {
+                let want = count_row(
+                    ui,
+                    name,
+                    spec::FEATURE_HELP[f],
+                    st.map.feature(f),
+                    feats.get(f).copied().unwrap_or(0),
+                    lo,
+                    hi,
+                    true,
+                );
+                put(st, want);
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Sliders for this feature")
+                        .small()
+                        .italics()
+                        .color(egui::Color32::from_gray(140)),
+                );
+                ui.add_space(4.0);
+                for group in groups {
+                    group_rows(ui, st, group, f);
+                }
+            });
+            ui.add_space(6.0);
         }
     }
     if shapes && st.map.wants_counts() {
@@ -730,7 +774,7 @@ fn group_rows(ui: &mut egui::Ui, st: &mut TunerState, group: &str, salt: usize) 
     let head = egui::CollapsingHeader::new(egui::RichText::new(format!("{group} settings")).strong())
         .id_salt((group, salt))
         .default_open(matches!(group, "Bridge crossing" | "Jump crossing"));
-    card_frame().show(ui, |ui| {
+    control_strip().show(ui, |ui| {
         head.show(ui, |ui| {
             if idx.len() >= 2 {
                 ui.checkbox(&mut st.keep_ratio, "Keep the proportions when changing one value")
@@ -789,6 +833,7 @@ fn group_rows(ui: &mut egui::Ui, st: &mut TunerState, group: &str, salt: usize) 
             }
         });
     });
+    ui.add_space(4.0);
 }
 
 /// The rows of value group `path` and, nested to any depth, every group below it (`path/child`,
@@ -851,59 +896,94 @@ fn count_row(
     actual: usize,
     min: usize,
     max: usize,
+    embedded: bool,
 ) -> Option<usize> {
     let before = want.unwrap_or(actual).clamp(min, max);
     let mut n = before;
     let mut cleared = false;
     let requested = want.is_some();
-    Frame::new()
-        .fill(if requested {
-            egui::Color32::from_rgb(44, 48, 58)
-        } else {
-            egui::Color32::TRANSPARENT
-        })
+    let mut shell = Frame::new()
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(8, 4))
-        .show(ui, |ui| {
+        .inner_margin(Margin::symmetric(10, 8));
+    if embedded {
+        shell = shell.fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE);
+    } else {
+        shell = shell
+            .fill(if requested {
+                egui::Color32::from_rgb(44, 48, 58)
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .stroke(egui::Stroke::new(
+                1.0,
+                if requested {
+                    STAGED.gamma_multiply(0.45)
+                } else {
+                    egui::Color32::from_rgb(48, 52, 60)
+                },
+            ));
+    }
+    shell.show(ui, |ui| {
             ui.horizontal(|ui| {
-            cleared = ui
-                .add_enabled(
-                    requested,
-                    egui::Button::new(egui::RichText::new("R").small()).corner_radius(CornerRadius::same(4)),
-                )
-                .on_hover_text("Back to random")
-                .clicked();
-            if ui
-                .add(egui::Button::new("−").min_size(egui::vec2(22.0, 22.0)))
-                .on_hover_text("Decrease")
-                .clicked()
-            {
-                n = n.saturating_sub(1).max(min);
-            }
-            ui.add(egui::DragValue::new(&mut n).range(min..=max));
-            if ui
-                .add(egui::Button::new("+").min_size(egui::vec2(22.0, 22.0)))
-                .on_hover_text("Increase")
-                .clicked()
-            {
-                n = (n + 1).min(max);
-            }
-            ui.label(egui::RichText::new(name).strong());
-            info(ui, help);
-            ui.label(
-                egui::RichText::new(format!("{min}–{max}"))
-                    .small()
-                    .color(egui::Color32::from_gray(120)),
-            );
-            if requested && n != actual {
-                ui.label(
-                    egui::RichText::new(format!("map has {actual}"))
-                        .italics()
-                        .color(STAGED),
-                );
-            }
+                if requested {
+                    ui.label(egui::RichText::new("•").color(STAGED).strong());
+                }
+                ui.label(egui::RichText::new(name).strong().size(13.0));
+                info(ui, help);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if requested && n != actual {
+                        ui.label(
+                            egui::RichText::new(format!("on map: {actual}"))
+                                .small()
+                                .italics()
+                                .color(STAGED),
+                        );
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("allowed {min}–{max}"))
+                            .small()
+                            .color(egui::Color32::from_gray(120)),
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            control_strip().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    cleared = ui
+                        .add_enabled(
+                            requested,
+                            egui::Button::new(egui::RichText::new("R").small()).corner_radius(CornerRadius::same(4)),
+                        )
+                        .on_hover_text("Back to random")
+                        .clicked();
+                    if ui
+                        .add(egui::Button::new("−").min_size(egui::vec2(26.0, 26.0)))
+                        .on_hover_text("Decrease")
+                        .clicked()
+                    {
+                        n = n.saturating_sub(1).max(min);
+                    }
+                    ui.add(
+                        egui::DragValue::new(&mut n)
+                            .range(min..=max)
+                            .speed(0.2)
+                            .min_decimals(0)
+                            .max_decimals(0),
+                    );
+                    if ui
+                        .add(egui::Button::new("+").min_size(egui::vec2(26.0, 26.0)))
+                        .on_hover_text("Increase")
+                        .clicked()
+                    {
+                        n = (n + 1).min(max);
+                    }
+                });
             });
         });
+    if !embedded {
+        ui.add_space(4.0);
+    }
     if cleared {
         None
     } else if n != before {
@@ -942,53 +1022,85 @@ fn row(ui: &mut egui::Ui, i: usize, draft: &mut Option<f32>, live: bool) {
     Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(8, 6))
+        .inner_margin(Margin::symmetric(10, 8))
+        .stroke(egui::Stroke::new(
+            1.0,
+            if staged {
+                STAGED.gamma_multiply(0.45)
+            } else {
+                egui::Color32::from_rgb(48, 52, 60)
+            },
+        ))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 if staged {
                     ui.label(egui::RichText::new("•").color(STAGED).strong());
-                } else {
-                    ui.add_space(8.0);
                 }
-                let reset = ui.add_enabled(
-                    v != d.default,
-                    egui::Button::new(egui::RichText::new("R").small()).corner_radius(CornerRadius::same(4)),
-                );
-                if reset.on_hover_text(format!("Default {:?}", d.default)).clicked() {
-                    new = Some(d.default);
-                }
-                let step = step_for(d);
-                if ui
-                    .add(egui::Button::new("−").min_size(egui::vec2(22.0, 22.0)))
-                    .on_hover_text(format!("−{step}"))
-                    .clicked()
-                {
-                    new = Some(v - step);
-                }
-                if ui
-                    .add(egui::Button::new("+").min_size(egui::vec2(22.0, 22.0)))
-                    .on_hover_text(format!("+{step}"))
-                    .clicked()
-                {
-                    new = Some(v + step);
-                }
-                let mut label = egui::RichText::new(d.label).strong();
+                let mut title = egui::RichText::new(d.label).strong().size(13.0);
                 if d.rebuild {
-                    label = label.color(WARN);
+                    title = title.color(WARN);
                 }
-                ui.label(label);
-                if d.rebuild {
-                    ui.label(
-                        egui::RichText::new("rebuilds map")
-                            .small()
-                            .italics()
-                            .color(egui::Color32::from_gray(130)),
-                    );
-                }
+                ui.label(title);
+                info(ui, tuning::help(d.name));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    info(ui, tuning::help(d.name));
+                    ui.label(
+                        egui::RichText::new(format!("{:.4}", v))
+                            .monospace()
+                            .color(egui::Color32::from_gray(200)),
+                    );
+                    if d.rebuild {
+                        ui.label(
+                            egui::RichText::new("rebuilds map")
+                                .small()
+                                .italics()
+                                .color(egui::Color32::from_gray(130)),
+                        );
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("{:.3} .. {:.3}", d.min, d.max))
+                            .small()
+                            .color(egui::Color32::from_gray(120)),
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            control_strip().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let reset = ui.add_enabled(
+                        v != d.default,
+                        egui::Button::new(egui::RichText::new("R").small()).corner_radius(CornerRadius::same(4)),
+                    );
+                    if reset.on_hover_text(format!("Default {:?}", d.default)).clicked() {
+                        new = Some(d.default);
+                    }
+                    let step = step_for(d);
                     if ui
-                        .add(egui::Slider::new(&mut v, d.min..=d.max))
+                        .add(egui::Button::new("−").min_size(egui::vec2(26.0, 26.0)))
+                        .on_hover_text(format!("−{step}"))
+                        .clicked()
+                    {
+                        new = Some(v - step);
+                    }
+                    let slider_w = (ui.available_width() - 40.0).max(120.0);
+                    if ui
+                        .add_sized(
+                            [slider_w, 20.0],
+                            egui::Slider::new(&mut v, d.min..=d.max).show_value(false),
+                        )
+                        .changed()
+                    {
+                        new = Some(v);
+                    }
+                    if ui
+                        .add(egui::Button::new("+").min_size(egui::vec2(26.0, 26.0)))
+                        .on_hover_text(format!("+{step}"))
+                        .clicked()
+                    {
+                        new = Some(v + step);
+                    }
+                    if ui
+                        .add(egui::DragValue::new(&mut v).range(d.min..=d.max).speed(step * 0.1))
                         .changed()
                     {
                         new = Some(v);
@@ -996,6 +1108,7 @@ fn row(ui: &mut egui::Ui, i: usize, draft: &mut Option<f32>, live: bool) {
                 });
             });
         });
+    ui.add_space(4.0);
     if let Some(n) = new {
         let n = n.clamp(d.min, d.max);
         if live {
