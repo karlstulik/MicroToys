@@ -80,6 +80,11 @@ fn feature_groups(f: usize) -> &'static [&'static str] {
     }
 }
 
+/// The crossing features (bridge, jump ramp, flat), shown on the Track tab's "Road shape" part.
+fn is_crossing(f: usize) -> bool {
+    matches!(f, spec::BRIDGES..=spec::FLATS)
+}
+
 /// Every value group attached to a track feature (`track` true) or a landscape feature.
 fn attached_groups(track: bool) -> Vec<&'static str> {
     (0..spec::FEATURES.len())
@@ -449,6 +454,8 @@ fn map_section(ui: &mut egui::Ui, st: &mut TunerState, now: f32, track: bool) {
             let want = count_row(ui, name, help, st.map.count(e), actual.get(e).copied().unwrap_or(0), lo, hi);
             st.map.set_count(e, want);
         }
+        ui.separator();
+        ui.label("Crossings (where the figure-8 passes over itself)");
     }
     if items {
         ui.label(if track {
@@ -458,7 +465,14 @@ fn map_section(ui: &mut egui::Ui, st: &mut TunerState, now: f32, track: bool) {
         });
     }
     for (f, name) in spec::FEATURES.iter().enumerate() {
-        if !items || spec::feature_on_track(f) != track {
+        // The crossings (bridge, jump ramp, flat) are part of the road's shape, so they sit
+        // under the road shape counters; everything else under its own part.
+        let show = if is_crossing(f) {
+            shapes
+        } else {
+            items && spec::feature_on_track(f) == track
+        };
+        if !show {
             continue;
         }
         let (lo, hi) = spec::FEATURE_RANGES[f];
