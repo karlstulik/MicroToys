@@ -395,7 +395,8 @@ pub(super) fn build_road_meshes(
             let p = l.c + l.dir * a + side * b;
             let (_, seg, t) = road.nearest(p);
             let hgt = l.height_at(p);
-            (vec3(p.x, p.y, road.lerp_h(seg, t) + hgt + 0.4), 0.0f32)
+            let other = road.lump_h(p) - hgt;
+            (vec3(p.x, p.y, road.lerp_h(seg, t) + other + hgt + 0.4), 0.0f32)
         };
         for w in along.windows(2) {
             for bi in 0..ACROSS {
@@ -414,25 +415,30 @@ pub(super) fn build_road_meshes(
         }
     }
 
-    // Mud mounds: each patch of thick mud is a real dome of polygons, rings of quads out from
-    // the middle, textured with the (dark mud) road and lit by the slope.
+    // Mud bowls: each patch is a dip in the road, rings of quads from the deep middle to the rim.
     const RINGS: usize = 12;
     const SEGS: usize = 36;
-    for u in road.mud.iter() {
+    for (k, u) in road.mud.iter().enumerate() {
         let side = vec2(-u.dir.y, u.dir.x);
+        let other_heaps = |p: Vec2| road.lump_h(p) - road.mud_h(p);
         let vert = |ring: usize, s: usize| {
             let (r, a) = (
                 ring as f32 / RINGS as f32,
                 s as f32 * std::f32::consts::TAU / SEGS as f32,
             );
-            let p = u.c + u.dir * (a.cos() * u.rx * r) + side * (a.sin() * u.ry * r);
+            let wob = if ring == 0 {
+                1.0
+            } else {
+                0.90 + 0.20 * hash01(k * 41 + s, 9)
+            };
+            let p = u.c + u.dir * (a.cos() * u.rx * r * wob) + side * (a.sin() * u.ry * r * wob);
             let (_, seg, t) = road.nearest(p);
-            vec3(p.x, p.y, road.lerp_h(seg, t) + road.lump_h(p) + 0.4)
+            let h = road.lerp_h(seg, t) + other_heaps(p) + u.mud_bowl_at(p) + 0.4;
+            vec3(p.x, p.y, h)
         };
         for ring in 0..RINGS {
             for s in 0..SEGS {
                 let s2 = (s + 1) % SEGS;
-                // Lit by the slope exactly like the road top, so the mound is the road's colour.
                 let shade = |n: Vec3| lighting(vec3(-n.x, -n.y, n.z.abs()));
                 if ring == 0 {
                     let q = [vert(0, 0), vert(1, s), vert(1, s2)];
@@ -450,26 +456,72 @@ pub(super) fn build_road_meshes(
                 }
             }
         }
+        // Soupy patches: liquid mud filling the bowl, a little higher in the deep centre.
+        if u.firm < 0.5 && u.depth > 0.15 {
+            let pool_z = |pt: Vec2| {
+                let (_, seg, t) = road.nearest(pt);
+                let d2 = Road::puddle_d2(u, pt);
+                let fill = 0.12 * u.depth * shoal(d2);
+                road.lerp_h(seg, t) + other_heaps(pt) + u.mud_bowl_at(pt) + 0.41 + fill
+            };
+            let ring: Vec<Vec3> = (0..14)
+                .map(|v| {
+                    let a = v as f32 * std::f32::consts::TAU / 14.0;
+                    let wob = 0.86 + 0.28 * hash01(k * 31 + v, 7);
+                    let pt = u.c
+                        + u.dir * (a.cos() * u.rx * wob * 0.9)
+                        + side * (a.sin() * u.ry * wob * 0.9);
+                    vec3(pt.x, pt.y, pool_z(pt))
+                })
+                .collect();
+            let dp = 0.35 + 0.65 * u.depth * (1.0 - u.firm);
+            let target = (0.88 * dp).min(0.95);
+            let per = 1.0 - (1.0 - target).powf(0.25);
+            let layer = Color::new(0.24, 0.15, 0.08, per);
+            let shrunk = |s: f32, dz: f32| -> Vec<Vec3> {
+                ring
+                    .iter()
+                    .map(|pt| {
+                        vec3(
+                            u.c.x + (pt.x - u.c.x) * s,
+                            u.c.y + (pt.y - u.c.y) * s,
+                            pt.z + dz,
+                        )
+                    })
+                    .collect()
+            };
+            water.poly(&ring, layer);
+            water.poly(&shrunk(0.75, 0.02), layer);
+            water.poly(&shrunk(0.5, 0.04), layer);
+            water.poly(
+                &shrunk(0.4, 0.06),
+                Color::new(0.38, 0.26, 0.14, 0.35 * dp),
+            );
+        }
     }
 
-    // Puddles: a wobbly pool lying flat on the road.
+    // Puddles: wobbly pools that follow the road surface (including lumps and humps).
     for (k, u) in road.puddles.iter().enumerate() {
         let side = vec2(-u.dir.y, u.dir.x);
+        let surface_z = |pt: Vec2| {
+            let (_, seg, t) = road.nearest(pt);
+            road.lerp_h(seg, t) + road.lump_h(pt) + 0.41
+        };
         let ring: Vec<Vec3> = (0..14)
             .map(|v| {
                 let a = v as f32 * std::f32::consts::TAU / 14.0;
-                let wob = 0.88 + 0.24 * hash01(k * 31 + v, 7);
-                let p = u.c + u.dir * (a.cos() * u.rx * wob) + side * (a.sin() * u.ry * wob);
-                vec3(p.x, p.y, u.z)
+                let wob = 0.86 + 0.28 * hash01(k * 31 + v, 7);
+                let pt = u.c + u.dir * (a.cos() * u.rx * wob) + side * (a.sin() * u.ry * wob);
+                vec3(pt.x, pt.y, surface_z(pt))
             })
             .collect();
         // Each liquid has its own colour and opacity: clean water is clear and bright, dirty
         // water murky brown, mud thick and dark, ice a pale glassy sheet.
         let col = match u.kind {
-            Liquid::Clear => Color::new(th.water.0 + 0.1, th.water.1 + 0.12, th.water.2 + 0.1, 0.6),
-            Liquid::Dirty => Color::new(0.45, 0.35, 0.22, 0.86),
+            Liquid::Clear => Color::new(th.water.0 + 0.12, th.water.1 + 0.14, th.water.2 + 0.12, 0.62),
+            Liquid::Dirty => Color::new(0.48, 0.36, 0.24, 0.88),
             Liquid::Mud => Color::new(0.26, 0.17, 0.09, 0.96),
-            Liquid::Ice => Color::new(0.74, 0.88, 0.97, 0.92),
+            Liquid::Ice => Color::new(0.78, 0.9, 0.98, 0.94),
         };
         // Depth: a shallow film lets the road show through; the pool also shoals towards its
         // rim, so it is drawn as nested rings whose opacity builds up towards the middle (the
@@ -509,10 +561,10 @@ pub(super) fn build_road_meshes(
         }
         // A lighter patch gives the surface a sheen (for ice a frosty centre, for mud a wet gloss).
         let (shine, shrink) = match u.kind {
-            Liquid::Clear => (Color::new(0.85, 0.95, 1.0, 0.3 * dp), 0.5),
-            Liquid::Dirty => (Color::new(0.62, 0.5, 0.34, 0.3 * dp), 0.5),
+            Liquid::Clear => (Color::new(0.88, 0.96, 1.0, 0.38 * dp), 0.48),
+            Liquid::Dirty => (Color::new(0.65, 0.52, 0.36, 0.32 * dp), 0.5),
             Liquid::Mud => (Color::new(0.42, 0.29, 0.17, 0.4 * dp), 0.45),
-            Liquid::Ice => (Color::new(0.95, 0.99, 1.0, 0.55), 0.6),
+            Liquid::Ice => (Color::new(0.96, 0.99, 1.0, 0.58), 0.58),
         };
         water.poly(&shrunk(shrink, 0.12), shine);
         // Cracks across a frozen puddle.
@@ -525,7 +577,10 @@ pub(super) fn build_road_meshes(
                 let p1 = u.c + (u.dir * c * u.rx + side * s * u.ry) * l;
                 let n = vec2(-(p1 - p0).y, (p1 - p0).x).normalize_or_zero() * w;
                 let q = [p0 + n, p1 + n, p1 - n, p0 - n];
-                let crack: Vec<Vec3> = q.iter().map(|p| vec3(p.x, p.y, u.z + 0.15)).collect();
+                let crack: Vec<Vec3> = q
+                    .iter()
+                    .map(|p| vec3(p.x, p.y, surface_z(*p) + 0.15))
+                    .collect();
                 water.poly(&crack, Color::new(0.98, 1.0, 1.0, 0.6));
             }
         }
@@ -537,7 +592,7 @@ pub(super) fn build_road_meshes(
     let rock = if th.paved { (128, 126, 124) } else { th.rocks };
     for s in road.stones.iter() {
         let (_, seg, t) = road.nearest(s.c);
-        let z = road.lerp_h(seg, t);
+        let z = road.lerp_h(seg, t) + road.lump_h(s.c) + 0.15;
         let tone = 0.8 + 0.4 * hash01(s.seed, 11);
         let base = Color::new(
             (rock.0 as f32 / 255.0 * tone).min(1.0),

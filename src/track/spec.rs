@@ -100,7 +100,7 @@ pub const FEATURE_HELP: [&str; 24] = [
     "Rows of dirt mounds to drive over, on long straight dirt stretches.",
     "Dense fields of mounds spread across the whole road width (they count as chains too).",
     "Pools of water, ice or muddy water lying on loose surfaces.",
-    "Wide patches of thick, slow mud with raised humps.",
+    "Wide bowls of thick, slow mud sunk below the road.",
     "Straights where the whole road rises and falls over a row of rounded mounds.",
     "Stretches of road that climb gradually and drop away abruptly, launching fast cars.",
     "Pebbles and rocks lying on the road surface.",

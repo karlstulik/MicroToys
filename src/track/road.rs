@@ -121,9 +121,9 @@ pub(super) struct Puddle {
     pub(super) rx: f32,
     pub(super) ry: f32,
     pub(super) z: f32,
-    /// Peak height of the dome of earth a mud patch heaps up (0 for water).
+    /// How deep the mud bowl is carved below the road (0 for water puddles).
     pub(super) hump: f32,
-    /// Number of crests of a wavy mound along the road (0 = a single smooth dome).
+    /// Washboard troughs along the patch (0 = one smooth bowl).
     pub(super) waves: f32,
     /// What fills it.
     pub(super) kind: Liquid,
@@ -134,6 +134,30 @@ pub(super) struct Puddle {
     /// crust that hardly slows a car.
     pub(super) firm: f32,
 }
+
+impl Puddle {
+    /// Road height offset for this mud bowl at `p` (negative in the dip, 0 outside).
+    pub(super) fn mud_bowl_at(&self, p: Vec2) -> f32 {
+        if self.kind != Liquid::Mud || self.hump <= 0.0 {
+            return 0.0;
+        }
+        let d2 = Road::puddle_d2(self, p);
+        if d2 >= 1.0 {
+            return 0.0;
+        }
+        // Rim flush with the road, deepest in the middle.
+        let bowl = 0.5 * (1.0 - (d2.sqrt() * std::f32::consts::PI).cos());
+        let mut dip = self.hump * bowl;
+        if self.waves > 0.0 {
+            let a = (p - self.c).dot(self.dir) / self.rx;
+            let crest = 0.5 + 0.5 * (a * self.waves * std::f32::consts::PI).cos();
+            dip *= 0.45 + 0.55 * (1.0 - crest);
+        }
+        let crust = 1.0 - 0.85 * self.firm;
+        -dip * crust
+    }
+}
+
 /// A loose stone lying on the road: small ones are common, big ones scarce. Purely scenery.
 pub(super) struct Stone {
     pub(super) c: Vec2,
@@ -340,7 +364,7 @@ impl Road {
     pub(super) fn mud_firm(&self, p: Vec2) -> f32 {
         self.mud
             .iter()
-            .filter(|u| u.waves <= 0.0 && Self::puddle_d2(u, p) < 1.0)
+            .filter(|u| Self::puddle_d2(u, p) < 1.0)
             .map(|u| u.firm)
             .fold(0.0, f32::max)
     }
@@ -350,7 +374,6 @@ impl Road {
     pub(super) fn mud_firm_at(&self, p: Vec2) -> f32 {
         self.mud
             .iter()
-            .filter(|u| u.waves <= 0.0)
             .map(|u| {
                 (
                     ((1.5 - Self::puddle_d2(u, p)) / 0.5).clamp(0.0, 1.0),
@@ -365,7 +388,6 @@ impl Road {
     pub(super) fn mud_near(&self, p: Vec2) -> f32 {
         self.mud
             .iter()
-            .filter(|u| u.waves <= 0.0)
             .map(|u| ((4.0 - Self::puddle_d2(u, p)) / 3.0).clamp(0.0, 1.0))
             .fold(0.0, f32::max)
     }
@@ -374,7 +396,7 @@ impl Road {
     pub(super) fn mud_liquidity(&self, p: Vec2) -> f32 {
         self.mud
             .iter()
-            .filter(|u| u.waves <= 0.0 && Self::puddle_d2(u, p) < 1.0)
+            .filter(|u| Self::puddle_d2(u, p) < 1.0)
             .map(|u| {
                 let t = ((1.2 - Self::puddle_d2(u, p)) / 0.6).clamp(0.0, 1.0);
                 u.depth * t
@@ -389,10 +411,9 @@ impl Road {
 
     /// True if `p` is in a patch of mud.
     pub(super) fn in_mud(&self, p: Vec2) -> bool {
-        // Wavy mounds are only bumps to drive over: they neither slow cars nor get avoided.
         self.mud
             .iter()
-            .any(|u| u.waves <= 0.0 && Self::puddle_d2(u, p) < 1.0)
+            .any(|u| Self::puddle_d2(u, p) < 1.0)
     }
 
     /// Sideways position of the racing line at sample `i`: the road's centre on straights,
@@ -413,7 +434,6 @@ impl Road {
     pub(super) fn mud_at(&self, p: Vec2) -> f32 {
         self.mud
             .iter()
-            .filter(|u| u.waves <= 0.0) // wavy mounds keep the plain road colour
             .map(|u| ((1.5 - Self::puddle_d2(u, p)) / 0.5).clamp(0.0, 1.0))
             .fold(0.0, f32::max)
     }
@@ -425,6 +445,15 @@ impl Road {
             .filter(|u| u.kind != Liquid::Ice)
             .map(|u| ((4.0 - Self::puddle_d2(u, p)) / 3.0).clamp(0.0, 1.0))
             .fold(0.0, f32::max)
+    }
+
+    /// 0..1 how much a frozen puddle covers `p` (for the painted ice sheet).
+    pub(super) fn ice_at(&self, p: Vec2) -> f32 {
+        self.puddles
+            .iter()
+            .filter(|u| u.kind == Liquid::Ice)
+            .map(|u| ((1.5 - Self::puddle_d2(u, p)) / 0.5).clamp(0.0, 1.0))
+            .fold(0.0f32, f32::max)
     }
 
     /// Closest point on segment `i`: (distance, t along the segment).
@@ -478,6 +507,14 @@ impl Road {
         self.lumps.iter().map(|l| l.height_at(p)).sum::<f32>() + self.mud_h(p)
     }
 
+    /// 0..1 how strongly a dirt lump tints the road here (compacted earth on the heap).
+    pub(super) fn lump_stain_at(&self, p: Vec2) -> f32 {
+        self.lumps
+            .iter()
+            .map(|l| (l.height_at(p) / l.h.max(1.0)).clamp(0.0, 1.0))
+            .fold(0.0f32, f32::max)
+    }
+
     /// Height of the stones lying at `p` (0 on clear road), plus the raised kerbs. Cars are
     /// jolted by this, not lifted: it is kept out of `lump_h` so these never act as ramps.
     pub(super) fn stone_h(&self, p: Vec2) -> f32 {
@@ -500,30 +537,15 @@ impl Road {
         KERB_H * k.abs().min(1.0) * kerb_profile(s)
     }
 
-    /// True if `p` is on a dirt lump or a mud hump (anything that heaps the road up to be jumped).
+    /// True if `p` is on a dirt lump (mud bowls are dips, not launch ramps).
     pub(super) fn on_lump(&self, p: Vec2) -> bool {
-        self.lump_h(p) > 1.0
+        let dirt: f32 = self.lumps.iter().map(|l| l.height_at(p)).sum();
+        dirt > 1.0
     }
 
-    /// Height of the domes of mud heaped on the road at `p`.
+    /// Height offset of mud bowls carved into the road at `p` (negative in a dip).
     pub(super) fn mud_h(&self, p: Vec2) -> f32 {
-        self.mud
-            .iter()
-            .map(|u| {
-                let d2 = Self::puddle_d2(u, p);
-                if d2 >= 1.0 {
-                    return 0.0;
-                }
-                let dome = 0.5 * (1.0 + (d2.sqrt() * std::f32::consts::PI).cos());
-                if u.waves <= 0.0 {
-                    return u.hump * dome;
-                }
-                // Wavy mound: a row of crests following one another along the road.
-                let a = (p - u.c).dot(u.dir) / u.rx;
-                let ripple = 0.5 + 0.5 * (a * u.waves * std::f32::consts::PI).cos();
-                u.hump * dome * (0.2 + 0.8 * ripple)
-            })
-            .sum()
+        self.mud.iter().map(|u| u.mud_bowl_at(p)).sum()
     }
 
     pub(super) fn lerp_h(&self, i: usize, t: f32) -> f32 {
@@ -1229,19 +1251,16 @@ pub(super) fn build_road(
         let reach = (hw[i] - 3.0 - ry).max(0.0);
         let off = (rand::gen_range(-0.3f32, 0.3) * hw[i]).clamp(-reach, reach);
         let tangent = vec2(nrm[i].y, -nrm[i].x);
-        let rx = rand::gen_range(52.0, 110.0) * crate::tuning::mud_size(); // long, flowing mounds along the road
-        let hump = rand::gen_range(14.0, 24.0) * crate::tuning::mud_hump();
+        let mut rx = rand::gen_range(52.0, 110.0) * crate::tuning::mud_size();
+        let hump = rand::gen_range(12.0, 22.0) * crate::tuning::mud_hump();
         let waves = if rand::gen_range(0, 2) == 0 {
             0.0
         } else {
             rand::gen_range(2, 5) as f32
         };
-        // Wavy mounds are lower and stretched out along the road.
-        let (rx, hump) = if waves > 0.0 {
-            (rx * 1.35, hump * 0.75)
-        } else {
-            (rx, hump)
-        };
+        if waves > 0.0 {
+            rx *= 1.35;
+        }
         // About a third of the patches are only a shallow film or hard-baked mud: low and flat.
         let firm = if rand::gen_range(0, 10) < 7 {
             rand::gen_range(0.6f32, 1.0)

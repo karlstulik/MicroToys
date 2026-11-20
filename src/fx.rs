@@ -465,7 +465,7 @@ impl Fx {
                     self.old.push(Mark {
                         a,
                         b,
-                        // Follow the lumps and mud humps heaped on the road, not just the road.
+                        // Follow lumps and mud bowls on the road, not just the flat ribbon.
                         za: track.height_on(a, i) + 0.7,
                         zb: track.height_on(b, j) + 0.7,
                         col: track_colour(surf, alpha),
@@ -895,7 +895,7 @@ impl Fx {
                 } else {
                     (surf, sink_depth(surf))
                 };
-                // On top of a heaped hump of mud or dirt the ground is firm: hardly any sinking.
+                // On a dirt lump the ground is firm: hardly any sinking (mud bowls are the opposite).
                 let on_hump = (track.lump_height(car.pos) / 6.0).clamp(0.0, 1.0);
                 depth *= 1.0 - 0.9 * on_hump;
                 if track.in_puddle(car.pos) {

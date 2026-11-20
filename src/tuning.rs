@@ -92,7 +92,7 @@ tunables! {
     puddle_size, "Puddle size", "Puddles", 1.0, 0.5, 2.5, true;
     puddle_depth, "Puddle depth", "Puddles", 1.0, 0.0, 2.0, true;
     mud_size, "Mud patch size", "Mud", 1.0, 0.5, 2.0, true;
-    mud_hump, "Mud hump height", "Mud", 1.0, 0.0, 2.0, true;
+    mud_hump, "Mud bowl depth", "Mud", 1.0, 0.0, 2.0, true;
     stone_size, "Stone size", "Stones", 1.0, 0.5, 3.0, true;
     rolling_height, "Rolling road height", "Rolling road", 1.0, 0.0, 3.0, true;
     rolling_length, "Rolling road mound length", "Rolling road", 1.0, 0.6, 2.0, true;
@@ -133,8 +133,8 @@ pub fn help(name: &str) -> &'static str {
         "launch_max_vz" => "Absolute cap on the upward take-off speed from a ramp (px/s).",
         "slow_launch_bonus" => "Extra launch for slow cars so they still jump; fades out towards top speed.",
         "gap_landing_keep" => "Share of its speed a car keeps if it misses the landing ramp and drops into the trench.",
-        "lump_boost" => "How much of a dirt lump's or mud hump's rise the car keeps when it leaves it.",
-        "lump_max_vz" => "Cap on the upward take-off speed from a lump or hump (px/s).",
+        "lump_boost" => "How much of a dirt lump's rise the car keeps when it leaves it.",
+        "lump_max_vz" => "Cap on the upward take-off speed from a dirt lump (px/s).",
         "crest_keep" => "Share of an ordinary hill's rise the car carries over its crest.",
         "crest_max_vz" => "Cap on the upward take-off speed from an ordinary crest (px/s).",
         "takeoff_min_vz" => "Upward road speed below which a rise is just a bump and the car stays on the ground (px/s).",
@@ -150,7 +150,7 @@ pub fn help(name: &str) -> &'static str {
         "puddle_size" => "Size of puddles (1 = usual).",
         "puddle_depth" => "How deep puddles are (1 = usual, 0 = only thin films).",
         "mud_size" => "Size of mud patches (1 = usual).",
-        "mud_hump" => "Height of the humps mud heaps up (1 = usual, 0 = flat).",
+        "mud_hump" => "Depth of mud bowls carved into the road (1 = usual, 0 = flat).",
         "stone_size" => "Size of the stones on the road (1 = usual).",
         "rolling_height" => "How tall the rolling-road mounds are (1 = usual, 0 = flat).",
         "rolling_length" => "How long each rolling-road mound is (1 = usual).",

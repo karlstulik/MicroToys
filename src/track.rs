@@ -826,7 +826,7 @@ impl Track {
         self.road.lift[i] > 0.0
     }
 
-    /// True if `p` is on a dirt lump or mud hump, which launch cars like a small ramp.
+    /// True if `p` is on a dirt lump, which can launch cars like a small ramp.
     pub fn on_lump(&self, p: Vec2) -> bool {
         self.road.on_lump(p)
     }
@@ -924,7 +924,7 @@ impl Track {
             .collect()
     }
 
-    /// Height (pixels) of the lumps and mud humps heaped on the road at `p` (0 on flat road).
+    /// Road height from dirt lumps and mud bowls at `p` (negative in a mud dip).
     pub fn lump_height(&self, p: Vec2) -> f32 {
         self.road.lump_h(p)
     }

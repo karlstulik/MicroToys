@@ -1095,7 +1095,7 @@ impl Car {
                 // Rolling stretches have their own launch settings (under Rolling road).
                 (rise * crate::tuning::rolling_keep()).min(crate::tuning::rolling_max_vz())
             } else if track.on_lump(self.pos) {
-                // Dirt lumps and mud humps act as small ramps.
+                // Dirt lumps act as small ramps.
                 (rise * crate::tuning::lump_boost())
                     .min(crate::tuning::lump_max_vz())
                     .min(self.speed.max(0.0) * crate::tuning::launch_vz_per_speed())

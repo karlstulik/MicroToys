@@ -8,10 +8,10 @@ Reference images grouped by artifact type. Keep this list in sync whenever a scr
 | --- | --- |
 | Bumpy road | [bumpy-road.png](bumpy-road.png) |
 | Dirt lumps | [dirt-lumps.png](dirt-lumps.png) |
-| Mud hump (dome) | [mud-hump-dome.png](mud-hump-dome.png) |
-| Mud hump (wavy) | [mud-hump-wavy.png](mud-hump-wavy.png) |
-| Puddles | missing |
-| Mud patches | missing |
+| Mud hump (dome, legacy) | [mud-hump-dome.png](mud-hump-dome.png) |
+| Mud hump (wavy, legacy) | [mud-hump-wavy.png](mud-hump-wavy.png) |
+| Puddles | [puddles.png](puddles.png) |
+| Mud patches | [mud-patches.png](mud-patches.png) |
 | Ice patches (snow) | seen in [theme-snow.png](theme-snow.png) (no dedicated shot) |
 
 ## Crossings (`MICROTOYS_CROSS`)

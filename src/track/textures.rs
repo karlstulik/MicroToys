@@ -39,79 +39,110 @@ pub(super) fn road_pattern(s: Surface, variant: usize) -> Pixels {
     match s {
         Surface::Dirt => {
             let sp = spots(6);
-            paint(|x, y| match variant {
-                1 if near_spot(&sp, x, y, 1) => rgb((190, 150, 100), 6), // pebbles
-                2 if (x + y) % 11 < 2 => rgb((115, 78, 44), 6),          // ruts
-                _ => rgb((150, 105, 60), 9),
+            paint(|x, y| {
+                let grain = ((x as f32 * 0.41 + y as f32 * 0.29).sin() * 6.0) as i32;
+                match variant {
+                    1 if near_spot(&sp, x, y, 1) => rgb((175, 130, 88), 5),
+                    2 if (x + y) % 11 < 2 => rgb((108, 74, 42), 5),
+                    _ if near_spot(&sp, x, y, 3) => rgb((128, 88, 52), 4),
+                    _ => rgb((142 + grain, 98 + grain, 58 + grain / 2), 8),
+                }
             })
         }
         Surface::Sand => paint(|x, y| {
             let ripple =
                 ((x as f32 * 0.35 + y as f32 * 0.5 + variant as f32 * 2.0).sin() * 10.0) as i32;
+            let cross =
+                ((x as f32 * 0.62 - y as f32 * 0.18 + variant as f32).sin() * 6.0) as i32;
             if variant == 2 && (x * 7 + y * 13) % 29 == 0 {
-                rgb((170, 140, 80), 4)
+                rgb((188, 152, 92), 4)
+            } else if (x + y * 2) % 23 == 0 {
+                rgb((198, 168, 108), 3) // wind streak
             } else {
-                rgb((214 + ripple, 190 + ripple, 120 + ripple), 5)
+                rgb((210 + ripple + cross / 2, 182 + ripple, 114 + cross), 6)
             }
         }),
         Surface::Mud => {
-            let sp = spots(3);
+            let sp = spots(4);
             paint(|x, y| {
-                if variant > 0 && near_spot(&sp, x, y, 3 + variant as i32) {
-                    rgb((55, 38, 28), 4) // puddle
+                let ripple = ((x as f32 * 0.22 + y as f32 * 0.31).sin() * 8.0) as i32;
+                if near_spot(&sp, x, y, 2 + variant as i32) {
+                    rgb((42, 28, 20), 3) // wet pocket
+                } else if (x * 5 + y * 7) % 19 < 2 {
+                    rgb((68, 44, 28), 4) // rut
                 } else {
-                    rgb((95, 66, 42), 8)
+                    rgb((88 + ripple, 58 + ripple, 36 + ripple / 2), 7)
                 }
             })
         }
         Surface::Snow => {
             let sp = spots(5);
-            paint(|x, y| match variant {
-                1 if near_spot(&sp, x, y, 2) => rgb((196, 212, 232), 4), // icy patches
-                2 if (x * 3 + y * 5) % 17 == 0 => rgb((170, 184, 205), 4), // tyre scuffs
-                _ => rgb((232, 238, 246), 5),
+            paint(|x, y| {
+                let drift = ((x as f32 * 0.2 + y as f32 * 0.44).sin() * 5.0) as i32;
+                match variant {
+                    1 if near_spot(&sp, x, y, 2) => rgb((196, 212, 232), 4),
+                    2 if (x * 3 + y * 5) % 17 == 0 => rgb((162, 176, 198), 4),
+                    _ if (x * 11 + y * 7) % 53 == 0 => rgb((248, 252, 255), 2), // sparkle
+                    _ => rgb((228 + drift, 234 + drift, 242 + drift), 5),
+                }
             })
         }
         Surface::SnowDirt => {
             let sp = spots(7);
-            paint(|x, y| match variant {
-                1 if near_spot(&sp, x, y, 1) => rgb((150, 105, 60), 6), // dirt poking through
-                2 if (x + y) % 11 < 2 => rgb((170, 150, 135), 6),       // slushy ruts
-                _ if near_spot(&sp, x, y, 3) => rgb((196, 178, 160), 6), // thin snow over dirt
-                _ => rgb((224, 228, 236), 5),
+            paint(|x, y| {
+                let thaw = ((x as f32 * 0.33 + y as f32 * 0.27).sin() * 7.0) as i32;
+                match variant {
+                    1 if near_spot(&sp, x, y, 1) => rgb((142, 100, 62), 5),
+                    2 if (x + y) % 11 < 2 => rgb((162, 142, 126), 6),
+                    _ if near_spot(&sp, x, y, 3) => rgb((188, 170, 152), 6),
+                    _ => rgb((218 + thaw, 220 + thaw, 228 + thaw / 2), 6),
+                }
             })
         }
         Surface::Slush => {
-            let sp = spots(3);
+            let sp = spots(4);
             paint(|x, y| {
+                let ripple = ((x as f32 * 0.4 + y as f32 * 0.55).sin() * 8.0) as i32;
                 if variant > 0 && near_spot(&sp, x, y, 3 + variant as i32) {
-                    rgb((120, 108, 98), 4) // dirty meltwater
+                    rgb((108, 98, 88), 4)
+                } else if (x + y) % 13 < 2 {
+                    rgb((148, 140, 132), 5) // tyre groove
                 } else {
-                    rgb((176, 170, 166), 8)
+                    rgb((168 + ripple, 162 + ripple, 156 + ripple), 7)
                 }
             })
         }
         Surface::Ice => paint(|x, y| {
-            let crack = variant == 1 && ((x as i32 - y as i32 * 2 + 20).rem_euclid(37) == 0);
+            let crack = (x as i32 - y as i32 * 2 + 20).rem_euclid(37) == 0
+                || (variant == 1 && x == y && y > 8);
             let glaze = variant == 2 && x > 6 && x < 24 && y > 8 && y < 22;
+            let frost = (x * 5 + y * 3) % 41 == 0;
             if crack {
-                rgb((225, 238, 250), 3)
+                rgb((232, 244, 252), 3)
             } else if glaze {
-                rgb((150, 185, 215), 3)
+                rgb((140, 178, 212), 3)
+            } else if frost {
+                rgb((198, 220, 238), 2)
             } else {
-                rgb((172, 200, 224), 5)
+                rgb((165, 194, 218), 5)
             }
         }),
         Surface::Asphalt => paint(|x, y| {
             let crack = variant == 1
                 && ((x as i32 - y as i32 * 2 + 20).rem_euclid(37) == 0 || x == y && y > 10);
             let patch = variant == 2 && x > 6 && x < 24 && y > 8 && y < 22;
+            let oil = variant == 0 && (x * 3 + y * 5) % 47 == 0;
+            let agg = (x * 7 + y * 11) % 31 == 0;
             if crack {
-                rgb((40, 40, 46), 3)
+                rgb((36, 36, 42), 3)
             } else if patch {
-                rgb((70, 70, 78), 3)
+                rgb((66, 66, 74), 3)
+            } else if oil {
+                rgb((52, 50, 44), 2)
+            } else if agg {
+                rgb((98, 98, 104), 2)
             } else {
-                rgb((84, 84, 92), 5)
+                rgb((80, 80, 88), 5)
             }
         }),
     }
@@ -485,40 +516,121 @@ pub(super) fn paint_map(
                         c = scale_px(c, 0.7 + 0.5 * hash01(gy, gx));
                     }
                     // Fine grain and broad blotches so the surface does not look tiled.
-                    let blotch = 0.93 + 0.1 * value_noise(p / 44.0, 3);
+                    let n_road = value_noise(p / 44.0, 3);
+                    let blotch = 0.93 + 0.1 * n_road;
                     c = scale_px(c, blotch * (0.96 + 0.06 * hash01(gx, gy)));
                     // Darker edges where the road meets the barriers.
                     let edge = ((signed.abs() - (hwl - 8.0)) / 8.0).clamp(0.0, 1.0);
                     c = scale_px(c, 1.0 - 0.25 * edge);
-                    // Thick mud patches: dark, lumpy and glossy in places.
+                    // Worn twin ruts on soft surfaces (mud paints its own below).
+                    if is_rutted(surface) && surface != Surface::Mud {
+                        let rut = (-signed.abs() + hwl * 0.32).abs();
+                        if rut < 6.0 && noise > 0.18 {
+                            c = scale_px(c, 0.87 + 0.07 * value_noise(p / 9.0, 22));
+                        }
+                    }
+                    // Compact, darker earth on dirt lumps.
+                    let lump = road.lump_stain_at(p);
+                    if lump > 0.0 {
+                        c = mix_px(c, rgb((98, 68, 42), 5), lump * 0.5);
+                        if lump > 0.35 {
+                            c = scale_px(c, 0.92 + 0.05 * hash01(gx / 2, gy / 2));
+                        }
+                    }
+                    // Extra break-up by surface type so each reads at a glance.
+                    match surface {
+                        Surface::Dirt => {
+                            let clod = value_noise(p / 19.0, 14);
+                            if clod > 0.68 {
+                                c = mix_px(c, rgb((118, 82, 50), 4), 0.22);
+                            }
+                        }
+                        Surface::Sand => {
+                            let drift = value_noise(p / 26.0, 18);
+                            c = scale_px(c, 0.94 + 0.1 * drift);
+                            if drift > 0.75 {
+                                c = mix_px(c, rgb((230, 200, 130), 3), 0.18);
+                            }
+                        }
+                        Surface::Snow | Surface::SnowDirt => {
+                            let pack = value_noise(p / 21.0, 27);
+                            if pack < 0.35 {
+                                c = mix_px(c, rgb((205, 212, 224), 4), 0.2);
+                            }
+                        }
+                        Surface::Slush => {
+                            let melt = value_noise(p / 15.0, 31);
+                            c = mix_px(c, rgb((140, 132, 124), 4), melt * 0.25);
+                        }
+                        Surface::Ice => {
+                            let glaze = (value_noise(p / 8.0, 35) - 0.4).max(0.0);
+                            c = mix_px(c, [210, 232, 248, 255], glaze * 0.35);
+                        }
+                        Surface::Asphalt => {
+                            if value_noise(p / 12.0, 19) > 0.82 {
+                                c = scale_px(c, 0.92);
+                            }
+                            let oil = value_noise(p / 28.0, 44);
+                            if oil > 0.88 {
+                                c = mix_px(c, rgb((48, 46, 40), 2), 0.15);
+                            }
+                        }
+                        _ => {}
+                    }
+                    // Thick mud patches: wet soupy centres, baked rims, tyre ruts and clods.
                     let mudy = road.mud_at(p);
                     if mudy > 0.0 {
-                        let lump = hash01(gx / 3, gy / 3);
-                        let dark = if lump < 0.15 {
-                            [70, 48, 32, 255]
-                        } else {
-                            rgb((118, 84, 54), 6)
-                        };
-                        // Shallow or hard mud is a paler, sun-baked crust cracked into plates.
                         let firm = road.mud_firm_at(p);
-                        let crust = if (gx % 7 == 0 || gy % 6 == 0) && hash01(gx / 2, gy / 2) < 0.7
-                        {
-                            rgb((104, 76, 52), 5) // cracks
+                        let liq = road.mud_liquidity(p);
+                        let n_fine = value_noise(p / 11.0, 41);
+                        let n_coarse = value_noise(p / 28.0, 52);
+                        let wet = (1.0 - firm) * (0.25 + 0.75 * liq);
+                        let mut mud_col = if wet > 0.55 {
+                            mix_px(rgb((38, 24, 14), 4), rgb((58, 38, 22), 5), n_fine)
+                        } else if firm > 0.5 {
+                            if value_noise(p / 7.0, 63) > 0.72 {
+                                rgb((118, 88, 58), 4)
+                            } else {
+                                rgb((168, 132, 92), 7)
+                            }
                         } else {
-                            rgb((158, 122, 86), 7)
+                            rgb((82, 54, 34), 6)
                         };
-                        let dark = mix_px(dark, crust, firm);
-                        c = mix_px(c, dark, (0.92 - 0.2 * firm) * mudy);
+                        if n_coarse > 0.78 {
+                            mud_col = mix_px(mud_col, rgb((48, 32, 22), 3), 0.55);
+                        } else if n_coarse < 0.22 {
+                            mud_col = mix_px(mud_col, rgb((108, 82, 56), 4), 0.35);
+                        }
+                        let rut = (-signed.abs() + hwl * 0.32).abs();
+                        if rut < 5.5 && noise > 0.25 {
+                            mud_col = scale_px(mud_col, 0.82 + 0.08 * n_fine);
+                        }
+                        if wet > 0.35 {
+                            let sheen =
+                                (value_noise(p / 6.0, 71) - 0.5).max(0.0) * 2.0 * wet;
+                            mud_col = mix_px(mud_col, [72, 52, 36, 255], sheen * 0.45);
+                        }
+                        let edge_soft = mudy * (0.88 + 0.12 * value_noise(p / 16.0, 88));
+                        c = mix_px(c, mud_col, edge_soft);
                     }
-                    // Wet, dark road under and around puddles.
+                    // Wet ring around puddles: dark centre, murky pools, bright meniscus at rim.
                     let wet = road.wetness(p);
                     if wet > 0.0 {
-                        let ragged = 0.75 + 0.25 * hash01(gx / 3, gy / 3);
-                        c = mix_px(
-                            scale_px(c, 1.0 - 0.45 * wet * ragged),
-                            [30, 42, 60, 255],
-                            0.18 * wet,
-                        );
+                        let ragged = 0.68 + 0.32 * value_noise(p / 14.0, 33);
+                        let depth = road.puddle_depth(p);
+                        let murk = depth * (1.0 - value_noise(p / 8.0, 44) * 0.5);
+                        c = scale_px(c, 1.0 - 0.4 * wet * ragged);
+                        c = mix_px(c, [38, 48, 64, 255], 0.16 * wet * (1.0 - murk * 0.4));
+                        c = mix_px(c, [58, 44, 30, 255], 0.14 * wet * murk);
+                        if wet < 0.4 && wet > 0.04 {
+                            let rim = (1.0 - wet / 0.4) * 0.12;
+                            c = mix_px(c, [175, 190, 208, 255], rim);
+                        }
+                    }
+                    let ice = road.ice_at(p);
+                    if ice > 0.0 {
+                        let glaze = 0.4 + 0.35 * value_noise(p / 7.0, 51);
+                        c = mix_px(c, [205, 222, 240, 255], ice * glaze);
                     }
                 }
                 c
