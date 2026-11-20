@@ -84,8 +84,8 @@ tunables! {
     bridge_slope, "Bridge approach gradient", "Bridge crossing/Approach", 0.242, BRIDGE_MIN_SLOPE, BRIDGE_MAX_SLOPE, true;
     bridge_deck, "Bridge deck length", "Bridge crossing/Deck", 136.0, 136.0, 284.0, true;
     mound_h_max, "Tallest dirt lump", "Dirt mounds/Size", 26.0, 0.0, 60.0, true;
-    lump_boost, "Lump launch boost", "Dirt mounds/Launch", 1.8, 0.5, 4.0, false;
-    lump_max_vz, "Lump max launch speed", "Dirt mounds/Launch", 260.0, 0.0, 600.0, false;
+    lump_boost, "Lump launch boost", "Dirt mounds/Launch", 2.0, 0.5, 4.0, false;
+    lump_max_vz, "Lump max launch speed", "Dirt mounds/Launch", 300.0, 0.0, 600.0, false;
     crest_height, "Crest jump height", "Crest jumps/Size", 1.0, 0.3, 2.5, true;
     crest_keep, "Crest launch share", "Crest jumps/Launch", 0.5, 0.0, 2.0, false;
     crest_max_vz, "Crest max launch speed", "Crest jumps/Launch", 90.0, 0.0, 400.0, false;
