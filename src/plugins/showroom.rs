@@ -4,7 +4,7 @@
 use super::scene::unlit;
 use super::Frame;
 use crate::gfx::{Color, GMesh, WHITE};
-use crate::showroom::{showroom, ShowCam, Showroom, SHOW_POS, SHOW_TEX, SHOW_VIEW};
+use crate::showroom::{showroom, ShowCam, ShowPart, Showroom, SHOW_POS, SHOW_TEX, SHOW_VIEW};
 use crate::track;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::camera::{OrthographicProjection, Projection, RenderTarget, ScalingMode};
@@ -63,17 +63,22 @@ fn setup(
         meshes.add(GMesh::default().to_bevy()),
         meshes.add(GMesh::default().to_bevy()),
     );
+    // Spawned hidden: the mesh is empty until the showroom draws the car into it.
     commands.spawn((
         Mesh3d(opaque.clone()),
         MeshMaterial3d(mats.add(unlit(None, false, 0.0, WHITE))),
         NoFrustumCulling,
         RenderLayers::layer(1),
+        Visibility::Hidden,
+        ShowPart { alpha: false },
     ));
     commands.spawn((
         Mesh3d(alpha.clone()),
         MeshMaterial3d(mats.add(unlit(None, true, 0.0, WHITE))),
         NoFrustumCulling,
         RenderLayers::layer(1),
+        Visibility::Hidden,
+        ShowPart { alpha: true },
     ));
     commands.insert_resource(Showroom {
         image,

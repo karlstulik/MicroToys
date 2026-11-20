@@ -247,6 +247,8 @@ pub(super) struct Road {
     pub(super) lift: Vec<f32>,
     /// Samples on the climb of a road ramp (a hill built into the road on a straight).
     pub(super) crest: Vec<bool>,
+    /// Samples on a rolling stretch (the whole road rises and falls over a row of mounds).
+    pub(super) rolling: Vec<bool>,
     /// Samples inside the trench of a jump: no road surface is drawn there (the other road runs
     /// along the floor).
     pub(super) gap: Vec<bool>,
@@ -1599,6 +1601,7 @@ pub(super) fn build_road(
         pit_wall,
         lift,
         crest,
+        rolling,
         gap,
         span,
         bridge: kind == Cross::Bridge && cross.is_some() && hubs.is_some(),

@@ -29,6 +29,12 @@ pub struct Showroom {
     pub alpha: Handle<Mesh>,
 }
 
+/// Marks the showroom's car mesh entities; `alpha` is the see-through one.
+#[derive(Component)]
+pub struct ShowPart {
+    pub alpha: bool,
+}
+
 /// Spin the player's car on a turntable while the shop is open. Buying an upgrade makes it hop,
 /// spin faster and flash the floor in that upgrade's colour.
 pub fn showroom(
@@ -36,6 +42,7 @@ pub fn showroom(
     mut game: ResMut<Game>,
     show: Res<Showroom>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut parts: Query<(&ShowPart, &mut Visibility)>,
     mut cam: Query<
         (
             &mut Camera,
@@ -159,10 +166,20 @@ pub fn showroom(
         }
         car.draw_on(&|_| 0.0, opaque, alpha);
     }
-    if let Some(mut m) = meshes.get_mut(&show.opaque) {
-        opaque.write(&mut m);
+    // Bevy warns about meshes without vertices, so a part with nothing to draw stays hidden and
+    // is not written (hidden meshes are never uploaded).
+    for (part, mut vis) in &mut parts {
+        let empty = if part.alpha { alpha.idx.is_empty() } else { opaque.idx.is_empty() };
+        *vis = if empty { Visibility::Hidden } else { Visibility::Inherited };
     }
-    if let Some(mut m) = meshes.get_mut(&show.alpha) {
-        alpha.write(&mut m);
+    if !opaque.idx.is_empty() {
+        if let Some(mut m) = meshes.get_mut(&show.opaque) {
+            opaque.write(&mut m);
+        }
+    }
+    if !alpha.idx.is_empty() {
+        if let Some(mut m) = meshes.get_mut(&show.alpha) {
+            alpha.write(&mut m);
+        }
     }
 }

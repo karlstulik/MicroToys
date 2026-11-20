@@ -62,7 +62,14 @@ fn main() {
     let mut game = Game::new();
     apply_debug_start(&mut game);
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(window_plugin()))
+    // The default log filter plus one quiet spot: bevy_egui warns once at start-up when the tuner
+    // window's input is set up before winit has made its native window. It is harmless, so only
+    // that module is hidden here.
+    let logs = bevy::log::LogPlugin {
+        filter: "wgpu=error,naga=warn,bevy_egui::input=error".into(),
+        ..default()
+    };
+    app.add_plugins(DefaultPlugins.set(window_plugin()).set(logs))
         .insert_resource(game);
     #[cfg(feature = "tuner")]
     app.insert_resource(plugins::MapSeed(seed));

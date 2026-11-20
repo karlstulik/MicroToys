@@ -14,7 +14,7 @@ pub const THEME_NAMES: [&str; 5] = ["Meadow", "Racetrack", "Desert", "Snow", "Au
 
 /// Other things that appear on the road, in display order. Their counts are caps on what the road
 /// generator places (space permitting), so `0` removes the feature and a big number packs it in.
-pub const FEATURES: [&str; 23] = [
+pub const FEATURES: [&str; 24] = [
     "dirt lump chains",
     "rally fields",
     "puddles",
@@ -38,9 +38,10 @@ pub const FEATURES: [&str; 23] = [
     "bridges",
     "jump crossings",
     "flat crossings",
+    "tyre track laps",
 ];
 /// (min, max) wanted count of each of `FEATURES`.
-pub const FEATURE_RANGES: [(usize, usize); 23] = [
+pub const FEATURE_RANGES: [(usize, usize); 24] = [
     (0, 20),
     (0, 10),
     (0, 60),
@@ -64,6 +65,7 @@ pub const FEATURE_RANGES: [(usize, usize); 23] = [
     (0, 1),
     (0, 1),
     (0, 1),
+    (0, MAX_TYRE_LAPS),
 ];
 pub const LUMP_CHAINS: usize = 0;
 pub const FIELDS: usize = 1;
@@ -88,9 +90,13 @@ pub const PATCHES: usize = 19;
 pub const BRIDGES: usize = 20;
 pub const JUMPS: usize = 21;
 pub const FLATS: usize = 22;
+/// The tyre tracks the road starts with, as laps of earlier traffic (0 = a clean road).
+pub const TYRE_LAPS: usize = 23;
+/// The most laps of earlier traffic the tuner and the map spec allow.
+pub const MAX_TYRE_LAPS: usize = 8;
 
 /// One-line explanation of each of `FEATURES` (shown by the tuner's "i" button).
-pub const FEATURE_HELP: [&str; 23] = [
+pub const FEATURE_HELP: [&str; 24] = [
     "Rows of dirt mounds to drive over, on long straight dirt stretches.",
     "Dense fields of mounds spread across the whole road width (they count as chains too).",
     "Pools of water, ice or muddy water lying on loose surfaces.",
@@ -114,6 +120,7 @@ pub const FEATURE_HELP: [&str; 23] = [
     "1 puts a bridge where the circuit crosses itself: one road passes over the other.",
     "1 makes the crossing a jump: one road leaps a trench that the other runs along.",
     "1 makes the crossing a plain junction at ground level.",
+    "Laps of earlier traffic already driven into the road when a race starts (0 = a clean road). Independent of the other settings and of the tyre track distance.",
 ];
 
 /// One-line explanation of a road element (by its name in `track::element_names`).
@@ -142,7 +149,15 @@ pub const THEME_HELP: &str =
 /// Whether road feature `f` sits on the track itself (road, crossings, surfaces) as opposed to
 /// the land and scenery around it.
 pub fn feature_on_track(f: usize) -> bool {
-    matches!(f, LUMP_CHAINS..=STONES | SECTIONS | BRIDGES..=FLATS)
+    matches!(f, LUMP_CHAINS..=STONES | SECTIONS | BRIDGES..=FLATS | TYRE_LAPS)
+}
+
+/// How many laps of earlier traffic the road starts with (0 when the map does not ask). Noted
+/// for the tuner's counter, as the other features are.
+pub fn tyre_laps() -> usize {
+    let n = get().feature(TYRE_LAPS).unwrap_or(0);
+    note_feature(TYRE_LAPS, n);
+    n
 }
 
 /// Which kind of crossing the map should have.

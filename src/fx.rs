@@ -395,20 +395,22 @@ impl Fx {
     }
 
     /// Lay the tracks of earlier traffic along loose parts of the road before a race starts.
-    /// `messy` runs from 0 (a clean road: no tracks at all, then just the odd faint racing line)
-    /// to 1 (churned up by hundreds of cars: many drivers' lines crossing and wandering about,
-    /// each present for part of the lap). In between, the road is progressively more worn.
-    pub fn lay_old_tracks(&mut self, track: &Track, messy: f32) {
+    /// `laps` is how many laps were driven: 0 is a clean road (no tracks at all), 1 is one lap's
+    /// racing line, and each lap after adds another driver's line (crossing and wandering about,
+    /// each present for part of the lap). More laps wear the road further, up to the maximum.
+    pub fn lay_old_tracks(&mut self, track: &Track, laps: usize) {
         self.old.clear();
-        if messy < 0.04 {
+        if laps == 0 {
             return;
         }
+        let messy = (laps.min(crate::track::spec::MAX_TYRE_LAPS) as f32)
+            / crate::track::spec::MAX_TYRE_LAPS as f32;
         let samples = track.road_samples();
         let n = samples.len();
         if n < 8 {
             return;
         }
-        let lines = (messy * 8.0).round() as u32;
+        let lines = laps.min(crate::track::spec::MAX_TYRE_LAPS).saturating_sub(1) as u32;
         for k in 0..=lines {
             let racing = k == 0;
             let r = |_: u32| rand::gen_range(0.0, 1.0);

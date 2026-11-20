@@ -831,6 +831,13 @@ impl Track {
         self.road.on_lump(p)
     }
 
+    /// True if `p` (on road segment `seg`) is on a rolling stretch, whose mounds have their own
+    /// launch settings.
+    pub fn on_rolling(&self, p: Vec2, seg: usize) -> bool {
+        let (_, _, i, _) = self.nearest_on(p, seg);
+        self.road.rolling[i]
+    }
+
     /// True if `p` (on road segment `seg`) is on the floor of a crossing's trench, where a car
     /// that missed the landing ramp comes down.
     pub fn in_gap(&self, p: Vec2, seg: usize) -> bool {

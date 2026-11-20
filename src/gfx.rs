@@ -92,7 +92,19 @@ impl GMesh {
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         );
-        self.write(&mut m);
+        // Bevy warns about any mesh with no vertices, even one that is hidden. An empty mesh
+        // gets one zero-area triangle instead: it draws nothing, and the warning goes away.
+        if self.idx.is_empty() {
+            let placeholder = GMesh {
+                pos: vec![[0.0; 3]; 3],
+                uv: vec![[0.0; 2]; 3],
+                col: vec![[0.0; 4]; 3],
+                idx: vec![0, 1, 2],
+            };
+            placeholder.write(&mut m);
+        } else {
+            self.write(&mut m);
+        }
         m
     }
 

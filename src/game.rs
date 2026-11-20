@@ -1114,9 +1114,8 @@ impl Game {
 
         self.cars.clear();
         self.fx.clear();
-        // Every road starts differently worn: anywhere from untouched to churned up.
-        self.fx
-            .lay_old_tracks(&self.track, crate::gfx::rng::gen_range(0.0, 1.0));
+        // The road starts with the laps of earlier traffic set on the track's features (0 = clean).
+        self.fx.lay_old_tracks(&self.track, crate::track::spec::tyre_laps());
         if let Some(o) = online {
             self.build_online_cars(&o, angle, &slot);
             return;
@@ -1425,8 +1424,7 @@ impl Game {
         self.track_ready = true;
         self.track_dirty = true;
         self.fx.clear();
-        self.fx
-            .lay_old_tracks(&self.track, crate::gfx::rng::gen_range(0.0, 1.0));
+        self.fx.lay_old_tracks(&self.track, crate::track::spec::tyre_laps());
         self.place_test_car(0);
     }
 

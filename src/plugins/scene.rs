@@ -68,6 +68,12 @@ struct TrackPart;
 #[derive(Component)]
 struct BarrierPart;
 
+/// Marks the cars-and-dust mesh entities; `alpha` is the see-through one.
+#[derive(Component)]
+struct DynamicPart {
+    alpha: bool,
+}
+
 /// Redraw the barriers shortly after cars have dented them (batched, so a pile-up costs little).
 fn sync_barrier(
     mut game: ResMut<Game>,
@@ -174,11 +180,13 @@ fn setup(
         Mesh3d(opaque.clone()),
         MeshMaterial3d(mats.add(unlit(None, false, 0.0, WHITE))),
         NoFrustumCulling,
+        DynamicPart { alpha: false },
     ));
     commands.spawn((
         Mesh3d(alpha.clone()),
         MeshMaterial3d(mats.add(unlit(None, true, 0.0, WHITE))),
         NoFrustumCulling,
+        DynamicPart { alpha: true },
     ));
     commands.insert_resource(Dynamic { opaque, alpha });
 }
@@ -225,13 +233,16 @@ fn sync_track(
         (&t.plain, None, false, 0.0),
         (&t.water, None, true, 1.0),
     ];
-    commands.spawn((
-        Mesh3d(meshes.add(t.barrier.to_bevy())),
-        MeshMaterial3d(mats.add(unlit(None, false, 0.0, WHITE))),
-        NoFrustumCulling,
-        TrackPart,
-        BarrierPart,
-    ));
+    // Bevy warns about (and skips) meshes without vertices, so empty barriers are not uploaded.
+    if !t.barrier.idx.is_empty() {
+        commands.spawn((
+            Mesh3d(meshes.add(t.barrier.to_bevy())),
+            MeshMaterial3d(mats.add(unlit(None, false, 0.0, WHITE))),
+            NoFrustumCulling,
+            TrackPart,
+            BarrierPart,
+        ));
+    }
     for (mesh, tex, blend, bias) in parts {
         if mesh.idx.is_empty() {
             continue; // e.g. no water on this map
@@ -400,14 +411,25 @@ fn render_dynamic(
     game: Res<Game>,
     dynamic: Res<Dynamic>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut parts: Query<(&DynamicPart, &mut Visibility)>,
     mut scratch: Local<(GMesh, GMesh)>,
 ) {
     let (opaque, alpha) = &mut *scratch;
     game.build_dynamic(opaque, alpha);
-    if let Some(mut m) = meshes.get_mut(&dynamic.opaque) {
-        opaque.write(&mut m);
+    // Bevy warns about every upload of a mesh without vertices, and this runs each frame, so an
+    // empty part (say no transparent sprites this frame) is hidden and not written.
+    for (part, mut vis) in &mut parts {
+        let empty = if part.alpha { alpha.idx.is_empty() } else { opaque.idx.is_empty() };
+        *vis = if empty { Visibility::Hidden } else { Visibility::Inherited };
     }
-    if let Some(mut m) = meshes.get_mut(&dynamic.alpha) {
-        alpha.write(&mut m);
+    if !opaque.idx.is_empty() {
+        if let Some(mut m) = meshes.get_mut(&dynamic.opaque) {
+            opaque.write(&mut m);
+        }
+    }
+    if !alpha.idx.is_empty() {
+        if let Some(mut m) = meshes.get_mut(&dynamic.alpha) {
+            alpha.write(&mut m);
+        }
     }
 }

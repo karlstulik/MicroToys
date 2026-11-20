@@ -96,6 +96,8 @@ tunables! {
     stone_size, "Stone size", "Stones", 1.0, 0.5, 3.0, true;
     rolling_height, "Rolling road height", "Rolling road", 1.0, 0.0, 3.0, true;
     rolling_length, "Rolling road mound length", "Rolling road", 1.0, 0.6, 2.0, true;
+    rolling_keep, "Rolling road launch share", "Rolling road/Launch", 0.5, 0.0, 2.0, false;
+    rolling_max_vz, "Rolling road max launch speed", "Rolling road/Launch", 90.0, 0.0, 400.0, false;
     hill_height, "Hill height", "Hills", 1.0, 0.0, 2.5, true;
     hill_size, "Hill size", "Hills", 1.0, 0.5, 2.0, true;
     dip_depth, "Hollow depth", "Hollows", 1.0, 0.0, 2.5, true;
@@ -152,6 +154,8 @@ pub fn help(name: &str) -> &'static str {
         "stone_size" => "Size of the stones on the road (1 = usual).",
         "rolling_height" => "How tall the rolling-road mounds are (1 = usual, 0 = flat).",
         "rolling_length" => "How long each rolling-road mound is (1 = usual).",
+        "rolling_keep" => "How much of its climb over a rolling-road mound a car keeps as upward speed when it leaves the mound.",
+        "rolling_max_vz" => "Absolute cap on the upward speed a car gets from a rolling-road mound (px/s).",
         "hill_height" => "Height of the hills in the landscape (1 = usual, 0 = flat land).",
         "hill_size" => "Width of the hills (1 = usual).",
         "dip_depth" => "Depth of the hollows in the ground (1 = usual).",
