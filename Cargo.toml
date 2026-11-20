@@ -3,12 +3,17 @@ name = "microtoys"
 version = "0.1.0"
 edition = "2021"
 
+# `xtask` only prints `cargo cmds`. The game package stays the default for `cargo run` / `cargo test`.
+[workspace]
+members = ["xtask"]
+resolver = "2"
+
 [features]
 # Fast dev iteration: link Bevy as a DLL. Use `cargo dev` (see .cargo/config.toml). Not for release
 # builds, which would need bevy_dylib shipped next to the exe.
 dev = ["bevy/dynamic_linking"]
-# Second window with live sliders for every value in `src/tuning.rs`. Use `cargo tune`.
-tuner = ["dep:bevy_egui"]
+# In-game feature ramp bench with egui overlay. Use `cargo tune -- <feature>`.
+bench = ["dep:bevy_egui"]
 
 [dependencies]
 bevy = { version = "0.20", features = ["wav"] }

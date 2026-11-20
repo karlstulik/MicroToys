@@ -61,15 +61,7 @@ impl Land {
                 let n = spec.feature(spec::HILLS).unwrap_or(drawn);
                 spec::note_feature(spec::HILLS, n);
                 let (hs, hh) = (crate::tuning::hill_size(), crate::tuning::hill_height());
-                let mut v = bumps(
-                    n,
-                    100.0 * hs,
-                    230.0 * hs,
-                    60.0 * hh,
-                    170.0 * hh,
-                    -0.5,
-                    0.05,
-                );
+                let mut v = bumps(n, 100.0 * hs, 230.0 * hs, 60.0 * hh, 170.0 * hh, -0.5, 0.05);
                 v.push((
                     vec2(rand::gen_range(0.3, 0.7) * SCREEN_W, -900.0),
                     1900.0,
@@ -100,7 +92,10 @@ impl Land {
             _ => (rand::gen_range(1, 3), 70.0, 140.0),
         };
         let count = spec::get().feature(spec::LAKES).unwrap_or(count);
-        let (rlo, rhi) = (rlo * crate::tuning::lake_size(), rhi * crate::tuning::lake_size());
+        let (rlo, rhi) = (
+            rlo * crate::tuning::lake_size(),
+            rhi * crate::tuning::lake_size(),
+        );
         for _ in 0..count {
             for _ in 0..40 {
                 let c = vec2(
@@ -108,8 +103,15 @@ impl Land {
                     rand::gen_range(-100.0, SCREEN_H + 150.0),
                 );
                 let r = rand::gen_range(rlo, rhi);
-                let gap = road.pos.iter().map(|p| p.distance(c)).fold(f32::MAX, f32::min);
-                let apart = self.lakes.iter().all(|&(o, or, _)| o.distance(c) > or + r + 30.0);
+                let gap = road
+                    .pos
+                    .iter()
+                    .map(|p| p.distance(c))
+                    .fold(f32::MAX, f32::min);
+                let apart = self
+                    .lakes
+                    .iter()
+                    .all(|&(o, or, _)| o.distance(c) > or + r + 30.0);
                 if gap > ROAD_FLAT + 30.0 + r * 0.6 && apart {
                     self.lakes
                         .push((c, r, rand::gen_range(0.0, std::f32::consts::TAU)));

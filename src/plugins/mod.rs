@@ -5,14 +5,14 @@
 //! minimap → audio → debug.
 
 mod audio;
+#[cfg(feature = "bench")]
+mod bench;
 mod debug;
 mod hud;
 mod logic;
 mod minimap;
 mod scene;
 mod showroom;
-#[cfg(feature = "tuner")]
-mod tuner;
 mod window;
 
 use bevy::app::PluginGroupBuilder;
@@ -20,10 +20,6 @@ use bevy::prelude::*;
 
 pub use debug::{apply_debug_start, env};
 pub use window::window_plugin;
-
-/// Seed of the map the game started with (the tuner window rebuilds from it).
-#[cfg(feature = "tuner")]
-pub use tuner::MapSeed;
 
 /// Per-frame ordering of the game's systems (chained in this order).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,9 +50,9 @@ impl PluginGroup for MicroToysPlugins {
             .add(minimap::MinimapPlugin)
             .add(audio::AudioPlugin)
             .add(debug::DebugPlugin);
-        // Second window with live tuning sliders (`cargo tune`).
-        #[cfg(feature = "tuner")]
-        let group = group.add(tuner::TunerPlugin);
+        // Feature ramp bench (`cargo tune -- <feature>`): preview plus a tuner window.
+        #[cfg(feature = "bench")]
+        let group = group.add(bench::FeatureBenchPlugin);
         group
     }
 }

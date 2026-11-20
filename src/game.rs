@@ -79,7 +79,12 @@ fn contrast_paint(body: usize) -> usize {
 /// Car-choice input shared by the garage and the split screen: Up/Down move the cursor `sel` over
 /// the `Livery` rows and the button after them, and Left/Right (plus `extra`, e.g. a click) change
 /// the livery field under it. Returns the direction asked for (0 if none).
-fn edit_livery(sel: &mut usize, livery: &mut Livery, keys: &ButtonInput<KeyCode>, extra: i32) -> i32 {
+fn edit_livery(
+    sel: &mut usize,
+    livery: &mut Livery,
+    keys: &ButtonInput<KeyCode>,
+    extra: i32,
+) -> i32 {
     let n = LIVERY_ROWS + 1;
     if keys.just_pressed(KeyCode::ArrowDown) {
         *sel = (*sel + 1) % n;
@@ -248,14 +253,24 @@ pub struct Game {
     pub display_dirty: bool,
     /// `track` was made in the shop for the next race, so `start_race` keeps it.
     pub track_ready: bool,
-    /// Tuner: every new map is built from this seed instead of a random one.
+    /// Feature bench: every new map is built from this seed instead of a random one.
     pub fixed_seed: Option<u64>,
-    /// Tuner: endless test drive: the player's stock car races alone, with no countdown, laps,
-    /// finish, prizes or upgrades.
+    /// Feature bench: endless test drive: the player's stock car races alone, with no countdown,
+    /// laps, finish, prizes or upgrades.
     pub solo: bool,
-    /// Tuner: how many cars are racing (0 = the player's car just sits on the grid; 1 = it drives
-    /// itself; each more adds a rival, up to 4 cars).
+    /// Feature bench: how many cars are racing.
     pub solo_cars: usize,
+    /// Feature bench: lane and cruise speed for the preview car.
+    #[cfg(feature = "bench")]
+    pub bench_loop: Option<crate::bench::BenchLoop>,
+    /// Feature bench: long straight preview instead of a full circuit.
+    #[cfg(feature = "bench")]
+    pub bench_preview: bool,
+    #[cfg(feature = "bench")]
+    pub bench_feature: Option<usize>,
+    /// Feature bench: snapped centre of the sliding road window.
+    #[cfg(feature = "bench")]
+    pub bench_window_x: f32,
     /// How long the shop's test car has been (nearly) stopped, to put it back on the road.
     pub test_stuck: f32,
     /// Shop selection: the part slots, then the dials, then the Race button (`TUNE_ROWS`).
@@ -392,16 +407,13 @@ impl Game {
             ],
             Page::Keyboard => {
                 let mut v: Vec<String> = vec![format!("Keys: Player {}", self.key_set + 1)];
-                v.extend(ACTIONS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| {
-                        if self.rebinding == Some(i) {
-                            format!("{name}: press a key...")
-                        } else {
-                            format!("{name}: {}", key_name(self.binds.0[self.key_set][i]))
-                        }
-                    }));
+                v.extend(ACTIONS.iter().enumerate().map(|(i, name)| {
+                    if self.rebinding == Some(i) {
+                        format!("{name}: press a key...")
+                    } else {
+                        format!("{name}: {}", key_name(self.binds.0[self.key_set][i]))
+                    }
+                }));
                 v.push("Reset keys".into());
                 v.push("Back".into());
                 v
@@ -476,6 +488,14 @@ impl Game {
             fixed_seed: None,
             solo: false,
             solo_cars: 0,
+            #[cfg(feature = "bench")]
+            bench_loop: None,
+            #[cfg(feature = "bench")]
+            bench_preview: false,
+            #[cfg(feature = "bench")]
+            bench_feature: None,
+            #[cfg(feature = "bench")]
+            bench_window_x: crate::bench::snap_x(crate::bench::BENCH_SPAWN_X),
             test_stuck: 0.0,
             shop_flash: 0.0,
             shop_last: 0,
@@ -582,7 +602,11 @@ impl Game {
             if k.just_pressed(KeyCode::ShiftLeft) {
                 self.split_ready[p] = !self.split_ready[p];
             } else if !self.split_ready[p] {
-                let livery = if p == 0 { &mut self.livery } else { &mut self.livery2 };
+                let livery = if p == 0 {
+                    &mut self.livery
+                } else {
+                    &mut self.livery2
+                };
                 let dir = edit_livery(&mut self.split_sel[p], livery, k, 0);
                 if dir > 0 && self.split_sel[p] == LIVERY_ROWS {
                     self.split_ready[p] = true;
@@ -1043,13 +1067,74 @@ impl Game {
         self.fx.mark_dist = self.track_dist as f32;
     }
 
-    /// Tuner: builds the map of `seed` again (after a track value changed) and, if a race is on,
-    /// restarts it on that map, closing any menu.
-    #[cfg(feature = "tuner")]
-    pub fn rebuild_track(&mut self, seed: u64) {
+    #[cfg(feature = "bench")]
+    fn generate_track_map(&self) -> Track {
+        if self.bench_preview {
+            let seed = self.fixed_seed.unwrap_or(0);
+            Track::generate_bench(self.bench_feature.unwrap_or(0), self.bench_window_x, seed)
+        } else {
+            Track::generate()
+        }
+    }
+
+    /// Recentres the infinite-strip window on the car without moving it.
+    #[cfg(feature = "bench")]
+    pub fn slide_bench_road(&mut self) {
+        if !self.bench_preview || self.cars.is_empty() {
+            return;
+        }
+        let center = crate::bench::snap_x(self.cars[0].pos.x);
+        if center == self.bench_window_x {
+            return;
+        }
+        self.bench_window_x = center;
+        let seed = self.fixed_seed.unwrap_or(0);
         crate::gfx::rng::srand(seed);
-        self.track = Track::generate();
+        let snap = self.bench_car_snapshot();
+        self.track = self.generate_track_map();
         self.track_dirty = true;
+        self.bench_car_restore(snap);
+    }
+
+    #[cfg(feature = "bench")]
+    fn bench_car_snapshot(&self) -> Option<(Vec2, f32, f32)> {
+        self.cars.first().map(|c| (c.pos, c.angle, c.speed))
+    }
+
+    #[cfg(feature = "bench")]
+    fn bench_car_restore(&mut self, snap: Option<(Vec2, f32, f32)>) {
+        let Some((pos, angle, speed)) = snap else {
+            return;
+        };
+        if let Some(car) = self.cars.first_mut() {
+            car.pos = pos;
+            car.angle = angle;
+            car.speed = speed;
+        }
+    }
+
+    #[cfg(not(feature = "bench"))]
+    fn generate_track_map(&self) -> Track {
+        Track::generate()
+    }
+
+    /// Feature bench: builds the map of `seed` again (after a track value changed) and, if a race
+    /// is on, restarts it on that map, closing any menu.
+    #[cfg(feature = "bench")]
+    pub fn rebuild_track(&mut self, seed: u64) {
+        let on_bench_race = self.bench_preview
+            && matches!(self.state, State::Race | State::Countdown(_))
+            && self.net.is_none()
+            && self.cars.first().is_some();
+        let snap = if on_bench_race {
+            self.bench_car_snapshot()
+        } else {
+            None
+        };
+        crate::gfx::rng::srand(seed);
+        self.track = self.generate_track_map();
+        self.track_dirty = true;
+        self.bench_loop = Some(crate::bench::compute_bench_loop(&self.track));
         if (matches!(self.state, State::Race | State::Countdown(_))
             || (self.solo && matches!(self.state, State::Results)))
             && self.net.is_none()
@@ -1061,30 +1146,12 @@ impl Game {
             self.paused = false;
             self.pause_opts = None;
             self.track_ready = true;
-            self.start_race();
+            if on_bench_race {
+                self.bench_car_restore(snap);
+            } else {
+                self.start_race();
+            }
         }
-    }
-
-    /// Tuner: one more car joins the test drive (the first one sets the player's car driving, each
-    /// after that adds a rival, up to 4 cars). The race restarts on the same map so they all line
-    /// up on the grid.
-    #[cfg(feature = "tuner")]
-    pub fn add_test_car(&mut self) {
-        if self.solo_cars < RIVALS.len() + 1 {
-            self.solo_cars += 1;
-            self.autopilot = true;
-            self.track_ready = true;
-            self.start_race();
-        }
-    }
-
-    /// Tuner: back to no cars racing (the player's car parked on the grid).
-    #[cfg(feature = "tuner")]
-    pub fn clear_test_cars(&mut self) {
-        self.solo_cars = 0;
-        self.autopilot = false;
-        self.track_ready = true;
-        self.start_race();
     }
 
     pub fn start_race(&mut self) {
@@ -1096,13 +1163,17 @@ impl Game {
             self.track = Track::generate();
         } else if !std::mem::take(&mut self.track_ready) {
             // A new random map every race (unless the shop already made the next one, or the
-            // tuner pins the seed so tweaks are always compared on the same map).
+            // bench pins the seed so tweaks are always compared on the same map).
             if let Some(seed) = self.fixed_seed {
                 crate::gfx::rng::srand(seed);
             }
-            self.track = Track::generate();
+            self.track = self.generate_track_map();
         }
         self.track_dirty = true;
+        #[cfg(feature = "bench")]
+        if self.bench_preview {
+            self.bench_loop = Some(crate::bench::compute_bench_loop(&self.track));
+        }
         let p0 = self.track.points[0];
         let dir = (self.track.points[1] - p0).normalize();
         let nrm = Vec2::new(-dir.y, dir.x);
@@ -1115,12 +1186,13 @@ impl Game {
         self.cars.clear();
         self.fx.clear();
         // The road starts with the laps of earlier traffic set on the track's features (0 = clean).
-        self.fx.lay_old_tracks(&self.track, crate::track::spec::tyre_laps());
+        self.fx
+            .lay_old_tracks(&self.track, crate::track::spec::tyre_laps());
         if let Some(o) = online {
             self.build_online_cars(&o, angle, &slot);
             return;
         }
-        // The tuner can start with no cars on the map at all.
+        // The feature bench can start with no cars on the map at all.
         let empty_grid = self.solo && self.solo_cars == 0;
         let mut player = Car::new(slot(3), angle, self.livery.color(), true);
         self.livery.apply(&mut player);
@@ -1131,9 +1203,21 @@ impl Game {
         if !empty_grid {
             self.cars.push(player);
         }
+        #[cfg(feature = "bench")]
+        if self.bench_preview {
+            if let Some(loop_) = self.bench_loop {
+                if let Some(car) = self.cars.first_mut() {
+                    car.pos = loop_.start_pos;
+                    car.angle = loop_.start_angle;
+                    car.speed = loop_.cruise;
+                }
+            }
+        }
         // Rivals drive the other designs, so nobody shares the player's.
         let other_kinds: Vec<usize> = (0..car::KINDS)
-            .filter(|&k| k != self.livery.kind && !(self.mode == Mode::Split && k == self.livery2.kind))
+            .filter(|&k| {
+                k != self.livery.kind && !(self.mode == Mode::Split && k == self.livery2.kind)
+            })
             .collect();
         let rival_paints = rival_paints(self.livery.paint);
         let split = self.mode == Mode::Split && self.menu.is_none();
@@ -1162,9 +1246,7 @@ impl Game {
             let skill = match (self.mode, self.career.active) {
                 // The menu demo shows everyone driving as well as they can.
                 _ if self.menu.is_some() => 1.0,
-                (Mode::Career, Some(cup)) => {
-                    career::rival_skill(cup, self.career.race, i)
-                }
+                (Mode::Career, Some(cup)) => career::rival_skill(cup, self.career.race, i),
                 _ => {
                     let base = [0.0, 0.5, 0.9][self.difficulty.min(2)];
                     (base + 0.03 * self.race_no as f32 + 0.03 * i as f32).min(1.0)
@@ -1206,7 +1288,11 @@ impl Game {
             match self.state {
                 State::Countdown(t) => {
                     let t = t - dt;
-                    self.state = if t <= 0.0 { State::Race } else { State::Countdown(t) };
+                    self.state = if t <= 0.0 {
+                        State::Race
+                    } else {
+                        State::Countdown(t)
+                    };
                 }
                 State::Race => self.update_race(dt, &idle),
                 _ => {}
@@ -1318,7 +1404,8 @@ impl Game {
                     if self.net_over && (keys.just_pressed(KeyCode::Enter) || clicked) {
                         self.host_start_race();
                     }
-                } else if (keys.just_pressed(KeyCode::Enter) || clicked) && self.mode == Mode::Split {
+                } else if (keys.just_pressed(KeyCode::Enter) || clicked) && self.mode == Mode::Split
+                {
                     self.start_race(); // another race on a new map, same cars
                 } else if keys.just_pressed(KeyCode::Enter) || clicked {
                     let cup_done = self.mode == Mode::Career
@@ -1424,7 +1511,8 @@ impl Game {
         self.track_ready = true;
         self.track_dirty = true;
         self.fx.clear();
-        self.fx.lay_old_tracks(&self.track, crate::track::spec::tyre_laps());
+        self.fx
+            .lay_old_tracks(&self.track, crate::track::spec::tyre_laps());
         self.place_test_car(0);
     }
 
@@ -1619,7 +1707,9 @@ impl Game {
 
     /// How loud a sound at `at` is: full at the player's car, fading with distance.
     pub fn loudness(&self, at: Vec2) -> f32 {
-        self.cars.first().map_or(1.0, |c| 1.0 / (1.0 + c.pos.distance(at) / 150.0))
+        self.cars
+            .first()
+            .map_or(1.0, |c| 1.0 / (1.0 + c.pos.distance(at) / 150.0))
     }
 
     /// Top of the button on the results screen (lower in a career, to make room for the standings).
@@ -1630,6 +1720,13 @@ impl Game {
 
     /// E / Q (or the gamepad bumpers) zoom the race camera in and out.
     fn update_zoom(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
+        #[cfg(feature = "bench")]
+        if self.bench_preview {
+            let z = crate::bench::BENCH_VIEW_ZOOM;
+            self.zoom = z;
+            self.view_zoom = z;
+            return;
+        }
         self.zoom = zoom_step(self.zoom, dt, keys);
     }
 
@@ -1653,7 +1750,11 @@ impl Game {
             if self.cars[i].burn_nitro(dt) {
                 used.nitro = true;
                 if fresh {
-                    let vol = if i == 0 { 1.0 } else { self.loudness(self.cars[i].pos) };
+                    let vol = if i == 0 {
+                        1.0
+                    } else {
+                        self.loudness(self.cars[i].pos)
+                    };
                     self.sfx.push(sfx::Sfx::Nitro { vol });
                 }
             }
@@ -1684,7 +1785,11 @@ impl Game {
         let demo = self.menu.is_some();
         let split = self.mode == Mode::Split && !demo && self.cars.len() > 1;
         let keys2 = std::mem::take(&mut self.keys2);
-        let throttle2 = if keys2.pressed(KeyCode::ArrowUp) { 1.0 } else { 0.0 };
+        let throttle2 = if keys2.pressed(KeyCode::ArrowUp) {
+            1.0
+        } else {
+            0.0
+        };
         let steer2 = if split {
             ease_steer(&mut self.steer2, &keys2, dt)
         } else {
@@ -1702,11 +1807,19 @@ impl Game {
 
         for i in 0..self.cars.len() {
             let auto = self.cars[i].is_player && (demo || self.autopilot); // menu demo / debug autopilot
+            #[cfg(feature = "bench")]
+            let auto = auto && !self.bench_preview;
             if self.cars[i].place.is_some() {
                 // Finished: roll to a stop.
                 self.cars[i].update(dt, 0.0, 0.0, &self.track);
             } else {
-                let (t, s) = if self.cars[i].is_player && !auto {
+                #[cfg(feature = "bench")]
+                let bench_cruise = self.bench_preview && self.cars[i].is_player;
+                #[cfg(not(feature = "bench"))]
+                let bench_cruise = false;
+                let (t, s) = if bench_cruise {
+                    (1.0, 0.0)
+                } else if self.cars[i].is_player && !auto {
                     if i == 0 {
                         (throttle, steer)
                     } else {
@@ -1726,7 +1839,7 @@ impl Game {
                     (ai.throttle, ai.steer)
                 };
                 self.cars[i].update(dt, t, s, &self.track);
-                // Test driving (tuner) never ends: no finish, results, prize or shop.
+                // Feature bench never ends: no finish, results, prize or shop.
                 if self.cars[i].lap >= LAPS && !self.solo {
                     self.cars[i].place = Some(self.next_place);
                     self.next_place += 1;
@@ -1934,7 +2047,9 @@ fn online_rival_paints(used: &[usize], n: usize) -> Vec<usize> {
     for rival in RIVALS.iter().take(n) {
         let want = rival.1;
         let pick = if used.contains(&want) {
-            (0..PAINTS.len()).find(|p| !used.contains(p)).unwrap_or(want)
+            (0..PAINTS.len())
+                .find(|p| !used.contains(p))
+                .unwrap_or(want)
         } else {
             want
         };
@@ -2103,13 +2218,20 @@ impl Game {
     /// remembers the host's number for each one.
     fn build_online_cars(&mut self, o: &OnlineSetup, angle: f32, slot: &dyn Fn(usize) -> Vec2) {
         let humans = o.liveries.len().clamp(1, 4);
-        let liveries: Vec<Livery> = o.liveries.iter().take(humans).map(|&l| net::livery_from(l)).collect();
+        let liveries: Vec<Livery> = o
+            .liveries
+            .iter()
+            .take(humans)
+            .map(|&l| net::livery_from(l))
+            .collect();
         let me = o.me.min(3);
         let mut order = vec![me];
         order.extend((0..4).filter(|&h| h != me));
         let paints: Vec<usize> = liveries.iter().map(|l| l.paint).collect();
         // Computer drivers get designs and paints no human has.
-        let free_kinds: Vec<usize> = (0..KINDS).filter(|k| liveries.iter().all(|l| l.kind != *k)).collect();
+        let free_kinds: Vec<usize> = (0..KINDS)
+            .filter(|k| liveries.iter().all(|l| l.kind != *k))
+            .collect();
         let rival_paints = online_rival_paints(&paints, 4 - humans);
         let base_skill = [0.0, 0.5, 0.9][self.difficulty.min(2)];
         self.cars.clear();
@@ -2271,7 +2393,10 @@ impl Game {
             }
             net::Phase::Results => {
                 if !self.net_over
-                    && matches!(self.state, State::Countdown(_) | State::Race | State::Results)
+                    && matches!(
+                        self.state,
+                        State::Countdown(_) | State::Race | State::Results
+                    )
                 {
                     self.net_over = true;
                     self.race_order = s
@@ -2354,7 +2479,11 @@ impl Game {
     /// One frame of an online race, for the host and the guests alike.
     fn update_race_online(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) {
         let host = matches!(self.net, Some(Net::Host(_)));
-        let throttle = if keys.pressed(KeyCode::ArrowUp) { 1.0 } else { 0.0 };
+        let throttle = if keys.pressed(KeyCode::ArrowUp) {
+            1.0
+        } else {
+            0.0
+        };
         let steer = ease_steer(&mut self.steer_input, keys, dt);
         let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
         let fresh = keys.just_pressed(KeyCode::ShiftLeft) || keys.just_pressed(KeyCode::ShiftRight);

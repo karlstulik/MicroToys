@@ -1,11 +1,11 @@
-//! What the map generator is asked to build (set from the tuner window or `MICROTOYS_MAP`).
+//! What the map generator is asked to build (set from the feature bench or `MICROTOYS_MAP`).
 //!
 //! By default everything is random. The spec can pin the theme, the kind of crossing and how
 //! many of each road element (hairpin, chicane, straight, ...) the circuit should have. The
 //! generator tries many loops and keeps the closest to the requested counts, so a count is a
 //! best effort: the map's real counts are reported back through [`last_counts`].
 
-#![cfg_attr(not(feature = "tuner"), allow(dead_code))]
+#![cfg_attr(not(feature = "bench"), allow(dead_code))]
 
 use std::sync::Mutex;
 
@@ -95,7 +95,7 @@ pub const TYRE_LAPS: usize = 23;
 /// The most laps of earlier traffic the tuner and the map spec allow.
 pub const MAX_TYRE_LAPS: usize = 8;
 
-/// One-line explanation of each of `FEATURES` (shown by the tuner's "i" button).
+/// One-line explanation of each of `FEATURES`.
 pub const FEATURE_HELP: [&str; 24] = [
     "Rows of dirt mounds to drive over, on long straight dirt stretches.",
     "Dense fields of mounds spread across the whole road width (they count as chains too).",
@@ -178,8 +178,13 @@ pub enum CrossPick {
 
 #[allow(dead_code)]
 impl CrossPick {
-    pub const ALL: [CrossPick; 5] =
-        [CrossPick::Auto, CrossPick::None, CrossPick::Flat, CrossPick::Jump, CrossPick::Bridge];
+    pub const ALL: [CrossPick; 5] = [
+        CrossPick::Auto,
+        CrossPick::None,
+        CrossPick::Flat,
+        CrossPick::Jump,
+        CrossPick::Bridge,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -205,7 +210,12 @@ pub struct MapSpec {
 
 impl MapSpec {
     pub const fn new() -> Self {
-        MapSpec { theme: None, cross: CrossPick::Auto, counts: Vec::new(), features: Vec::new() }
+        MapSpec {
+            theme: None,
+            cross: CrossPick::Auto,
+            counts: Vec::new(),
+            features: Vec::new(),
+        }
     }
 
     /// Wanted count of element `e`, if any.
@@ -364,8 +374,14 @@ mod tests {
     #[test]
     fn text_sets_theme_crossing_and_counts() {
         let mut s = MapSpec::new();
-        let bad = s.apply_text("theme=2, cross=jump, long_straight=0, nope=1", &["hairpin", "long straight"]);
-        assert_eq!((s.theme, s.cross, s.count(1)), (Some(2), CrossPick::Jump, Some(0)));
+        let bad = s.apply_text(
+            "theme=2, cross=jump, long_straight=0, nope=1",
+            &["hairpin", "long straight"],
+        );
+        assert_eq!(
+            (s.theme, s.cross, s.count(1)),
+            (Some(2), CrossPick::Jump, Some(0))
+        );
         assert_eq!(bad, vec!["nope".to_string()]);
     }
 }

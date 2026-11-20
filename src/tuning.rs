@@ -6,17 +6,17 @@
 //! Game code reads a value through the generated function of the same name, e.g.
 //! `tuning::ramp_h()`. Plain Rust, no Bevy, so it stays usable from unit tests and `car.rs`.
 //!
-//! Values start from the defaults, then `tuning.txt` (`key=value` lines, written by the tuner
-//! window), then `MICROTOYS_TUNE=key=value,key=value`. `MICROTOYS_TUNE_DUMP=1` prints every
-//! value that differs from its default at start-up. To make values the new defaults, paste the
-//! tuner's "Copy as Rust" output over the matching rows below (or ask Claude to bake them in).
+//! Values start from the defaults, then `tuning.txt` (`key=value` lines, written by the feature
+//! bench window), then `MICROTOYS_TUNE=key=value,key=value`. `MICROTOYS_TUNE_DUMP=1` prints every
+//! value that differs from its default at start-up. To make values the new defaults, paste bench
+//! "Copy as Rust" output over the matching rows below (or ask Claude to bake them in).
 
-#![cfg_attr(not(feature = "tuner"), allow(dead_code))]
+#![cfg_attr(not(feature = "bench"), allow(dead_code))]
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::LazyLock;
 
-/// File the tuner saves to and the game loads from (next to the executable's working directory).
+/// File the feature bench saves to and the game loads from (next to the executable's working directory).
 pub const FILE: &str = "tuning.txt";
 
 /// Description of one tunable value.
@@ -91,8 +91,20 @@ tunables! {
     crest_max_vz, "Crest max launch speed", "Crest jumps/Launch", 90.0, 0.0, 400.0, false;
     puddle_size, "Puddle size", "Puddles", 1.0, 0.5, 2.5, true;
     puddle_depth, "Puddle depth", "Puddles", 1.0, 0.0, 2.0, true;
+    puddle_shoal_band, "Puddle shoal band", "Puddles/Ramping", 0.55, 0.2, 1.2, true;
+    puddle_depth_band, "Puddle depth band", "Puddles/Ramping", 0.55, 0.2, 1.2, true;
+    puddle_wet_outer, "Puddle wet reach", "Puddles/Ramping", 4.0, 2.0, 8.0, true;
+    puddle_wet_fade, "Puddle wet fade", "Puddles/Ramping", 3.0, 1.0, 6.0, true;
+    puddle_paint_start, "Puddle paint start", "Puddles/Ramping", 1.5, 0.5, 3.0, true;
+    puddle_paint_band, "Puddle paint band", "Puddles/Ramping", 0.5, 0.2, 1.5, true;
     mud_size, "Mud patch size", "Mud", 1.0, 0.5, 2.0, true;
     mud_hump, "Mud bowl depth", "Mud", 1.0, 0.0, 2.0, true;
+    mud_rim_start, "Mud rim start", "Mud/Ramping", 1.5, 0.5, 3.0, true;
+    mud_rim_band, "Mud rim band", "Mud/Ramping", 0.5, 0.2, 1.5, true;
+    mud_near_outer, "Mud near reach", "Mud/Ramping", 4.0, 2.0, 8.0, true;
+    mud_near_fade, "Mud near fade", "Mud/Ramping", 3.0, 1.0, 6.0, true;
+    mud_liquid_start, "Mud liquid start", "Mud/Ramping", 1.2, 0.5, 2.5, true;
+    mud_liquid_band, "Mud liquid band", "Mud/Ramping", 0.6, 0.2, 1.5, true;
     stone_size, "Stone size", "Stones", 1.0, 0.5, 3.0, true;
     rolling_height, "Rolling road height", "Rolling road", 1.0, 0.0, 3.0, true;
     rolling_length, "Rolling road mound length", "Rolling road", 1.0, 0.6, 2.0, true;
@@ -118,7 +130,7 @@ tunables! {
     takeoff_min_vz, "Min rise to take off", "Car", 30.0, 0.0, 120.0, false;
 }
 
-/// One-line explanation of the value `name` (shown by the tuner's "i" button).
+/// One-line explanation of the value `name` (shown by the feature bench window).
 pub fn help(name: &str) -> &'static str {
     match name {
         "ramp_len" => "Length of each ramp up to and down from the trench (px). A tall ramp is automatically made longer so it is never steeper than the default slope.",
@@ -149,8 +161,20 @@ pub fn help(name: &str) -> &'static str {
         "crest_height" => "How tall the road-ramp crests are (1 = usual).",
         "puddle_size" => "Size of puddles (1 = usual).",
         "puddle_depth" => "How deep puddles are (1 = usual, 0 = only thin films).",
+        "puddle_shoal_band" => "Width of the puddle shoal where depth eases to the road (in radii).",
+        "puddle_depth_band" => "Width of the puddle physics depth ramp (in radii).",
+        "puddle_wet_outer" => "Squared-distance where wetness around a puddle reaches 0.",
+        "puddle_wet_fade" => "Span of the wetness falloff beyond the puddle edge.",
+        "puddle_paint_start" => "Where painted puddle/mud colour starts fading in (squared radii).",
+        "puddle_paint_band" => "Width of the painted edge ramp (in radii).",
         "mud_size" => "Size of mud patches (1 = usual).",
         "mud_hump" => "Depth of mud bowls carved into the road (1 = usual, 0 = flat).",
+        "mud_rim_start" => "Where mud firmness / paint starts fading (squared radii).",
+        "mud_rim_band" => "Width of the mud rim ramp (in radii).",
+        "mud_near_outer" => "Squared-distance where proximity to mud reaches 0.",
+        "mud_near_fade" => "Span of the mud proximity falloff beyond the patch.",
+        "mud_liquid_start" => "Where mud liquidity starts easing in (squared radii).",
+        "mud_liquid_band" => "Width of the mud liquidity ramp (in radii).",
         "stone_size" => "Size of the stones on the road (1 = usual).",
         "rolling_height" => "How tall the rolling-road mounds are (1 = usual, 0 = flat).",
         "rolling_length" => "How long each rolling-road mound is (1 = usual).",
@@ -193,8 +217,12 @@ pub fn bridge_link(h: f32, len: f32, slope: f32, deck: f32, moved: Moved) -> (f3
         let d = DEFS.iter().find(|d| d.name == name).expect("bridge value");
         (d.min, d.max)
     };
-    let (hr, lr, sr, dr) =
-        (range("bridge_h"), range("bridge_ramp"), range("bridge_slope"), range("bridge_deck"));
+    let (hr, lr, sr, dr) = (
+        range("bridge_h"),
+        range("bridge_ramp"),
+        range("bridge_slope"),
+        range("bridge_deck"),
+    );
     let c = |v: f32, (lo, hi): (f32, f32)| v.max(lo).min(hi);
     let deck = c(deck, dr);
     // The longest approach that still fits beside this deck.
@@ -223,8 +251,11 @@ pub fn bridge_link(h: f32, len: f32, slope: f32, deck: f32, moved: Moved) -> (f3
 }
 
 /// Current values (f32 bits), initialised to the defaults.
-static VALUES: LazyLock<Vec<AtomicU32>> =
-    LazyLock::new(|| DEFS.iter().map(|d| AtomicU32::new(d.default.to_bits())).collect());
+static VALUES: LazyLock<Vec<AtomicU32>> = LazyLock::new(|| {
+    DEFS.iter()
+        .map(|d| AtomicU32::new(d.default.to_bits()))
+        .collect()
+});
 /// Bumped on every change, so a UI can tell when to redraw or save.
 static REVISION: AtomicU32 = AtomicU32::new(0);
 /// Bumped when a value that needs a track rebuild changes.
@@ -243,7 +274,11 @@ pub fn value(i: usize) -> f32 {
 /// Sets row `i` (clamped to its range). Returns whether the value actually changed.
 pub fn set(i: usize, v: f32) -> bool {
     let d = &DEFS[i];
-    let v = if v.is_finite() { v.clamp(d.min, d.max) } else { d.default };
+    let v = if v.is_finite() {
+        v.clamp(d.min, d.max)
+    } else {
+        d.default
+    };
     if get(i) == v {
         return false;
     }
@@ -368,7 +403,14 @@ pub fn init() {
     }
     if std::env::var("MICROTOYS_TUNE_DUMP").is_ok() {
         let text = overrides_text();
-        eprintln!("tuning: {}", if text.is_empty() { "all defaults".into() } else { text });
+        eprintln!(
+            "tuning: {}",
+            if text.is_empty() {
+                "all defaults".into()
+            } else {
+                text
+            }
+        );
     }
 }
 
@@ -419,8 +461,12 @@ mod tests {
             let d = DEFS.iter().find(|d| d.name == name).unwrap();
             (d.min, d.max)
         };
-        let (hr, lr, sr, dr) =
-            (range("bridge_h"), range("bridge_ramp"), range("bridge_slope"), range("bridge_deck"));
+        let (hr, lr, sr, dr) = (
+            range("bridge_h"),
+            range("bridge_ramp"),
+            range("bridge_slope"),
+            range("bridge_deck"),
+        );
         let inside = |v: f32, (lo, hi): (f32, f32)| v >= lo - 1e-3 && v <= hi + 1e-3;
         for moved in [Moved::Height, Moved::Length, Moved::Gradient, Moved::Deck] {
             for h in [5.0f32, 20.0, 30.0, 60.0, 90.0] {
@@ -429,11 +475,20 @@ mod tests {
                         for deck in [100.0f32, 136.0, 220.0, 400.0] {
                             let (h2, l2, s2, d2) = bridge_link(h, len, slope, deck, moved);
                             let tag = format!("{moved:?} {h} {len} {slope} {deck}");
-                            assert!(inside(h2, hr) && inside(l2, lr) && inside(s2, sr) && inside(d2, dr), "{tag}");
+                            assert!(
+                                inside(h2, hr)
+                                    && inside(l2, lr)
+                                    && inside(s2, sr)
+                                    && inside(d2, dr),
+                                "{tag}"
+                            );
                             // Never a steeper approach than the gradient allows...
                             assert!(h2 <= l2 * s2 + 1e-2, "{tag}: {h2} > {l2} x {s2}");
                             // ...and deck plus approach stay on the straight road.
-                            assert!(d2 / 2.0 + l2 <= CROSSING_STRAIGHT + 1e-2, "{tag}: deck {d2} approach {l2}");
+                            assert!(
+                                d2 / 2.0 + l2 <= CROSSING_STRAIGHT + 1e-2,
+                                "{tag}: deck {d2} approach {l2}"
+                            );
                         }
                     }
                 }
@@ -462,7 +517,10 @@ mod tests {
                     for slope in [0.0f32, 0.17, 0.242, 0.9] {
                         for deck in [0.0f32, 136.0, 284.0, 500.0] {
                             let (h2, l2, _, _) = bridge_link(h, len, slope, deck, moved);
-                            assert!(h2 >= BRIDGE_MIN_H - 1e-3, "{moved:?} {h} {len} {slope} {deck}: height {h2}");
+                            assert!(
+                                h2 >= BRIDGE_MIN_H - 1e-3,
+                                "{moved:?} {h} {len} {slope} {deck}: height {h2}"
+                            );
                             assert!(l2 >= BRIDGE_MIN_APPROACH - 1e-3, "{moved:?}: approach {l2}");
                         }
                     }
@@ -474,7 +532,11 @@ mod tests {
     #[test]
     fn names_are_unique() {
         for (i, a) in DEFS.iter().enumerate() {
-            assert!(DEFS[i + 1..].iter().all(|b| b.name != a.name), "duplicate {}", a.name);
+            assert!(
+                DEFS[i + 1..].iter().all(|b| b.name != a.name),
+                "duplicate {}",
+                a.name
+            );
         }
     }
 

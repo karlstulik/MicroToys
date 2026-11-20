@@ -1,8 +1,8 @@
 //! The picture of the player's car at the top of the shop and the garage: in the shop it is the
 //! car itself driving round the next track, seen close-up; in the garage a car on a turntable.
 
-use crate::car::{Car, Livery};
 use crate::car::SLOT_COLORS;
+use crate::car::{Car, Livery};
 use crate::game::{Game, State};
 use crate::gfx::{Color, GMesh};
 use crate::track::{self, SCREEN_H, SCREEN_W};
@@ -57,11 +57,17 @@ pub fn showroom(
 ) {
     let shop = matches!(game.state, State::Shop) && game.menu.is_none();
     let open = shop
-        || (matches!(game.state, State::Garage | State::SplitSelect | State::Lobby)
-            && game.menu.is_none());
+        || (matches!(
+            game.state,
+            State::Garage | State::SplitSelect | State::Lobby
+        ) && game.menu.is_none());
     // Online lobby with more than two cars: zoom out so the stands can be spaced further apart.
     let zoom = if matches!(game.state, State::Lobby) {
-        if game.lobby_players().0.len() > 2 { 2.0 } else { 1.5 }
+        if game.lobby_players().0.len() > 2 {
+            2.0
+        } else {
+            1.5
+        }
     } else {
         1.0
     };
@@ -128,7 +134,13 @@ pub fn showroom(
         lobby
             .iter()
             .enumerate()
-            .map(|(i, l)| ((i as f32 - mid) * if lobby.len() > 2 { 38.0 } else { 27.0 }, *l, i == you))
+            .map(|(i, l)| {
+                (
+                    (i as f32 - mid) * if lobby.len() > 2 { 38.0 } else { 27.0 },
+                    *l,
+                    i == you,
+                )
+            })
             .collect()
     } else if pair {
         vec![(27.0, game.livery, false), (-27.0, game.livery2, false)]
@@ -141,7 +153,11 @@ pub fn showroom(
         _ => 17.0,
     };
     for (dx, livery, own) in stands {
-        let rim = if own { Color::new(1.0, 0.85, 0.2, 1.0) } else { rim };
+        let rim = if own {
+            Color::new(1.0, 0.85, 0.2, 1.0)
+        } else {
+            rim
+        };
         let at = SHOW_POS + Vec2::new(dx, 0.0);
         let disc = |r: f32, z: f32| -> Vec<Vec3> {
             (0..40)
@@ -152,7 +168,11 @@ pub fn showroom(
                 .collect()
         };
         track::draw_poly(opaque, &disc(r + 3.0 * k, -0.4), rim);
-        track::draw_poly(opaque, &disc(r - 2.0, -0.2), Color::new(0.14, 0.15, 0.19, 1.0));
+        track::draw_poly(
+            opaque,
+            &disc(r - 2.0, -0.2),
+            Color::new(0.14, 0.15, 0.19, 1.0),
+        );
         let player = &game.cars[0];
         let mut car = Car::new(at, *spin, livery.color(), true);
         livery.apply(&mut car);
@@ -169,8 +189,16 @@ pub fn showroom(
     // Bevy warns about meshes without vertices, so a part with nothing to draw stays hidden and
     // is not written (hidden meshes are never uploaded).
     for (part, mut vis) in &mut parts {
-        let empty = if part.alpha { alpha.idx.is_empty() } else { opaque.idx.is_empty() };
-        *vis = if empty { Visibility::Hidden } else { Visibility::Inherited };
+        let empty = if part.alpha {
+            alpha.idx.is_empty()
+        } else {
+            opaque.idx.is_empty()
+        };
+        *vis = if empty {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
     }
     if !opaque.idx.is_empty() {
         if let Some(mut m) = meshes.get_mut(&show.opaque) {

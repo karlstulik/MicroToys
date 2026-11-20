@@ -70,8 +70,12 @@ pub fn minimap(
 ) {
     // In the shop the map shows the next track, smaller and pushed clear of the shop's panels.
     let shop = game.menu.is_none() && matches!(game.state, State::Shop);
-    let show =
+    let mut show =
         shop || (game.menu.is_none() && matches!(game.state, State::Countdown(_) | State::Race));
+    #[cfg(feature = "bench")]
+    if game.bench_preview {
+        show = false;
+    }
     let (scale, margin) = if shop {
         (MINI_SHOP_SCALE, 12.0)
     } else {

@@ -1,6 +1,17 @@
 //! Building the road and terrain meshes, and small polygon helpers.
 
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// When set, vertex UVs are world pixels / [`PAT`] so a repeating tile stays locked to x.
+static TILE_UV: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn with_tiled_uv<T>(f: impl FnOnce() -> T) -> T {
+    TILE_UV.store(true, Ordering::Relaxed);
+    let out = f();
+    TILE_UV.store(false, Ordering::Relaxed);
+    out
+}
 
 /// Depth of a world point for the depth buffer: points further down the map (towards the
 /// camera) and higher up are nearer. The ratio matches the view's tilt, so every pixel ends up
@@ -13,14 +24,15 @@ pub fn depth_z(p: Vec2, h: f32) -> f32 {
 /// and z is the depth used by the depth buffer.
 pub(super) fn vertex(m: &mut GMesh, v: Vec3, col: Color) -> u32 {
     let s = project3(vec2(v.x, v.y), v.z);
-    m.push(
-        [s.x, -s.y, depth_z(vec2(v.x, v.y), v.z)],
+    let uv = if TILE_UV.load(Ordering::Relaxed) {
+        [v.x / PAT as f32, v.y / PAT as f32]
+    } else {
         [
             (v.x - LAND_ORIGIN.x) / LAND_W as f32,
             (v.y - LAND_ORIGIN.y) / LAND_H as f32,
-        ],
-        col,
-    )
+        ]
+    };
+    m.push([s.x, -s.y, depth_z(vec2(v.x, v.y), v.z)], uv, col)
 }
 
 /// Collects polygons into one big mesh so the whole track draws in a handful of calls.
@@ -294,8 +306,9 @@ pub(super) fn build_road_meshes(
     // The barriers' history (the mesh itself is built apart, see `build_barrier_mesh`).
     let wear = barrier_wear(road);
 
-    for i in 0..n {
-        let j = (i + 1) % n;
+    let segs = road.segment_count();
+    for i in 0..segs {
+        let j = road.seg_end(i);
         let (hi, hj) = (road.hw[i], road.hw[j]);
         // The trench of a jump: no road across it, just a cliff down to the road below.
         if road.gap[i] != road.gap[j] {
@@ -329,8 +342,8 @@ pub(super) fn build_road_meshes(
     // Raised kerbs on the inside of some bends of non-tar roads: a low ridge of weathered
     // concrete blocks (two samples each), stained with the road's own dirt. The red/white
     // stripes are kept for tarmac's painted kerbs.
-    for i in 0..n {
-        let j = (i + 1) % n;
+    for i in 0..segs {
+        let j = road.seg_end(i);
         let (ki, kj) = (road.kerb[i], road.kerb[j]);
         if ki * kj <= 0.0 || road.gap[i] || road.gap[j] || road.no_wall[i] || road.no_wall[j] {
             continue; // none here, or the side flips between the two samples
@@ -349,10 +362,19 @@ pub(super) fn build_road_meshes(
         let cols = [r - KERB_W, r - KERB_W + KERB_FALL, r, r + KERB_FALL];
         let rise = [0.0, 1.0, 1.0, 0.0];
         let vert = |s: usize, k: usize, kv: f32| {
-            at(k, side * cols[s], 0.4 + KERB_H * kv.abs().min(1.0) * rise[s])
+            at(
+                k,
+                side * cols[s],
+                0.4 + KERB_H * kv.abs().min(1.0) * rise[s],
+            )
         };
         for s in 0..3 {
-            let q = [vert(s, i, ki), vert(s + 1, i, ki), vert(s + 1, j, kj), vert(s, j, kj)];
+            let q = [
+                vert(s, i, ki),
+                vert(s + 1, i, ki),
+                vert(s + 1, j, kj),
+                vert(s, j, kj),
+            ];
             let nrm = (q[3] - q[0]).cross(q[1] - q[0]);
             let lit = lighting(vec3(-nrm.x, -nrm.y, nrm.z.abs()));
             plain.poly(&q, shade(col, lit.min(1.0)));
@@ -396,7 +418,10 @@ pub(super) fn build_road_meshes(
             let (_, seg, t) = road.nearest(p);
             let hgt = l.height_at(p);
             let other = road.lump_h(p) - hgt;
-            (vec3(p.x, p.y, road.lerp_h(seg, t) + other + hgt + 0.4), 0.0f32)
+            (
+                vec3(p.x, p.y, road.lerp_h(seg, t) + other + hgt + 0.4),
+                0.0f32,
+            )
         };
         for w in along.windows(2) {
             for bi in 0..ACROSS {
@@ -479,8 +504,7 @@ pub(super) fn build_road_meshes(
             let per = 1.0 - (1.0 - target).powf(0.25);
             let layer = Color::new(0.24, 0.15, 0.08, per);
             let shrunk = |s: f32, dz: f32| -> Vec<Vec3> {
-                ring
-                    .iter()
+                ring.iter()
                     .map(|pt| {
                         vec3(
                             u.c.x + (pt.x - u.c.x) * s,
@@ -493,10 +517,7 @@ pub(super) fn build_road_meshes(
             water.poly(&ring, layer);
             water.poly(&shrunk(0.75, 0.02), layer);
             water.poly(&shrunk(0.5, 0.04), layer);
-            water.poly(
-                &shrunk(0.4, 0.06),
-                Color::new(0.38, 0.26, 0.14, 0.35 * dp),
-            );
+            water.poly(&shrunk(0.4, 0.06), Color::new(0.38, 0.26, 0.14, 0.35 * dp));
         }
     }
 
@@ -518,7 +539,12 @@ pub(super) fn build_road_meshes(
         // Each liquid has its own colour and opacity: clean water is clear and bright, dirty
         // water murky brown, mud thick and dark, ice a pale glassy sheet.
         let col = match u.kind {
-            Liquid::Clear => Color::new(th.water.0 + 0.12, th.water.1 + 0.14, th.water.2 + 0.12, 0.62),
+            Liquid::Clear => Color::new(
+                th.water.0 + 0.12,
+                th.water.1 + 0.14,
+                th.water.2 + 0.12,
+                0.62,
+            ),
             Liquid::Dirty => Color::new(0.48, 0.36, 0.24, 0.88),
             Liquid::Mud => Color::new(0.26, 0.17, 0.09, 0.96),
             Liquid::Ice => Color::new(0.78, 0.9, 0.98, 0.94),
@@ -855,7 +881,6 @@ pub(super) fn build_barrier_mesh(
     wear: &[Vec<Wear>; 2],
     plain: &mut Builder,
 ) {
-    let n = road.n();
     let at = |i: usize, off: f32, dh: f32| {
         let p = road.pos[i] + road.nrm[i] * off;
         vec3(p.x, p.y, road.h[i] + dh)
@@ -870,8 +895,9 @@ pub(super) fn build_barrier_mesh(
         )
     };
     let widths = barrier_widths(road);
-    for i in 0..n {
-        let j = (i + 1) % n;
+    let segs = road.segment_count();
+    for i in 0..segs {
+        let j = road.seg_end(i);
         let (hi, hj) = (road.hw[i], road.hw[j]);
         if road.gap[i] || road.gap[j] {
             continue;

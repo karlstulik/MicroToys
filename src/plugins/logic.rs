@@ -38,7 +38,11 @@ fn game_update(
             *m = msaa;
         }
     }
-    let present = if game.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+    let present = if game.vsync {
+        PresentMode::AutoVsync
+    } else {
+        PresentMode::AutoNoVsync
+    };
     for mut w in &mut windows {
         if w.present_mode != present {
             w.present_mode = present;

@@ -169,11 +169,16 @@ pub fn panel_hit(p: Vec2, x: f32, top: f32) -> Option<(usize, i32)> {
         return None;
     }
     let row = ((p.y - top) / LIVERY_PANEL.1).floor();
-    if !(0.0..=LIVERY_ROWS as f32).contains(&row) || p.y - top - row * LIVERY_PANEL.1 > LIVERY_PANEL.1 - 6.0 {
+    if !(0.0..=LIVERY_ROWS as f32).contains(&row)
+        || p.y - top - row * LIVERY_PANEL.1 > LIVERY_PANEL.1 - 6.0
+    {
         return None;
     }
     let dir = if p.x < x + 8.0 + 108.0 + 140.0 { -1 } else { 1 };
-    Some((row as usize, if row as usize == LIVERY_ROWS { 1 } else { dir }))
+    Some((
+        row as usize,
+        if row as usize == LIVERY_ROWS { 1 } else { dir },
+    ))
 }
 
 /// The online lobby's car panel: left edge and the top of its first row. The player list stands

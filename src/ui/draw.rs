@@ -25,6 +25,10 @@ pub fn hud(
     for e in &old {
         commands.entity(e).despawn();
     }
+    #[cfg(feature = "bench")]
+    if game.bench_preview {
+        return;
+    }
     // Boxes can overlap, and root nodes do not stack in spawn order, so each gets its own layer.
     let mut layer = 0;
     for item in game.hud() {

@@ -24,17 +24,18 @@ fn livery_panel(
 ) {
     let (w, pitch) = LIVERY_PANEL;
     let clear = Color::new(0.0, 0.0, 0.0, 0.0);
-    let rect = |x, y, w, h, fill, border, radius, lines: Vec<(String, f32, Color)>, align| Hud::Rect {
-        x,
-        y,
-        w,
-        h,
-        fill,
-        border,
-        radius,
-        align,
-        lines,
-    };
+    let rect =
+        |x, y, w, h, fill, border, radius, lines: Vec<(String, f32, Color)>, align| Hud::Rect {
+            x,
+            y,
+            w,
+            h,
+            fill,
+            border,
+            radius,
+            align,
+            lines,
+        };
     let text = |s: &str, size, col| vec![(s.to_string(), size, col)];
     out.push(rect(
         x,
@@ -47,7 +48,17 @@ fn livery_panel(
         vec![],
         0,
     ));
-    out.push(rect(x, top - 48.0, w, 34.0, clear, None, 0.0, text(title, 28.0, accent), 0));
+    out.push(rect(
+        x,
+        top - 48.0,
+        w,
+        34.0,
+        clear,
+        None,
+        0.0,
+        text(title, 28.0, accent),
+        0,
+    ));
     // (label, chosen option, shown as swatches rather than an arrow selector)
     let rows = [
         ("Design", l.kind, false),
@@ -66,7 +77,17 @@ fn livery_panel(
             Color::new(0.12, 0.13, 0.18, 1.0)
         };
         let label_col = if on { WHITE } else { LIGHTGRAY };
-        out.push(rect(x + 8.0, y, w - 16.0, pitch - 8.0, fill, on.then_some((WHITE, 3.0)), 10.0, text(label, 15.0, label_col), -1));
+        out.push(rect(
+            x + 8.0,
+            y,
+            w - 16.0,
+            pitch - 8.0,
+            fill,
+            on.then_some((WHITE, 3.0)),
+            10.0,
+            text(label, 15.0, label_col),
+            -1,
+        ));
         let vx = x + 8.0 + 108.0;
         if swatches {
             for (j, (_, c)) in PAINTS.iter().enumerate() {
@@ -77,7 +98,10 @@ fn livery_panel(
                 } else {
                     (Color::new(0.0, 0.0, 0.0, 0.6), 1.0)
                 };
-                let (sx, sy) = (vx + 27.0 * j as f32 + (24.0 - sw) / 2.0, y + (pitch - 8.0 - sh) / 2.0);
+                let (sx, sy) = (
+                    vx + 27.0 * j as f32 + (24.0 - sw) / 2.0,
+                    y + (pitch - 8.0 - sh) / 2.0,
+                );
                 out.push(rect(sx, sy, sw, sh, *c, Some(border), 6.0, vec![], 0));
             }
         } else {
@@ -87,17 +111,43 @@ fn livery_panel(
                 _ => LOGOS[value],
             };
             let box_ = |dx, w, fill, s: &str, size| {
-                rect(vx + dx, y + 4.0, w, pitch - 16.0, fill, None, 8.0, text(s, size, WHITE), 0)
+                rect(
+                    vx + dx,
+                    y + 4.0,
+                    w,
+                    pitch - 16.0,
+                    fill,
+                    None,
+                    8.0,
+                    text(s, size, WHITE),
+                    0,
+                )
             };
             let arrow = Color::new(0.25, 0.3, 0.5, 1.0);
             out.push(box_(0.0, 34.0, arrow, "<", 24.0));
-            out.push(box_(40.0, 200.0, Color::new(0.06, 0.07, 0.10, 1.0), name, 22.0));
+            out.push(box_(
+                40.0,
+                200.0,
+                Color::new(0.06, 0.07, 0.10, 1.0),
+                name,
+                22.0,
+            ));
             out.push(box_(246.0, 34.0, arrow, ">", 24.0));
         }
     }
     let y = top + pitch * LIVERY_ROWS as f32;
     let on = sel == Some(LIVERY_ROWS);
-    out.push(rect(x + 8.0, y, w - 16.0, pitch - 4.0, last.1, on.then_some((WHITE, 3.0)), 10.0, text(last.0, 22.0, WHITE), 0));
+    out.push(rect(
+        x + 8.0,
+        y,
+        w - 16.0,
+        pitch - 4.0,
+        last.1,
+        on.then_some((WHITE, 3.0)),
+        10.0,
+        text(last.0, 22.0, WHITE),
+        0,
+    ));
 }
 
 impl Game {
@@ -127,7 +177,10 @@ impl Game {
         let cols = self.car_colors();
         // Online, while others are still racing, only the cars that have finished are listed.
         let partial = self.mode == Mode::Online && !self.net_over;
-        let finished = self.race_order.iter().filter(|&&c| !partial || self.cars[c].place.is_some());
+        let finished = self
+            .race_order
+            .iter()
+            .filter(|&&c| !partial || self.cars[c].place.is_some());
         for (row, &car) in finished.enumerate() {
             let s = format!("{}.  {}", row + 1, names[car]);
             out.push(Hud::Text {
@@ -167,7 +220,10 @@ impl Game {
             h: SPLIT_PREVIEW.2,
             caption: Some((
                 if host {
-                    format!("HOSTING AN ONLINE RACE  -  {} of {MAX_PLAYERS} players", players.len())
+                    format!(
+                        "HOSTING AN ONLINE RACE  -  {} of {MAX_PLAYERS} players",
+                        players.len()
+                    )
                 } else {
                     "ONLINE RACE".to_string()
                 },
@@ -182,19 +238,62 @@ impl Game {
         } else {
             ("WAITING FOR THE HOST", Color::new(0.2, 0.22, 0.28, 1.0))
         };
-        livery_panel(out, x, top, "YOUR CAR", me.color(), me, Some(self.lobby_sel), last);
+        livery_panel(
+            out,
+            x,
+            top,
+            "YOUR CAR",
+            me.color(),
+            me,
+            Some(self.lobby_sel),
+            last,
+        );
 
         // Right: the players, in grid order, each with a swatch of their paint.
-        let (cx, cw) = (x + LIVERY_PANEL.0 + 16.0, SPLIT_PREVIEW.1 - LIVERY_PANEL.0 - 16.0);
+        let (cx, cw) = (
+            x + LIVERY_PANEL.0 + 16.0,
+            SPLIT_PREVIEW.1 - LIVERY_PANEL.0 - 16.0,
+        );
         let ch = LIVERY_PANEL.1 * (LIVERY_ROWS + 1) as f32 + 62.0;
-        out.push(rect(cx, top - 52.0, cw, ch, Color::new(0.06, 0.07, 0.10, 0.94), Some((YELLOW, 4.0)), vec![], 0));
-        out.push(rect(cx, top - 48.0, cw, 34.0, clear, None, vec![("PLAYERS".into(), 28.0, YELLOW)], 0));
+        out.push(rect(
+            cx,
+            top - 52.0,
+            cw,
+            ch,
+            Color::new(0.06, 0.07, 0.10, 0.94),
+            Some((YELLOW, 4.0)),
+            vec![],
+            0,
+        ));
+        out.push(rect(
+            cx,
+            top - 48.0,
+            cw,
+            34.0,
+            clear,
+            None,
+            vec![("PLAYERS".into(), 28.0, YELLOW)],
+            0,
+        ));
         let row_h = 56.0;
         for slot in 0..MAX_PLAYERS {
             let y = top + (row_h + 6.0) * slot as f32;
             let Some(l) = players.get(slot) else {
-                let lines = vec![("waiting for a player...".to_string(), 20.0, Color::new(0.5, 0.52, 0.58, 1.0))];
-                out.push(rect(cx + 8.0, y, cw - 16.0, row_h, Color::new(0.09, 0.1, 0.14, 1.0), None, lines, 0));
+                let lines = vec![(
+                    "waiting for a player...".to_string(),
+                    20.0,
+                    Color::new(0.5, 0.52, 0.58, 1.0),
+                )];
+                out.push(rect(
+                    cx + 8.0,
+                    y,
+                    cw - 16.0,
+                    row_h,
+                    Color::new(0.09, 0.1, 0.14, 1.0),
+                    None,
+                    lines,
+                    0,
+                ));
                 continue;
             };
             let tag = match (slot == 0, slot == you) {
@@ -205,11 +304,24 @@ impl Game {
             };
             let lines = vec![
                 (format!("Player {}{tag}", slot + 1), 22.0, WHITE),
-                (format!("{}, {}", KIND_NAMES[l.kind], PAINTS[l.paint].0), 16.0, LIGHTGRAY),
+                (
+                    format!("{}, {}", KIND_NAMES[l.kind], PAINTS[l.paint].0),
+                    16.0,
+                    LIGHTGRAY,
+                ),
             ];
             let border = (slot == you).then_some((YELLOW, 3.0));
             out.push(rect(cx + 8.0, y, cw - 16.0, row_h, dark, border, lines, -1));
-            out.push(rect(cx + cw - 16.0 - 46.0, y + 10.0, 30.0, row_h - 20.0, l.color(), Some((WHITE, 2.0)), vec![], 0));
+            out.push(rect(
+                cx + cw - 16.0 - 46.0,
+                y + 10.0,
+                30.0,
+                row_h - 20.0,
+                l.color(),
+                Some((WHITE, 2.0)),
+                vec![],
+                0,
+            ));
         }
         // Below the list: how to join (host), or how the connection is going (guest).
         let info_y = top + (row_h + 6.0) * MAX_PLAYERS as f32 + 4.0;
@@ -218,11 +330,27 @@ impl Game {
             (Some(addr), Some(Net::Host(h))) => vec![
                 ("Friends on your network join with".to_string(), 16.0, note),
                 (addr, 30.0, WHITE),
-                (format!("Over the internet: forward UDP port {} on your router", h.port), 15.0, note),
+                (
+                    format!(
+                        "Over the internet: forward UDP port {} on your router",
+                        h.port
+                    ),
+                    15.0,
+                    note,
+                ),
             ],
             _ => vec![(self.lobby_status(), 20.0, WHITE)],
         };
-        out.push(rect(cx + 8.0, info_y, cw - 16.0, top + ch - 52.0 - info_y - 8.0, clear, None, lines, 0));
+        out.push(rect(
+            cx + 8.0,
+            info_y,
+            cw - 16.0,
+            top + ch - 52.0 - info_y - 8.0,
+            clear,
+            None,
+            lines,
+            0,
+        ));
 
         let hint = if host {
             "Up/Down: choose   Left/Right or click: change   Start button / Enter: race   Esc: leave"
@@ -251,15 +379,26 @@ impl Game {
             let last = if ready {
                 ("READY!  (nitro key: undo)", Color::new(0.1, 0.6, 0.25, 1.0))
             } else {
-                ("Ready? press right / nitro", Color::new(0.2, 0.22, 0.28, 1.0))
+                (
+                    "Ready? press right / nitro",
+                    Color::new(0.2, 0.22, 0.28, 1.0),
+                )
             };
             let sel = (!ready).then_some(self.split_sel[p]);
             let title = format!("PLAYER {}", p + 1);
-            livery_panel(out, split_panel_x(1 - p), SPLIT_TOP, &title, self.car_colors()[p], l, sel, last);
+            livery_panel(
+                out,
+                split_panel_x(1 - p),
+                SPLIT_TOP,
+                &title,
+                self.car_colors()[p],
+                l,
+                sel,
+                last,
+            );
         }
         out.push(Hud::CenterAt {
-            s: "Gas / Brake: choose a row   Steer: change it   Nitro key: ready"
-                .into(),
+            s: "Gas / Brake: choose a row   Steer: change it   Nitro key: ready".into(),
             y: SCREEN_H - 36.0,
             size: 20.0,
             col: LIGHTGRAY,
@@ -338,7 +477,8 @@ impl Game {
                         col: YELLOW,
                     });
                     out.push(Hud::CenterAt {
-                        s: "Left / Right to change. Tyre tracks: pixels of driving (0 = none)".into(),
+                        s: "Left / Right to change. Tyre tracks: pixels of driving (0 = none)"
+                            .into(),
                         y: 800.0,
                         size: 22.0,
                         col: WHITE,
@@ -454,7 +594,10 @@ impl Game {
                 size: 90.0,
                 col: YELLOW,
             });
-            for (i, label) in ["Resume", "Options", "Quit to main menu"].iter().enumerate() {
+            for (i, label) in ["Resume", "Options", "Quit to main menu"]
+                .iter()
+                .enumerate()
+            {
                 let (y, size) = PAUSE_ITEMS[i];
                 let (s, col) = if i == self.pause_sel {
                     (format!("> {} <", label), WHITE)
@@ -481,7 +624,13 @@ impl Game {
         }
         // The tuner can start with no cars on the map at all.
         if self.cars.is_empty() {
-            out.push(t("Test drive  no cars yet: press Add car".into(), 10.0, 24.0, 28.0, WHITE));
+            out.push(t(
+                "Test drive  no cars yet: press Add car".into(),
+                10.0,
+                24.0,
+                28.0,
+                WHITE,
+            ));
             return out;
         }
         let player = &self.cars[0];
@@ -570,7 +719,10 @@ impl Game {
                 WHITE,
             ));
         } else if self.mode == Mode::Online {
-            if matches!(self.state, State::Race | State::Countdown(_) | State::Results) {
+            if matches!(
+                self.state,
+                State::Race | State::Countdown(_) | State::Results
+            ) {
                 out.push(t(
                     format!(
                         "Online  Lap {}/{}  Pos {}/4  Nitro {}",
@@ -653,7 +805,11 @@ impl Game {
                     s: if split {
                         format!("{winner} wins!")
                     } else if online {
-                        let place = self.race_order.iter().position(|&c| c == 0).map_or(4, |p| p + 1);
+                        let place = self
+                            .race_order
+                            .iter()
+                            .position(|&c| c == 0)
+                            .map_or(4, |p| p + 1);
                         format!("Finished {place}!")
                     } else {
                         format!(
@@ -769,7 +925,16 @@ impl Game {
                 });
                 let (x, top) = GARAGE_PANEL;
                 let sel = Some(self.garage_sel);
-                livery_panel(&mut out, x, top, "CHOOSE YOUR CAR", self.car_colors()[0], &self.livery, sel, ("CONTINUE", Color::new(0.1, 0.65, 0.25, 1.0)));
+                livery_panel(
+                    &mut out,
+                    x,
+                    top,
+                    "CHOOSE YOUR CAR",
+                    self.car_colors()[0],
+                    &self.livery,
+                    sel,
+                    ("CONTINUE", Color::new(0.1, 0.65, 0.25, 1.0)),
+                );
                 out.push(Hud::CenterAt {
                     s: "Up/Down: choose   Left/Right or click: change   Enter: continue".into(),
                     y: top + LIVERY_PANEL.1 * (LIVERY_ROWS + 1) as f32 + 40.0,

@@ -1,15 +1,17 @@
 # MicroToys – AI reference
 
-Top-down toy-car racing game. Rust 2021, Bevy 0.20 (`wav` feature only). Single binary crate `microtoys`, ~11k lines, no asset files (textures and audio are generated at runtime).
+Top-down toy-car racing game. Rust 2021, Bevy 0.20 (`wav` feature only). Binary crate `microtoys`, plus a tiny `xtask` package that prints `cargo cmds`. ~11k lines, no asset files (textures and audio are generated at runtime).
 
 ## Commands
 
 ```bash
 cargo run --release          # play
 cargo dev                    # fast iteration: `run --features dev` (Bevy dynamically linked; not for release)
-cargo tune                   # `run --features dev,tuner`: opens a second window with live sliders (see Tuning)
+cargo tune -- puddles        # `run --features dev,bench`: small window, infinite eastbound strip (sliding window, tiled dirt), ramping sliders (see `src/bench.rs`, `src/track/bench.rs`)
+cargo tune -- 42 mud_patches # optional seed before feature name; aliases: mud, jump, crest, ...
 cargo test                   # unit tests (car, career, gfx, input, net, track, tuning, ui)
 cargo clippy                 # main.rs allows too_many_arguments / needless_range_loop on purpose
+cargo cmds                   # cheat sheet of the commands above (`xtask`; `cargo help` is reserved)
 ```
 
 Debug environment variables (read in `src/main.rs`):
@@ -45,8 +47,9 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 | `gfx.rs` | `Color`, `GMesh` (CPU triangle mesh uploaded to Bevy), tiny RNG (`gfx::rng`, seeded via `srand`) |
 | `net.rs` | Online play over UDP (std sockets, no extra crate): wire format, `Host`, `Client`, loopback test. Plain Rust, no Bevy. The `online_*`/`net_*` methods at the end of `game.rs` connect it to the race |
 | `tuning.rs` | Table of live-tunable numbers (ramps, bridges, jump and grip physics): one `tunables!` row each, read as `tuning::ramp_h()`. Overrides come from `tuning.txt` (gitignored) then `MICROTOYS_TUNE`. Add new tweakable numbers here, not as `const`s |
-| `plugins/tuner.rs` | Feature `tuner` only: second window (bevy_egui) with sliders for every row; track values rebuild the map from the seed shown in the panel. "Copy as Rust" gives rows to paste over the defaults in `tuning.rs` |
-| `track/spec.rs` | `MapSpec`: the theme / crossing / per-element counts the generator is asked for (tuner "Map" section or `MICROTOYS_MAP`). With counts set, `Layout::random` tries 600 loops instead of 30 and keeps the closest; `spec::last_counts` reports what the map really has |
+| `bench.rs` | CLI feature names, minimal `MapSpec` per feature, which `tuning.rs` rows appear in the bench window |
+| `plugins/bench.rs` | Feature `bench` only: preview window plus a tuner window of sliders; rebuilds the map after track-baked slider changes |
+| `track/spec.rs` | `MapSpec`: theme / crossing / per-element and feature counts (`MICROTOYS_MAP` or the feature bench). With counts set, `Layout::random` tries 600 loops instead of 30 and keeps the closest; `spec::last_counts` reports what the map really has |
 | `fx.rs`, `sfx.rs`, `minimap.rs`, `showroom.rs` | Particles/effects, synthesised WAV sounds, corner minimap, shop test-drive camera / garage turntable |
 
 ## Key concepts

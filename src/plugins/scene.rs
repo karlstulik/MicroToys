@@ -9,7 +9,7 @@ use crate::track::{self, LAND_H, LAND_W, SCREEN_H, SCREEN_W};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::camera::{OrthographicProjection, Projection, ScalingMode, Viewport};
-use bevy::image::ImageSampler;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::{DebandDither, Tonemapping};
@@ -209,15 +209,28 @@ fn sync_track(
         commands.entity(e).despawn();
     }
     let t = &game.track;
-    let mini = images.add(minimap_image(t));
-    for mut node in &mut minimap {
-        node.image = mini.clone();
+    #[cfg(feature = "bench")]
+    let bench = game.bench_preview;
+    #[cfg(not(feature = "bench"))]
+    let bench = false;
+    if bench {
+        // No minimap preview on the straight strip.
+    } else {
+        let mini = images.add(minimap_image(t));
+        for mut node in &mut minimap {
+            node.image = mini.clone();
+        }
     }
     let bytes: Vec<u8> = t.map.iter().flatten().copied().collect();
-    let mut map = Image::new(
+    let (mw, mh) = if bench {
+        (crate::bench::BENCH_TILE, crate::bench::BENCH_TILE)
+    } else {
+        (LAND_W as u32, LAND_H as u32)
+    };
+    let mut map_img = Image::new(
         Extent3d {
-            width: LAND_W as u32,
-            height: LAND_H as u32,
+            width: mw,
+            height: mh,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -225,14 +238,25 @@ fn sync_track(
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
-    map.sampler = ImageSampler::nearest();
-    let map = images.add(map);
+    map_img.sampler = if bench {
+        ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::Repeat,
+            mag_filter: ImageFilterMode::Nearest,
+            min_filter: ImageFilterMode::Nearest,
+            mipmap_filter: ImageFilterMode::Nearest,
+            ..default()
+        })
+    } else {
+        ImageSampler::nearest()
+    };
+    let land_tex = images.add(map_img);
 
-    let parts = [
-        (&t.textured, Some(map), false, 0.0),
-        (&t.plain, None, false, 0.0),
-        (&t.water, None, true, 1.0),
-    ];
+    let mut layers: Vec<(&GMesh, Option<Handle<Image>>, bool, f32)> = Vec::new();
+    layers.push((&t.textured, Some(land_tex.clone()), false, 0.0));
+    layers.push((&t.plain, None, false, 0.0));
+    layers.push((&t.water, None, true, 1.0));
+
     // Bevy warns about (and skips) meshes without vertices, so empty barriers are not uploaded.
     if !t.barrier.idx.is_empty() {
         commands.spawn((
@@ -243,7 +267,7 @@ fn sync_track(
             BarrierPart,
         ));
     }
-    for (mesh, tex, blend, bias) in parts {
+    for (mesh, tex, blend, bias) in layers {
         if mesh.idx.is_empty() {
             continue; // e.g. no water on this map
         }
@@ -257,7 +281,11 @@ fn sync_track(
 }
 
 /// What `fit_view` changes on a camera.
-type SplitCamData = (&'static mut Projection, &'static mut Transform, &'static mut Camera);
+type SplitCamData = (
+    &'static mut Projection,
+    &'static mut Transform,
+    &'static mut Camera,
+);
 
 /// The main game camera, as opposed to the car showcase camera.
 type GameCamera = (With<Camera3d>, Without<ShowCam>, Without<SplitCam>);
@@ -286,7 +314,11 @@ fn fit_view(
         && game.cars.len() > 1
         && matches!(game.state, State::Race | State::Countdown(_));
     for mut v in &mut divider {
-        *v = if split { Visibility::Visible } else { Visibility::Hidden };
+        *v = if split {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
     }
     let (pw, ph) = (w.physical_width(), w.physical_height());
     if split {
@@ -307,11 +339,15 @@ fn fit_view(
         });
         cam_b.is_active = true;
         // Each view shows less of the map than a full-screen one, so it is zoomed out a little.
-        game.view_zoom += (game.zoom * 0.75 - game.view_zoom) * (1.0 - (-5.0 * time.delta_secs()).exp());
+        game.view_zoom +=
+            (game.zoom * 0.75 - game.view_zoom) * (1.0 - (-5.0 * time.delta_secs()).exp());
         let ease = 1.0 - (-5.0 * time.delta_secs()).exp();
         game.view_zoom2 += (game.zoom2 * 0.75 - game.view_zoom2) * ease;
         let aspect = half as f32 / ph as f32;
-        let (vh, vh2) = (SCREEN_H / game.view_zoom.max(1.0), SCREEN_H / game.view_zoom2.max(1.0));
+        let (vh, vh2) = (
+            SCREEN_H / game.view_zoom.max(1.0),
+            SCREEN_H / game.view_zoom2.max(1.0),
+        );
         let (vw, vw2) = (vh * aspect, vh2 * aspect);
         let (land_w, land_h) = (track::LAND_VIEW_W, track::LAND_VIEW_H);
         let home = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
@@ -327,7 +363,10 @@ fn fit_view(
             (game.cam, &mut *tf, &mut *proj, vw, vh),
             (game.cam2, &mut *tf_b, &mut *proj_b, vw2, vh2),
         ] {
-            let (mx, my) = (((land_w - vw) / 2.0).max(0.0), ((land_h - vh) / 2.0).max(0.0));
+            let (mx, my) = (
+                ((land_w - vw) / 2.0).max(0.0),
+                ((land_h - vh) / 2.0).max(0.0),
+            );
             tf.translation.x = cam.x.clamp(home.x - mx, home.x + mx);
             tf.translation.y = -cam.y.clamp(home.y - my, home.y + my);
             if let Projection::Orthographic(o) = proj {
@@ -348,6 +387,32 @@ fn fit_view(
             cam_b.is_active = false;
         }
     }
+    #[cfg(feature = "bench")]
+    if game.bench_preview {
+        let z = crate::bench::BENCH_VIEW_ZOOM;
+        game.zoom = z;
+        game.view_zoom = z;
+        let vw = w.width() / z;
+        let vh = w.height() / z;
+        let follow = 1.0 - (-10.0 * time.delta_secs()).exp();
+        let target = game
+            .cars
+            .first()
+            .map_or(Vec2::new(SCREEN_W / 2.0, crate::bench::BENCH_LANE_Y), |c| {
+                track::project3(c.pos, c.z)
+            });
+        game.cam = game.cam + (target - game.cam) * follow;
+        tf.translation.x = game.cam.x;
+        tf.translation.y = -game.cam.y;
+        if let Projection::Orthographic(o) = &mut *proj {
+            o.scaling_mode = ScalingMode::Fixed {
+                width: vw,
+                height: vh,
+            };
+        }
+        ui_scale.0 = 1.0;
+        return;
+    }
     let a = w.width() / w.height();
     let (mut vw, mut vh) = ((SCREEN_H * a).max(SCREEN_W), (SCREEN_W / a).max(SCREEN_H));
     // Extent of the drawn land around the screen centre, in screen pixels.
@@ -359,22 +424,40 @@ fn fit_view(
     // On the title screen (splash, demo race, menu) and any other screen, the whole map shows.
     let on_track = matches!(game.state, State::Race | State::Countdown(_));
     let racing = game.menu.is_none() && on_track;
+    #[cfg(feature = "bench")]
+    let bench = game.bench_preview;
+    #[cfg(not(feature = "bench"))]
+    let bench = false;
     // On a tall (portrait) window the base view fits the map's width, which shows the whole map
     // far too small; while racing, zoom in until the view is as tall as the map, then follow the car.
     let portrait = a < 1.0;
-    let fit = if portrait { (vh / SCREEN_H).max(1.0) } else { 1.0 };
-    let want = if racing {
+    let fit = if bench {
+        1.0
+    } else if portrait {
+        (vh / SCREEN_H).max(1.0)
+    } else {
+        1.0
+    };
+    let want = if bench && racing {
+        1.0
+    } else if racing {
         game.zoom * fit
     } else {
         1.0
     };
-    game.view_zoom += (want - game.view_zoom) * (1.0 - (-5.0 * time.delta_secs()).exp());
+    if bench && racing {
+        game.view_zoom = 1.0;
+    } else {
+        game.view_zoom += (want - game.view_zoom) * (1.0 - (-5.0 * time.delta_secs()).exp());
+    }
     let zoom = game.view_zoom.max(1.0);
     let home = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
     // Follow while zooming in or out too, so the car never slides out of frame mid-glide.
     // On a tall (portrait) window the view always follows the car, even fully zoomed out.
-    let target = if racing && (zoom > 1.01 || portrait) {
-        game.cars.first().map_or(home, |c| track::project3(c.pos, c.z))
+    let target = if racing && (bench || zoom > 1.01 || portrait) {
+        game.cars
+            .first()
+            .map_or(home, |c| track::project3(c.pos, c.z))
     } else {
         home
     };
@@ -419,8 +502,16 @@ fn render_dynamic(
     // Bevy warns about every upload of a mesh without vertices, and this runs each frame, so an
     // empty part (say no transparent sprites this frame) is hidden and not written.
     for (part, mut vis) in &mut parts {
-        let empty = if part.alpha { alpha.idx.is_empty() } else { opaque.idx.is_empty() };
-        *vis = if empty { Visibility::Hidden } else { Visibility::Inherited };
+        let empty = if part.alpha {
+            alpha.idx.is_empty()
+        } else {
+            opaque.idx.is_empty()
+        };
+        *vis = if empty {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
     }
     if !opaque.idx.is_empty() {
         if let Some(mut m) = meshes.get_mut(&dynamic.opaque) {

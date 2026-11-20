@@ -294,7 +294,8 @@ fn wall_scrape() -> AudioSource {
             a += (x - a) * 0.25;
             b += (a - b) * 0.08;
             c += (b - c) * 0.3;
-            let drag = 0.5 + 0.5 * (TAU * 6.0 * t).sin().abs() * (0.6 + 0.4 * (TAU * 15.0 * t).sin());
+            let drag =
+                0.5 + 0.5 * (TAU * 6.0 * t).sin().abs() * (0.6 + 0.4 * (TAU * 15.0 * t).sin());
             (b * 2.2 + (a - b) * 0.5 + c * 1.5) * drag
         })
         .collect();

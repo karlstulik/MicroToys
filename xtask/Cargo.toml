@@ -1,0 +1,6 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Prints the Cargo commands used in this repo (`cargo cmds`)."

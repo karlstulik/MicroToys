@@ -4,6 +4,7 @@
 // Release builds on Windows are GUI-subsystem apps, so no console window opens.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bench;
 mod car;
 mod career;
 mod fx;
@@ -24,8 +25,29 @@ use game::Game;
 use gfx::rng as rand;
 use plugins::{apply_debug_start, env, window_plugin, MicroToysPlugins};
 
+/// Command-line seed and feature name for `cargo tune -- [seed] <feature>`.
+#[cfg(feature = "bench")]
+fn cli_bench_args() -> (Option<u64>, Option<String>) {
+    let mut seed = None;
+    let mut feature = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if let Some(v) = a.strip_prefix("--seed=") {
+            seed = v.parse().ok();
+        } else if a == "--seed" {
+            seed = args.next().and_then(|v| v.parse().ok());
+        } else if let Ok(n) = a.parse::<u64>() {
+            seed = Some(n);
+        } else if !a.starts_with('-') {
+            feature = Some(a);
+        }
+    }
+    (seed, feature)
+}
+
 /// Map seed from the command line: `cargo run -- 42`, `-- --seed 42` or `-- --seed=42`.
 /// Takes priority over `MICROTOYS_SEED`.
+#[cfg(not(feature = "bench"))]
 fn cli_seed() -> Option<u64> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -54,7 +76,22 @@ fn main() {
     tuning::init();
     track::spec::init(&track::element_names());
     let now = clock_seed();
-    let seed = cli_seed()
+    #[cfg(feature = "bench")]
+    let (cli_seed, feature_name) = cli_bench_args();
+    #[cfg(feature = "bench")]
+    let feature = feature_name
+        .as_deref()
+        .and_then(bench::parse_feature)
+        .unwrap_or_else(|| {
+            eprintln!(
+                "Usage: cargo tune -- [seed] <feature>\nFeatures: {}",
+                bench::feature_usage_list()
+            );
+            std::process::exit(1);
+        });
+    #[cfg(not(feature = "bench"))]
+    let cli_seed = cli_seed();
+    let seed = cli_seed
         .or_else(|| env("MICROTOYS_SEED").and_then(|s| s.parse().ok()))
         .unwrap_or(now);
     rand::srand(seed);
@@ -62,16 +99,13 @@ fn main() {
     let mut game = Game::new();
     apply_debug_start(&mut game);
     let mut app = App::new();
-    // The default log filter plus one quiet spot: bevy_egui warns once at start-up when the tuner
-    // window's input is set up before winit has made its native window. It is harmless, so only
-    // that module is hidden here.
     let logs = bevy::log::LogPlugin {
         filter: "wgpu=error,naga=warn,bevy_egui::input=error".into(),
         ..default()
     };
     app.add_plugins(DefaultPlugins.set(window_plugin()).set(logs))
         .insert_resource(game);
-    #[cfg(feature = "tuner")]
-    app.insert_resource(plugins::MapSeed(seed));
+    #[cfg(feature = "bench")]
+    app.insert_resource(bench::BenchConfig { feature, seed });
     app.add_plugins(MicroToysPlugins).run();
 }

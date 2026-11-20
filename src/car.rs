@@ -816,7 +816,11 @@ impl Car {
     /// the rest is sideways (or backwards) slide.
     fn set_velocity(&mut self, v: Vec2) {
         let f = vec2(self.angle.cos(), self.angle.sin());
-        let min = if self.reversing { -crate::tuning::reverse_max() } else { 0.0 };
+        let min = if self.reversing {
+            -crate::tuning::reverse_max()
+        } else {
+            0.0
+        };
         self.speed = v.dot(f).max(min);
         self.knock = v - f * self.speed;
     }
@@ -963,7 +967,11 @@ impl Car {
             } else {
                 (self.speed + friction).min(0.0)
             };
-            let min = if self.reversing { -crate::tuning::reverse_max() } else { 0.0 };
+            let min = if self.reversing {
+                -crate::tuning::reverse_max()
+            } else {
+                0.0
+            };
             self.speed = self.speed.max(min);
 
             // Gravity along the slope (computed above): climbing slows the car, downhill speeds it.
@@ -993,7 +1001,12 @@ impl Car {
         // Slippery ground: the wheel still swings the nose round, but the tyres cannot hold the
         // line, so the tail steps out (a little less with better traction).
         let slide = track.surface_at(self.pos).slide() * (1.0 - 0.1 * trac).max(0.3);
-        self.angle += steer * steer_dir * self.turn_rate() * grip * (1.0 + crate::tuning::slide_turn() * slide) * dt;
+        self.angle += steer
+            * steer_dir
+            * self.turn_rate()
+            * grip
+            * (1.0 + crate::tuning::slide_turn() * slide)
+            * dt;
         self.steer = steer;
         if self.air {
             self.spin = 0.0; // no turning in the air
@@ -1042,7 +1055,10 @@ impl Car {
             let mut v = self.velocity();
             let into = -v.dot(n);
             if into > 0.0 {
-                v = shrink(v + n * into * (1.0 + crate::tuning::wall_bounce()), crate::tuning::wall_drag() * into * armor);
+                v = shrink(
+                    v + n * into * (1.0 + crate::tuning::wall_bounce()),
+                    crate::tuning::wall_drag() * into * armor,
+                );
                 self.wall_hit = into;
             }
             // Scraping along it slows the car and turns it to run alongside (turning the body
@@ -1064,7 +1080,11 @@ impl Car {
         let ground = track.height_on(self.pos, seg);
         let was_air = self.air;
         let vz_before = self.vz;
-        let g = if self.vz < 0.0 { crate::tuning::air_g() * crate::tuning::fall_mult() } else { crate::tuning::air_g() };
+        let g = if self.vz < 0.0 {
+            crate::tuning::air_g() * crate::tuning::fall_mult()
+        } else {
+            crate::tuning::air_g()
+        };
         let z_new = self.z + self.vz * dt - 0.5 * g * dt * dt;
         if z_new > ground + 2.0 {
             self.z = z_new;
@@ -1088,7 +1108,9 @@ impl Car {
                 // A slow car gets a little extra lift so it still clears the jump.
                 let slow = (1.0 - self.speed / self.top_speed()).clamp(0.0, 1.0);
                 // Never faster upward than the car is travelling, so a crawling car only hops.
-                (rise * crate::tuning::launch_boost() * (1.0 + crate::tuning::slow_launch_bonus() * slow))
+                (rise
+                    * crate::tuning::launch_boost()
+                    * (1.0 + crate::tuning::slow_launch_bonus() * slow))
                     .min(crate::tuning::launch_max_vz())
                     .min(self.speed.max(0.0) * crate::tuning::launch_vz_per_speed())
             } else if track.on_rolling(self.pos, seg) {
@@ -1309,7 +1331,7 @@ impl Car {
     fn grip_at(&self, track: &Track, p: Vec2) -> f32 {
         let trac = self.traction();
         let g = track.surface_at(p).handling().2;
-        let mut g = g + (1.0 - g).max(0.0) * 0.12 * trac;
+        let mut g = g + (1.0 - g).max(0.0_f32) * 0.12 * trac;
         if track.in_puddle(p) {
             g *= 0.6;
         }

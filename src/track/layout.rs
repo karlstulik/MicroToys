@@ -167,7 +167,16 @@ pub(super) const PATTERNS: [Pattern; 10] = [
     },
     Pattern {
         name: "horseshoe",
-        cells: &[(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (2, 3), (1, 3), (0, 3)],
+        cells: &[
+            (0, 0),
+            (1, 0),
+            (2, 0),
+            (2, 1),
+            (2, 2),
+            (2, 3),
+            (1, 3),
+            (0, 3),
+        ],
         exit: 2,
         extra: &[(0, 1), (1, 1), (0, 2), (1, 2)],
         line: horseshoe_line,
@@ -362,7 +371,11 @@ pub(super) fn plan(path: &[(i32, i32)], shapes: &[&str], zigzag: bool) -> (Vec<E
                     leader[i] = Some((pi, mirror, rot));
                     taken.extend(extra);
                     // A zigzag climb is built from hairpins.
-                    score += if zigzag && pat.name == "hairpin" { pat.weight * 6 } else { pat.weight };
+                    score += if zigzag && pat.name == "hairpin" {
+                        pat.weight * 6
+                    } else {
+                        pat.weight
+                    };
                     break 'patterns;
                 }
             }
@@ -579,16 +592,4 @@ pub(super) fn count_elements(path: &[(i32, i32)], entries: &[Entry]) -> Vec<usiz
         }
     }
     counts
-}
-
-/// (min, max) count of each element (see `element_names`): the most that could fit on the grid.
-#[cfg(feature = "tuner")]
-pub(super) fn element_ranges() -> Vec<(usize, usize)> {
-    let cells = COLS * ROWS;
-    let mut r: Vec<(usize, usize)> =
-        PATTERNS.iter().map(|p| (0, cells / (p.cells.len() + p.extra.len()).max(1))).collect();
-    // Plain straights and corners: a loop always has a start straight and at least four corners
-    // (a bare rectangle).
-    r.extend([(1, cells), (4, cells)]);
-    r
 }

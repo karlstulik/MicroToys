@@ -1,6 +1,7 @@
 use crate::gfx::{rng as rand, Color, GMesh};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 
+mod bench;
 mod layout;
 mod mesh;
 mod road;
@@ -159,7 +160,8 @@ impl Liquid {
 /// The depth profile of a pool towards its rim: 1 over most of the pool, easing to 0 where it
 /// meets the solid road. `d2` is the squared distance from the centre in units of the radii.
 pub fn shoal(d2: f32) -> f32 {
-    let t = ((1.0 - d2) / 0.55).clamp(0.0, 1.0);
+    let band = crate::tuning::puddle_shoal_band();
+    let t = ((1.0 - d2) / band).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -486,11 +488,17 @@ impl Layout {
                 figure8 = true;
                 kind = k;
             }
-        } else if figure8 && wanted.iter().any(|&(f, k)| k == kind && spec.feature(f) == Some(0)) {
+        } else if figure8
+            && wanted
+                .iter()
+                .any(|&(f, k)| k == kind && spec.feature(f) == Some(0))
+        {
             figure8 = false;
         }
         let drawn_zigzag = !th.paved && rand::gen_range(0, 10) < 3;
-        let zigzag = spec.feature(spec::ZIGZAG).map_or(drawn_zigzag, |n| n > 0 && !th.paved);
+        let zigzag = spec
+            .feature(spec::ZIGZAG)
+            .map_or(drawn_zigzag, |n| n > 0 && !th.paved);
         spec::note_feature(spec::ZIGZAG, zigzag as usize);
         // Asked for particular element counts? Look through many more loops for the closest.
         let tries = if spec.wants_counts() { 600 } else { 30 };
@@ -506,8 +514,7 @@ impl Layout {
             let dev = spec.deviation(&count_elements(&path, &entries));
             let better = best.as_ref().is_none_or(|b| {
                 let b_long = b.0.len() >= 38;
-                (std::cmp::Reverse(dev), long_enough, score)
-                    > (std::cmp::Reverse(b.3), b_long, b.2)
+                (std::cmp::Reverse(dev), long_enough, score) > (std::cmp::Reverse(b.3), b_long, b.2)
             });
             if has_start && better {
                 best = Some((path, entries, score, dev));
@@ -549,7 +556,10 @@ impl Layout {
         // Surface sections: a few runs of the same surface around the loop.
         let m = parts.len();
         let drawn_sections = rand::gen_range(3usize, 6);
-        let sections = spec.feature(spec::SECTIONS).unwrap_or(drawn_sections).max(1);
+        let sections = spec
+            .feature(spec::SECTIONS)
+            .unwrap_or(drawn_sections)
+            .max(1);
         spec::note_feature(spec::SECTIONS, sections);
         let mut cur = th.surfaces[0];
         // One section means no surface changes at all.
@@ -655,6 +665,13 @@ impl Track {
         Self::from_layout(Layout::random())
     }
 
+    /// Sliding window of the infinite bench straight, centred on `center_x`.
+    #[cfg(feature = "bench")]
+    pub fn generate_bench(feature: usize, center_x: f32, seed: u64) -> Self {
+        let (x0, x1) = crate::bench::window(center_x);
+        Self::from_layout_bench(bench::layout(feature, x0, x1, seed))
+    }
+
     /// Build the most varied of `tries` random circuits: several surfaces, puddles and mud,
     /// hills, a jump or bridge, and a mix of bends (see `Layout::variety`).
     pub fn generate_varied(tries: usize) -> Self {
@@ -703,6 +720,50 @@ impl Track {
         let wear = build_road_meshes(&road, th, &mut textured, &mut plain, &mut water);
         let mut barrier = Builder::new();
         build_barrier_mesh(&road, th, &wear, &mut barrier);
+        Track {
+            textured: textured.mesh,
+            plain: plain.mesh,
+            barrier: barrier.mesh,
+            theme: ti,
+            wear,
+            barrier_dirty: false,
+            water: water.mesh,
+            map,
+            road,
+            points,
+            half_width: 42.0,
+        }
+    }
+
+    /// Road ribbon only: repeating dirt tile, no land, terrain or scenery (feature bench).
+    #[cfg(feature = "bench")]
+    fn from_layout_bench(layout: Layout) -> Self {
+        let Layout {
+            theme: ti,
+            road,
+            counts,
+            ..
+        } = layout;
+        spec::set_last(counts);
+        let th = &THEMES[ti];
+        let every = (40.0 / STEP) as usize;
+        let mut points: Vec<Vec2> = (0..road.n() / every.max(1))
+            .map(|k| road.pos[k * every.max(1)])
+            .collect();
+        if points.len() < 2 {
+            points = vec![road.pos[0], *road.pos.last().unwrap_or(&road.pos[0])];
+        }
+        // Same 32×32 dirt every rebuild so world-x tiling never pops.
+        crate::gfx::rng::srand(1);
+        let map = road_pattern(Surface::Dirt, 0);
+        let (textured, plain, water, wear, barrier) = with_tiled_uv(|| {
+            let (mut textured, mut plain, mut water) =
+                (Builder::new(), Builder::new(), Builder::new());
+            let wear = build_road_meshes(&road, th, &mut textured, &mut plain, &mut water);
+            let mut barrier = Builder::new();
+            build_barrier_mesh(&road, th, &wear, &mut barrier);
+            (textured, plain, water, wear, barrier)
+        });
         Track {
             textured: textured.mesh,
             plain: plain.mesh,
@@ -1232,7 +1293,10 @@ mod tests {
             );
             // Ramps lift the road to `ramp_h` right next to the trench.
             let top = r.lift.iter().copied().fold(0.0, f32::max);
-            assert!(top > crate::tuning::ramp_h() * 0.9, "seed {seed}: ramps only {top} high");
+            assert!(
+                top > crate::tuning::ramp_h() * 0.9,
+                "seed {seed}: ramps only {top} high"
+            );
         }
         assert!(
             crossings >= 3,
@@ -1390,14 +1454,3 @@ mod tests {
 pub fn element_names() -> Vec<&'static str> {
     layout::element_names()
 }
-
-/// (min, max) count of each element, in the order of `element_names`.
-#[cfg(feature = "tuner")]
-pub fn element_ranges() -> Vec<(usize, usize)> {
-    layout::element_ranges()
-}
-
-/// How far either way from a crossing the road is guaranteed to be straight (px): deck plus
-/// approach, or trench plus ramp, are kept within this.
-#[cfg(feature = "tuner")]
-pub const CROSSING_REACH: f32 = CROSS_STRAIGHT;

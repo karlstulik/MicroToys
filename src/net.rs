@@ -129,7 +129,12 @@ pub enum Reject {
 enum Msg {
     Hello(LiveryBytes),
     /// A guest's controls plus its own car's state (the guest is the authority on its own car).
-    Input { race_id: u16, seq: u16, input: Input, state: CarSnap },
+    Input {
+        race_id: u16,
+        seq: u16,
+        input: Input,
+        state: CarSnap,
+    },
     Bye,
     Reject(Reject),
     Lobby(LobbyInfo),
@@ -177,7 +182,8 @@ impl W {
     }
     /// -1..=1 in one byte.
     fn signed(&mut self, v: f32) {
-        self.0.push((v.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8);
+        self.0
+            .push((v.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8);
     }
     fn bytes(&mut self, b: &[u8]) {
         self.0.extend_from_slice(b);
@@ -302,7 +308,12 @@ fn encode(m: &Msg) -> Vec<u8> {
             w.bytes(l);
             w.0
         }
-        Msg::Input { race_id, seq, input, state } => {
+        Msg::Input {
+            race_id,
+            seq,
+            input,
+            state,
+        } => {
             let mut w = W::new(2);
             w.u16(*race_id);
             w.u16(*seq);
@@ -395,7 +406,11 @@ fn parse(kind: u8, r: &mut R) -> Option<Msg> {
             }
         }
         3 => Msg::Bye,
-        4 => Msg::Reject(if r.u8()? == 2 { Reject::Version } else { Reject::Full }),
+        4 => Msg::Reject(if r.u8()? == 2 {
+            Reject::Version
+        } else {
+            Reject::Full
+        }),
         5 => {
             let you = r.u8()?;
             let racing = r.bool()?;
@@ -404,7 +419,11 @@ fn parse(kind: u8, r: &mut R) -> Option<Msg> {
                 return None;
             }
             let players = (0..n).map(|_| r.livery()).collect::<Option<Vec<_>>>()?;
-            Msg::Lobby(LobbyInfo { you, racing, players })
+            Msg::Lobby(LobbyInfo {
+                you,
+                racing,
+                players,
+            })
         }
         6 => {
             let race_id = r.u16()?;
@@ -570,7 +589,12 @@ impl Host {
 
     /// The newest state of its own car that the guest driving `car` has reported, once.
     pub fn take_state(&mut self, car: usize) -> Option<CarSnap> {
-        self.peers.iter_mut().flatten().find(|p| p.car == Some(car))?.state.take()
+        self.peers
+            .iter_mut()
+            .flatten()
+            .find(|p| p.car == Some(car))?
+            .state
+            .take()
     }
 
     fn send(&self, to: SocketAddr, m: &Msg) {
@@ -599,7 +623,10 @@ impl Host {
         }
         let now = self.now;
         for i in 0..self.peers.len() {
-            if self.peers[i].as_ref().is_some_and(|p| now - p.seen > TIMEOUT) {
+            if self.peers[i]
+                .as_ref()
+                .is_some_and(|p| now - p.seen > TIMEOUT)
+            {
                 self.drop_peer(i, &mut events);
             }
         }
@@ -652,7 +679,12 @@ impl Host {
                 // Answer at once so the joiner sees the lobby without waiting for the next beat.
                 self.announce_to(i);
             }
-            Msg::Input { race_id, seq, input, state } => {
+            Msg::Input {
+                race_id,
+                seq,
+                input,
+                state,
+            } => {
                 if let (Some(i), true) = (known, race_id == self.race_id) {
                     if let Some(p) = &mut self.peers[i] {
                         p.seen = self.now;
@@ -736,7 +768,13 @@ impl Host {
     }
 
     /// Send every guest in the race the state of the race (each with its own car number).
-    pub fn send_snaps(&mut self, phase: Phase, timer: f32, order: [u8; MAX_PLAYERS], cars: &[CarSnap]) {
+    pub fn send_snaps(
+        &mut self,
+        phase: Phase,
+        timer: f32,
+        order: [u8; MAX_PLAYERS],
+        cars: &[CarSnap],
+    ) {
         self.tick = self.tick.wrapping_add(1);
         let mut liveries = [[0; 6]; MAX_PLAYERS];
         for (slot, l) in liveries.iter_mut().zip(&self.liveries) {
@@ -821,7 +859,11 @@ pub struct Client {
 
 impl Client {
     pub fn connect(host: SocketAddr, livery: LiveryBytes) -> std::io::Result<Client> {
-        let bind = if host.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        let bind = if host.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
         let sock = UdpSocket::bind(bind)?;
         sock.connect(host)?;
         sock.set_nonblocking(true)?;
@@ -981,7 +1023,12 @@ mod tests {
             tick: 77,
             you: 2,
             humans: 3,
-            liveries: [[0, 1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6], [2, 3, 4, 5, 6, 7], [0; 6]],
+            liveries: [
+                [0, 1, 2, 3, 4, 5],
+                [1, 2, 3, 4, 5, 6],
+                [2, 3, 4, 5, 6, 7],
+                [0; 6],
+            ],
             phase: Phase::Race,
             timer: 1.5,
             order: [2, 0, 1, 3],
@@ -1019,7 +1066,10 @@ mod tests {
         assert_eq!(roundtrip(lobby.clone()), lobby);
         assert_eq!(roundtrip(Msg::Bye), Msg::Bye);
         assert_eq!(roundtrip(Msg::Closed), Msg::Closed);
-        assert_eq!(roundtrip(Msg::Reject(Reject::Full)), Msg::Reject(Reject::Full));
+        assert_eq!(
+            roundtrip(Msg::Reject(Reject::Full)),
+            Msg::Reject(Reject::Full)
+        );
     }
 
     #[test]
@@ -1031,8 +1081,16 @@ mod tests {
             down: false,
         };
         let state = CarSnap::default();
-        let Msg::Input { race_id, input: got, .. } =
-            roundtrip(Msg::Input { race_id: 3, seq: 1, input, state })
+        let Msg::Input {
+            race_id,
+            input: got,
+            ..
+        } = roundtrip(Msg::Input {
+            race_id: 3,
+            seq: 1,
+            input,
+            state,
+        })
         else {
             panic!("wrong message");
         };
@@ -1077,7 +1135,10 @@ mod tests {
 
     #[test]
     fn addresses_parse() {
-        assert_eq!(parse_addr("10.0.0.2"), Some(SocketAddr::new("10.0.0.2".parse().unwrap(), PORT)));
+        assert_eq!(
+            parse_addr("10.0.0.2"),
+            Some(SocketAddr::new("10.0.0.2".parse().unwrap(), PORT))
+        );
         assert_eq!(parse_addr(" 10.0.0.2:9000 ").map(|a| a.port()), Some(9000));
         assert_eq!(parse_addr(""), None);
         assert_eq!(parse_addr("not an address"), None);
@@ -1119,7 +1180,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let snap = client.take_snap().expect("a snapshot arrived");
-        assert_eq!((snap.race_id, snap.seed, snap.you, snap.humans), (host.race_id, 42, 1, 2));
+        assert_eq!(
+            (snap.race_id, snap.seed, snap.you, snap.humans),
+            (host.race_id, 42, 1, 2)
+        );
         assert_eq!(host.input_for(1).map(|i| i.throttle), Some(1.0));
 
         drop(client); // says goodbye

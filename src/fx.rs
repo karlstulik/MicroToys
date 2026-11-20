@@ -410,7 +410,9 @@ impl Fx {
         if n < 8 {
             return;
         }
-        let lines = laps.min(crate::track::spec::MAX_TYRE_LAPS).saturating_sub(1) as u32;
+        let lines = laps
+            .min(crate::track::spec::MAX_TYRE_LAPS)
+            .saturating_sub(1) as u32;
         for k in 0..=lines {
             let racing = k == 0;
             let r = |_: u32| rand::gen_range(0.0, 1.0);
@@ -822,7 +824,8 @@ impl Fx {
                 Some(Liquid::Clear) => {
                     // (a puddle that has just been churned up washes less)
                     let murk = track.puddle_index(car.pos).map_or(0.0, |k| self.murk[k]);
-                    dirt_gain[i] -= 0.6 * reach * speed.max(0.4) * (1.0 - murk / MURK_MAX).max(0.0);
+                    dirt_gain[i] -=
+                        0.6 * reach * speed.max(0.4) * (1.0 - murk / MURK_MAX).max(0.0_f32);
                     // Once it has turned properly muddy it stains the car instead.
                     if murk > 0.6 {
                         dirt_gain[i] += 0.5 * reach * speed.max(0.4) * (murk - 0.6);

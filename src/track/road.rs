@@ -56,7 +56,9 @@ pub(super) fn bridge_h() -> f32 {
     let slope = crate::tuning::bridge_slope()
         .max(crate::tuning::BRIDGE_MIN_H / len)
         .min(crate::tuning::BRIDGE_MAX_SLOPE);
-    crate::tuning::bridge_h().max(crate::tuning::BRIDGE_MIN_H).min(len * slope)
+    crate::tuning::bridge_h()
+        .max(crate::tuning::BRIDGE_MIN_H)
+        .min(len * slope)
 }
 
 /// Smoother-step: 0 to 1 with zero slope and zero curvature at both ends (smoother than `ease`).
@@ -194,6 +196,7 @@ pub(super) const BUCKET: f32 = 64.0;
 
 /// Spatial index over the road's segments (sample i to sample i+1).
 pub(super) struct Buckets {
+    pub(super) origin: Vec2,
     pub(super) cols: i32,
     pub(super) rows: i32,
     pub(super) cells: Vec<Vec<usize>>,
@@ -201,17 +204,40 @@ pub(super) struct Buckets {
 
 impl Buckets {
     pub(super) fn new(pos: &[Vec2]) -> Self {
-        // One spare ring of buckets round the map so slightly-outside points still work.
-        let cols = (SCREEN_W / BUCKET).ceil() as i32 + 2;
-        let rows = (SCREEN_H / BUCKET).ceil() as i32 + 2;
+        Self::new_impl(pos, false)
+    }
+
+    pub(super) fn new_open(pos: &[Vec2]) -> Self {
+        Self::new_impl(pos, true)
+    }
+
+    fn new_impl(pos: &[Vec2], open: bool) -> Self {
+        let mut min = Vec2::splat(f32::INFINITY);
+        let mut max = Vec2::splat(f32::NEG_INFINITY);
+        for &p in pos {
+            min = min.min(p);
+            max = max.max(p);
+        }
+        if !min.is_finite() {
+            min = Vec2::ZERO;
+            max = Vec2::ZERO;
+        }
+        // Spare ring so slightly-outside points still hit a cell.
+        let origin = min - Vec2::splat(BUCKET);
+        let span = (max - origin) + Vec2::splat(BUCKET);
+        let cols = (span.x / BUCKET).ceil().max(1.0) as i32 + 1;
+        let rows = (span.y / BUCKET).ceil().max(1.0) as i32 + 1;
         let mut b = Buckets {
+            origin,
             cols,
             rows,
             cells: vec![vec![]; (cols * rows) as usize],
         };
         let n = pos.len();
-        for i in 0..n {
-            let (p, q) = (pos[i], pos[(i + 1) % n]);
+        let segs = if open { n.saturating_sub(1) } else { n };
+        for i in 0..segs {
+            let j = if open { i + 1 } else { (i + 1) % n };
+            let (p, q) = (pos[i], pos[j]);
             let (lo, hi) = (b.cell(p.min(q)), b.cell(p.max(q)));
             for cy in lo.1..=hi.1 {
                 for cx in lo.0..=hi.0 {
@@ -224,8 +250,8 @@ impl Buckets {
 
     pub(super) fn cell(&self, p: Vec2) -> (i32, i32) {
         (
-            (((p.x + BUCKET) / BUCKET).floor() as i32).clamp(0, self.cols - 1),
-            (((p.y + BUCKET) / BUCKET).floor() as i32).clamp(0, self.rows - 1),
+            (((p.x - self.origin.x) / BUCKET).floor() as i32).clamp(0, self.cols - 1),
+            (((p.y - self.origin.y) / BUCKET).floor() as i32).clamp(0, self.rows - 1),
         )
     }
 
@@ -285,6 +311,8 @@ pub(super) struct Road {
     /// Beside a pit straight: which side (+1 = the +normal side, -1 = the other, 0 = neither) has
     /// no barrier and opens onto the pit lane.
     pub(super) pit_side: Vec<f32>,
+    /// Open polyline (bench strip): no segment from the last sample back to the first.
+    pub(super) open: bool,
     /// Where the circuit crosses itself, if it does (cars may switch roads here).
     pub(super) cross: Option<Vec2>,
     /// The road samples near the crossing (both roads), for quick lookups there.
@@ -320,8 +348,26 @@ impl Road {
         self.pos.len()
     }
 
+    /// Number of line segments along the centre line.
+    pub(super) fn segment_count(&self) -> usize {
+        if self.open {
+            self.n().saturating_sub(1)
+        } else {
+            self.n()
+        }
+    }
+
+    pub(super) fn seg_end(&self, i: usize) -> usize {
+        if self.open {
+            i + 1
+        } else {
+            (i + 1) % self.n()
+        }
+    }
+
     pub(super) fn hw_at(&self, i: usize, t: f32) -> f32 {
-        self.hw[i] + (self.hw[(i + 1) % self.n()] - self.hw[i]) * t
+        let j = self.seg_end(i);
+        self.hw[i] + (self.hw[j] - self.hw[i]) * t
     }
 
     /// Squared distance from `u`'s centre in units of its radii (< 1 is inside the water).
@@ -354,7 +400,8 @@ impl Road {
     /// rim where it turns back into solid road.
     pub(super) fn puddle_depth(&self, p: Vec2) -> f32 {
         self.liquid_at(p).map_or(0.0, |u| {
-            let t = ((1.0 - Self::puddle_d2(u, p)) / 0.55).clamp(0.0, 1.0);
+            let band = crate::tuning::puddle_depth_band();
+            let t = ((1.0 - Self::puddle_d2(u, p)) / band).clamp(0.0, 1.0);
             u.depth * t * t * (3.0 - 2.0 * t)
         })
     }
@@ -372,11 +419,15 @@ impl Road {
     /// Like `mud_firm`, but over the ragged rim `mud_at` paints: the hardness of the patch that
     /// colours `p` most.
     pub(super) fn mud_firm_at(&self, p: Vec2) -> f32 {
+        let (start, band) = (
+            crate::tuning::mud_rim_start(),
+            crate::tuning::mud_rim_band(),
+        );
         self.mud
             .iter()
             .map(|u| {
                 (
-                    ((1.5 - Self::puddle_d2(u, p)) / 0.5).clamp(0.0, 1.0),
+                    ((start - Self::puddle_d2(u, p)) / band).clamp(0.0, 1.0),
                     u.firm,
                 )
             })
@@ -386,19 +437,27 @@ impl Road {
 
     /// 0..1: how close `p` is to a patch of mud (1 inside one, fading out to a few radii away).
     pub(super) fn mud_near(&self, p: Vec2) -> f32 {
+        let (outer, fade) = (
+            crate::tuning::mud_near_outer(),
+            crate::tuning::mud_near_fade(),
+        );
         self.mud
             .iter()
-            .map(|u| ((4.0 - Self::puddle_d2(u, p)) / 3.0).clamp(0.0, 1.0))
+            .map(|u| ((outer - Self::puddle_d2(u, p)) / fade).clamp(0.0, 1.0))
             .fold(0.0, f32::max)
     }
 
     /// How liquid the mud at `p` is (0 = thick, 1 = soupy); 0 outside a patch.
     pub(super) fn mud_liquidity(&self, p: Vec2) -> f32 {
+        let (start, band) = (
+            crate::tuning::mud_liquid_start(),
+            crate::tuning::mud_liquid_band(),
+        );
         self.mud
             .iter()
             .filter(|u| Self::puddle_d2(u, p) < 1.0)
             .map(|u| {
-                let t = ((1.2 - Self::puddle_d2(u, p)) / 0.6).clamp(0.0, 1.0);
+                let t = ((start - Self::puddle_d2(u, p)) / band).clamp(0.0, 1.0);
                 u.depth * t
             })
             .fold(0.0, f32::max)
@@ -411,9 +470,7 @@ impl Road {
 
     /// True if `p` is in a patch of mud.
     pub(super) fn in_mud(&self, p: Vec2) -> bool {
-        self.mud
-            .iter()
-            .any(|u| Self::puddle_d2(u, p) < 1.0)
+        self.mud.iter().any(|u| Self::puddle_d2(u, p) < 1.0)
     }
 
     /// Sideways position of the racing line at sample `i`: the road's centre on straights,
@@ -432,33 +489,48 @@ impl Road {
 
     /// How muddy the road is at `p`: 1 in a patch, fading out over its ragged rim.
     pub(super) fn mud_at(&self, p: Vec2) -> f32 {
+        let (start, band) = (
+            crate::tuning::mud_rim_start(),
+            crate::tuning::mud_rim_band(),
+        );
         self.mud
             .iter()
-            .map(|u| ((1.5 - Self::puddle_d2(u, p)) / 0.5).clamp(0.0, 1.0))
+            .map(|u| ((start - Self::puddle_d2(u, p)) / band).clamp(0.0, 1.0))
             .fold(0.0, f32::max)
     }
 
     /// How wet the road is at `p`: 1 in a puddle, fading to 0 at twice its size.
     pub(super) fn wetness(&self, p: Vec2) -> f32 {
+        let (outer, fade) = (
+            crate::tuning::puddle_wet_outer(),
+            crate::tuning::puddle_wet_fade(),
+        );
         self.puddles
             .iter()
             .filter(|u| u.kind != Liquid::Ice)
-            .map(|u| ((4.0 - Self::puddle_d2(u, p)) / 3.0).clamp(0.0, 1.0))
+            .map(|u| ((outer - Self::puddle_d2(u, p)) / fade).clamp(0.0, 1.0))
             .fold(0.0, f32::max)
     }
 
     /// 0..1 how much a frozen puddle covers `p` (for the painted ice sheet).
     pub(super) fn ice_at(&self, p: Vec2) -> f32 {
+        let (start, band) = (
+            crate::tuning::puddle_paint_start(),
+            crate::tuning::puddle_paint_band(),
+        );
         self.puddles
             .iter()
             .filter(|u| u.kind == Liquid::Ice)
-            .map(|u| ((1.5 - Self::puddle_d2(u, p)) / 0.5).clamp(0.0, 1.0))
+            .map(|u| ((start - Self::puddle_d2(u, p)) / band).clamp(0.0, 1.0))
             .fold(0.0f32, f32::max)
     }
 
     /// Closest point on segment `i`: (distance, t along the segment).
     pub(super) fn seg_dist(&self, p: Vec2, i: usize) -> (f32, f32) {
-        let (a, b) = (self.pos[i], self.pos[(i + 1) % self.n()]);
+        if self.open && i + 1 >= self.n() {
+            return (f32::MAX, 0.0);
+        }
+        let (a, b) = (self.pos[i], self.pos[self.seg_end(i)]);
         let ab = b - a;
         let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
         (p.distance(a + ab * t), t)
@@ -477,7 +549,7 @@ impl Road {
             }
         }
         if best.0 > BUCKET {
-            for i in 0..self.n() {
+            for i in 0..self.segment_count() {
                 let (d, t) = self.seg_dist(p, i);
                 if d < best.0 {
                     best = (d, i, t);
@@ -891,7 +963,10 @@ pub(super) fn build_road(
     // The map spec (tuner) can cap how many of each road feature are placed.
     let spec = spec::get();
     let cap = |f: usize, usual: usize| spec.feature(f).unwrap_or(usual);
-    let (chain_cap, field_cap) = (cap(spec::LUMP_CHAINS, usize::MAX), cap(spec::FIELDS, usize::MAX));
+    let (chain_cap, field_cap) = (
+        cap(spec::LUMP_CHAINS, usize::MAX),
+        cap(spec::FIELDS, usize::MAX),
+    );
     // Normally at most 40 lump starts; asking for more chains lifts the limit.
     let start_limit = if spec.feature(spec::LUMP_CHAINS).is_some() {
         chain_cap.saturating_mul(4).max(40)
@@ -1098,7 +1173,10 @@ pub(super) fn build_road(
             let spots: &[(usize, f32)] = if fields[ci] {
                 &[
                     (i0, off0),
-                    ((i0 + FIELD_STAGGER) % n, -off0.signum() * rand::gen_range(0.4f32, 1.0)),
+                    (
+                        (i0 + FIELD_STAGGER) % n,
+                        -off0.signum() * rand::gen_range(0.4f32, 1.0),
+                    ),
                     ((i0 + 2 * FIELD_STAGGER) % n, rand::gen_range(-1.0f32, 1.0)),
                 ]
             } else {
@@ -1339,7 +1417,11 @@ pub(super) fn build_road(
     {
         const MARGIN: usize = 6;
         let mut sites = 0;
-        for _ in 0..if all_tar { 0 } else { 1500usize.max(cap(spec::ROLLING, 3).saturating_mul(500)) } {
+        for _ in 0..if all_tar {
+            0
+        } else {
+            1500usize.max(cap(spec::ROLLING, 3).saturating_mul(500))
+        } {
             if sites >= cap(spec::ROLLING, 3) {
                 break;
             }
@@ -1353,8 +1435,12 @@ pub(super) fn build_road(
                 continue;
             }
             let mounds = rand::gen_range(3, 7);
-            let wave = ((rand::gen_range(14usize, 25) as f32 * crate::tuning::rolling_length()).round() as usize).max(4); // samples per mound (112..200 px)
-            let amp = rand::gen_range(6.0f32, 15.0) * if dirt { 1.3 } else { 1.0 } * crate::tuning::rolling_height();
+            let wave = ((rand::gen_range(14usize, 25) as f32 * crate::tuning::rolling_length())
+                .round() as usize)
+                .max(4); // samples per mound (112..200 px)
+            let amp = rand::gen_range(6.0f32, 15.0)
+                * if dirt { 1.3 } else { 1.0 }
+                * crate::tuning::rolling_height();
             let len = mounds * wave;
             let ok = (0..=len + 2 * MARGIN).all(|j| {
                 let k = (i + n + j - MARGIN) % n;
@@ -1403,7 +1489,11 @@ pub(super) fn build_road(
         const MARGIN: usize = 6;
         let mut sites: Vec<usize> = vec![];
         // Never on a tarmac circuit, and never on a paved stretch of a mixed one.
-        for _ in 0..if all_tar { 0 } else { 2000usize.max(cap(spec::RAMPS, 7).saturating_mul(285)) } {
+        for _ in 0..if all_tar {
+            0
+        } else {
+            2000usize.max(cap(spec::RAMPS, 7).saturating_mul(285))
+        } {
             if sites.len() >= cap(spec::RAMPS, 7) {
                 break;
             }
@@ -1420,7 +1510,11 @@ pub(super) fn build_road(
                 continue;
             }
             let size = rand::gen_range(0.0f32, 1.0);
-            let (size, scale) = if dirt { (size.sqrt(), 1.35) } else { (size, 1.0) };
+            let (size, scale) = if dirt {
+                (size.sqrt(), 1.35)
+            } else {
+                (size, 1.0)
+            };
             let up = ((12.0 + size * 14.0) * scale).round() as usize;
             let down = ((6.0 + size * 4.0) * scale).round() as usize;
             let hill = (12.0 + size * 28.0) * scale * crate::tuning::crest_height();
@@ -1525,11 +1619,11 @@ pub(super) fn build_road(
             continue;
         }
         let c = pos[i] + nrm[i] * rand::gen_range(-reach, reach);
-        let clear = puddles.iter().chain(mud.iter()).all(|u| {
-            c.distance(u.c) > u.rx.max(u.ry) + r + 2.0
-        }) && lumps
+        let clear = puddles
             .iter()
-            .all(|l| c.distance(l.c) > l.len + l.hw + r)
+            .chain(mud.iter())
+            .all(|u| c.distance(u.c) > u.rx.max(u.ry) + r + 2.0)
+            && lumps.iter().all(|l| c.distance(l.c) > l.len + l.hw + r)
             && stones.iter().all(|s| c.distance(s.c) > s.r + r + 1.0);
         if !clear {
             continue;
@@ -1565,9 +1659,10 @@ pub(super) fn build_road(
                 let side = vec2(-u.dir.y, u.dir.x);
                 let c = u.c + u.dir * (a * u.rx) + side * (b * u.ry);
                 let d2 = Road::puddle_d2(u, c);
-                let others = puddles.iter().enumerate().all(|(j, v)| {
-                    j == pi || c.distance(v.c) > v.rx.max(v.ry) + r + 2.0
-                });
+                let others = puddles
+                    .iter()
+                    .enumerate()
+                    .all(|(j, v)| j == pi || c.distance(v.c) > v.rx.max(v.ry) + r + 2.0);
                 let rim = (u.rx.min(u.ry) * 0.5).max(r);
                 if d2 > 0.3
                     || !others
@@ -1625,6 +1720,7 @@ pub(super) fn build_road(
         span,
         bridge: kind == Cross::Bridge && cross.is_some() && hubs.is_some(),
         no_wall,
+        open: false,
         pos,
         nrm,
         h,

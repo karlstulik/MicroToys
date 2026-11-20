@@ -2,4 +2,6 @@
 # Fast-iteration run: dev profile + dynamically linked Bevy.
 dev = "run --features dev"
 # Run with the live tuning window (see src/tuning.rs).
-tune = "run --features dev,tuner"
+tune = "run --features dev,bench"
+# Project cheat sheet (see xtask/). `cargo help` is reserved by Cargo.
+cmds = "run --quiet -p xtask --"

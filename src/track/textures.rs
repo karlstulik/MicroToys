@@ -52,8 +52,7 @@ pub(super) fn road_pattern(s: Surface, variant: usize) -> Pixels {
         Surface::Sand => paint(|x, y| {
             let ripple =
                 ((x as f32 * 0.35 + y as f32 * 0.5 + variant as f32 * 2.0).sin() * 10.0) as i32;
-            let cross =
-                ((x as f32 * 0.62 - y as f32 * 0.18 + variant as f32).sin() * 6.0) as i32;
+            let cross = ((x as f32 * 0.62 - y as f32 * 0.18 + variant as f32).sin() * 6.0) as i32;
             if variant == 2 && (x * 7 + y * 13) % 29 == 0 {
                 rgb((188, 152, 92), 4)
             } else if (x + y * 2) % 23 == 0 {
@@ -329,8 +328,9 @@ pub(super) fn paint_map(
     const REACH: f32 = ROAD_HALF + BARRIER + 40.0;
     let mut best = vec![(f32::MAX, 0u32, 0.0f32); w * hgt];
     let n = road.n();
-    for i in 0..n {
-        let (a, b) = (road.pos[i], road.pos[(i + 1) % n]);
+    let segs = road.segment_count();
+    for i in 0..segs {
+        let (a, b) = (road.pos[i], road.pos[road.seg_end(i)]);
         let (lo, hi) = (
             a.min(b) - Vec2::splat(REACH) + off,
             a.max(b) + Vec2::splat(REACH) + off,
@@ -381,7 +381,7 @@ pub(super) fn paint_map(
     // The verge under the barriers matches the barriers' own (sometimes narrowed) width.
     let bw = barrier_widths(road);
     let verge_w = |p: Vec2, seg: usize, t: f32| {
-        let i2 = (seg + 1) % n;
+        let i2 = road.seg_end(seg);
         let q = road.pos[seg] + (road.pos[i2] - road.pos[seg]) * t;
         let s = usize::from((p - q).dot(road.lerp_nrm(seg, t)) > 0.0);
         bw[s][seg] + (bw[s][i2] - bw[s][seg]) * t
@@ -405,7 +405,7 @@ pub(super) fn paint_map(
                 let (pi, along) = road.part_at(seg, t);
                 let part = &parts[pi];
                 let len = part.length();
-                let i2 = (seg + 1) % n;
+                let i2 = road.seg_end(seg);
                 let q = road.pos[seg] + (road.pos[i2] - road.pos[seg]) * t;
                 // Signed lateral distance. Using the true distance to the segment (rather than the
                 // projection onto an interpolated normal) keeps edges, kerbs and lines clean on the
@@ -439,7 +439,8 @@ pub(super) fn paint_map(
                     let fluid = fluidity(before).max(fluidity(after));
                     // The seam wanders about, more so the more fluid the surfaces are, and its
                     // edge is slightly frayed.
-                    let wander = (value_noise(p / (14.0 + 20.0 * fluid), 9) - 0.5) * (0.6 + 0.8 * fluid);
+                    let wander =
+                        (value_noise(p / (14.0 + 20.0 * fluid), 9) - 0.5) * (0.6 + 0.8 * fluid);
                     let x = x + l * (wander + (noise - 0.5) * 0.12);
                     let s = ease((0.5 + 0.5 * x / l).clamp(0.0, 1.0));
                     c = mix_px(pat(before), pat(after), s);
@@ -476,8 +477,8 @@ pub(super) fn paint_map(
                         }
                     }
                     let dist = (seg as f32 + t) * STEP; // distance round the lap
-                    // Kerbs and lines sit on the normal road edge; where the road opens out into a
-                    // run-off strip beyond it, that strip lies behind them.
+                                                        // Kerbs and lines sit on the normal road edge; where the road opens out into a
+                                                        // run-off strip beyond it, that strip lies behind them.
                     let from_edge = hwl.min(ROAD_HALF) - signed.abs();
                     if surface.is_paved() {
                         // Kerbs: red-and-white blocks on the inside of tight bends, on tarmac only
@@ -606,8 +607,7 @@ pub(super) fn paint_map(
                             mud_col = scale_px(mud_col, 0.82 + 0.08 * n_fine);
                         }
                         if wet > 0.35 {
-                            let sheen =
-                                (value_noise(p / 6.0, 71) - 0.5).max(0.0) * 2.0 * wet;
+                            let sheen = (value_noise(p / 6.0, 71) - 0.5).max(0.0) * 2.0 * wet;
                             mud_col = mix_px(mud_col, [72, 52, 36, 255], sheen * 0.45);
                         }
                         let edge_soft = mudy * (0.88 + 0.12 * value_noise(p / 16.0, 88));

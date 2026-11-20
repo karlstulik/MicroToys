@@ -9,7 +9,13 @@ const STICK: f32 = 0.5;
 
 /// The driving actions whose keys can be changed in Options > Controls.
 pub const ACTIONS: [&str; 7] = [
-    "Gas", "Brake", "Steer left", "Steer right", "Nitro", "Zoom in", "Zoom out",
+    "Gas",
+    "Brake",
+    "Steer left",
+    "Steer right",
+    "Nitro",
+    "Zoom in",
+    "Zoom out",
 ];
 
 /// Number of key sets: player 1 and player 2.
@@ -127,7 +133,13 @@ pub fn key_name(k: KeyCode) -> String {
             .strip_prefix("Key")
             .or_else(|| s.strip_prefix("Digit"))
             .or_else(|| s.strip_prefix("Numpad"))
-            .map(|r| if s.starts_with("Numpad") { format!("Num {r}") } else { r.to_string() })
+            .map(|r| {
+                if s.starts_with("Numpad") {
+                    format!("Num {r}")
+                } else {
+                    r.to_string()
+                }
+            })
             .unwrap_or(s),
     }
 }

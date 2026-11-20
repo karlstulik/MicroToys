@@ -7,8 +7,8 @@
 //! the final terrain.
 
 use super::{
-    spec, depth_z, ease, hash01, lighting, project3, Builder, Part, Road, Style, BARRIER, GCOLS, GRID,
-    GROWS, LAND_H, LAND_ORIGIN, LAND_VIEW_H, LAND_VIEW_W, LAND_W, SCREEN_H, SCREEN_W, STEP,
+    depth_z, ease, hash01, lighting, project3, spec, Builder, Part, Road, Style, BARRIER, GCOLS,
+    GRID, GROWS, LAND_H, LAND_ORIGIN, LAND_VIEW_H, LAND_VIEW_W, LAND_W, SCREEN_H, SCREEN_W, STEP,
     WATER_H,
 };
 use crate::gfx::{rng as rand, Color};
@@ -1301,7 +1301,12 @@ impl<'a> Planner<'a> {
             }
             singles += put(self, anywhere(), rf(14.0, 34.0), 2.0) as usize;
         }
-        for (f, n) in [(spec::PEAKS, peaks), (spec::CLUMPS, clumps), (spec::RINGS, patches), (spec::SINGLES, singles)] {
+        for (f, n) in [
+            (spec::PEAKS, peaks),
+            (spec::CLUMPS, clumps),
+            (spec::RINGS, patches),
+            (spec::SINGLES, singles),
+        ] {
             spec::note_feature(f, n);
         }
     }
@@ -1350,7 +1355,11 @@ impl<'a> Planner<'a> {
         for _ in 0..n_patches {
             let bushes = rf(0.0, 1.0) < 0.4;
             let centre = vec2(rf(LX.0, LX.1), rf(LY.0, LY.1));
-            let radius = (if bushes { rf(40.0, 85.0) } else { rf(60.0, 130.0) }) * crate::tuning::patch_size();
+            let radius = (if bushes {
+                rf(40.0, 85.0)
+            } else {
+                rf(60.0, 130.0)
+            }) * crate::tuning::patch_size();
             let tries = (radius * radius / if bushes { 150.0 } else { 55.0 }) as usize;
             for _ in 0..tries {
                 // Uniform over the disc, then pulled in so the middle is the thickest.
@@ -1392,7 +1401,9 @@ impl<'a> Planner<'a> {
         let n_woods = sp.feature(spec::WOODS).unwrap_or(drawn_woods);
         spec::note_feature(spec::WOODS, n_woods);
         // Chance that a spot outside a wood holds a lone tree.
-        let lone = sp.feature(spec::LONE_TREES).map_or(0.04, |p| p as f32 / 100.0);
+        let lone = sp
+            .feature(spec::LONE_TREES)
+            .map_or(0.04, |p| p as f32 / 100.0);
         spec::note_feature(spec::LONE_TREES, (lone * 100.0).round() as usize);
         let woods: Vec<(Vec2, f32)> = (0..n_woods)
             .map(|_| {
@@ -1471,7 +1482,10 @@ impl<'a> Planner<'a> {
                 let (r, h) = if kind == 4 {
                     (r, h)
                 } else {
-                    (r * crate::tuning::tree_size(), h * crate::tuning::tree_size())
+                    (
+                        r * crate::tuning::tree_size(),
+                        h * crate::tuning::tree_size(),
+                    )
                 };
                 let height = if kind == 4 { r * 0.7 } else { h };
                 let rect = Rect::square(p, r);
@@ -1961,7 +1975,10 @@ fn boulder(
         }
         let a = TAU * i as f32 / SEGS as f32;
         let bump = 1.0 + lump * 2.0 * (h2(seed + i, k * 7) - 0.5);
-        let (u, v) = (a.cos() * rx * phi.cos() * bump, a.sin() * ry * phi.cos() * bump);
+        let (u, v) = (
+            a.cos() * rx * phi.cos() * bump,
+            a.sin() * ry * phi.cos() * bump,
+        );
         v3(
             c + vec2(u * cr - v * sr, u * sr + v * cr),
             zc + h * 0.7 * phi.sin() * bump,
@@ -1973,7 +1990,13 @@ fn boulder(
             let j = (i + 1) % SEGS;
             let jit = 0.82 + 0.28 * h2(seed + i, k * 3 + 1);
             if k + 1 == RINGS {
-                facet(out, &[point(k, i), point(k, j), point(RINGS, 0)], inside, col, jit);
+                facet(
+                    out,
+                    &[point(k, i), point(k, j), point(RINGS, 0)],
+                    inside,
+                    col,
+                    jit,
+                );
             } else {
                 facet(
                     out,
@@ -2103,7 +2126,16 @@ fn tree(out: &mut Builder, hgt: &Hgt, ti: usize, c: Vec2, r: f32, h: f32, kind: 
                 let a = TAU * (i as f32 + 0.6 * h2(seed, i)) / 4.0;
                 let o = c + vec2(a.cos(), a.sin()) * r * 0.55;
                 let bh = h * (0.7 + 0.5 * h2(seed + 3, i));
-                cone(out, o, r * 0.5, z, z + bh, 4, pal(&blades, seed + i), seed + i);
+                cone(
+                    out,
+                    o,
+                    r * 0.5,
+                    z,
+                    z + bh,
+                    4,
+                    pal(&blades, seed + i),
+                    seed + i,
+                );
             }
         }
         _ => {
@@ -2114,7 +2146,16 @@ fn tree(out: &mut Builder, hgt: &Hgt, ti: usize, c: Vec2, r: f32, h: f32, kind: 
             };
             // Bigger rocks get more facets, and each has its own tone.
             let col = tint(col, 0.85 + 0.3 * h2(seed, 5));
-            blob(out, c, r, z, z + h, (6 + (r / 6.0) as usize).min(12), col, seed);
+            blob(
+                out,
+                c,
+                r,
+                z,
+                z + h,
+                (6 + (r / 6.0) as usize).min(12),
+                col,
+                seed,
+            );
         }
     }
 }
