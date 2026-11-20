@@ -1,15 +1,25 @@
 //! Building the road and terrain meshes, and small polygon helpers.
 
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-/// When set, vertex UVs are world pixels / [`PAT`] so a repeating tile stays locked to x.
-static TILE_UV: AtomicBool = AtomicBool::new(false);
+/// When set, UVs map world pixels into one picture instead of the land map.
+static BAKE_ON: AtomicBool = AtomicBool::new(false);
+static BAKE_X0: AtomicU32 = AtomicU32::new(0);
+static BAKE_Y0: AtomicU32 = AtomicU32::new(0);
+static BAKE_W: AtomicU32 = AtomicU32::new(1);
+static BAKE_H: AtomicU32 = AtomicU32::new(1);
 
-pub(super) fn with_tiled_uv<T>(f: impl FnOnce() -> T) -> T {
-    TILE_UV.store(true, Ordering::Relaxed);
+/// Draw with UVs that cover the rectangle `origin` + `size` (the bench's painted map).
+#[cfg_attr(not(feature = "bench"), allow(dead_code))]
+pub(super) fn with_baked_uv<T>(origin: Vec2, size: Vec2, f: impl FnOnce() -> T) -> T {
+    BAKE_ON.store(true, Ordering::Relaxed);
+    BAKE_X0.store(origin.x.to_bits(), Ordering::Relaxed);
+    BAKE_Y0.store(origin.y.to_bits(), Ordering::Relaxed);
+    BAKE_W.store(size.x.to_bits(), Ordering::Relaxed);
+    BAKE_H.store(size.y.to_bits(), Ordering::Relaxed);
     let out = f();
-    TILE_UV.store(false, Ordering::Relaxed);
+    BAKE_ON.store(false, Ordering::Relaxed);
     out
 }
 
@@ -24,8 +34,15 @@ pub fn depth_z(p: Vec2, h: f32) -> f32 {
 /// and z is the depth used by the depth buffer.
 pub(super) fn vertex(m: &mut GMesh, v: Vec3, col: Color) -> u32 {
     let s = project3(vec2(v.x, v.y), v.z);
-    let uv = if TILE_UV.load(Ordering::Relaxed) {
-        [v.x / PAT as f32, v.y / PAT as f32]
+    let uv = if BAKE_ON.load(Ordering::Relaxed) {
+        let x0 = f32::from_bits(BAKE_X0.load(Ordering::Relaxed));
+        let y0 = f32::from_bits(BAKE_Y0.load(Ordering::Relaxed));
+        let w = f32::from_bits(BAKE_W.load(Ordering::Relaxed)).max(1.0);
+        let h = f32::from_bits(BAKE_H.load(Ordering::Relaxed)).max(1.0);
+        [
+            ((v.x - x0) / w).clamp(0.0, 0.999),
+            ((v.y - y0) / h).clamp(0.0, 0.999),
+        ]
     } else {
         [
             (v.x - LAND_ORIGIN.x) / LAND_W as f32,
@@ -365,7 +382,7 @@ pub(super) fn build_road_meshes(
             at(
                 k,
                 side * cols[s],
-                0.4 + KERB_H * kv.abs().min(1.0) * rise[s],
+                0.4 + KERB_H * crate::tuning::kerb_height() * kv.abs().min(1.0) * rise[s],
             )
         };
         for s in 0..3 {
@@ -1116,4 +1133,58 @@ pub(super) fn build_barrier_mesh(
             }
         }
     }
+}
+
+/// Short north-south road through a bench jump trench or under a bench bridge deck.
+///
+/// Long enough to come out both sides of the east-west road, not a full vertical road.
+#[cfg(feature = "bench")]
+pub(super) fn draw_bench_crossings(road: &Road, textured: &mut Builder) {
+    if !road.open {
+        return;
+    }
+    let half_len = ROAD_HALF + 80.0;
+    let hw = ROAD_HALF;
+    for (c, z) in crossing_floors(road) {
+        let n = ((2.0 * half_len) / STEP).ceil() as usize;
+        for k in 0..n {
+            let y0 = c.y - half_len + 2.0 * half_len * k as f32 / n as f32;
+            let y1 = c.y - half_len + 2.0 * half_len * (k + 1) as f32 / n as f32;
+            let q = [
+                vec3(c.x - hw, y0, z),
+                vec3(c.x + hw, y0, z),
+                vec3(c.x + hw, y1, z),
+                vec3(c.x - hw, y1, z),
+            ];
+            let lit = lighting((q[3] - q[0]).cross(q[1] - q[0]));
+            textured.poly(&q, Color::new(lit, lit, lit, 1.0));
+        }
+    }
+}
+
+/// Centre and floor height of each jump trench and bridge deck on this strip.
+#[cfg(feature = "bench")]
+fn crossing_floors(road: &Road) -> Vec<(Vec2, f32)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < road.n() {
+        if road.gap[i] {
+            let start = i;
+            while i < road.n() && road.gap[i] {
+                i += 1;
+            }
+            let mid = (start + i - 1) / 2;
+            out.push((road.pos[mid], road.h[mid]));
+        } else if road.span[i] > 0.0 {
+            let start = i;
+            while i < road.n() && road.span[i] > 0.0 {
+                i += 1;
+            }
+            let mid = (start + i - 1) / 2;
+            out.push((road.pos[mid], road.h[mid] - road.span[mid]));
+        } else {
+            i += 1;
+        }
+    }
+    out
 }

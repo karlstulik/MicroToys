@@ -119,7 +119,7 @@ MicroToys
   cargo run --release             play
   cargo dev                       fast iteration (Bevy linked as a DLL)
   cargo run -- <seed>             fixed map; also -- --seed <seed>
-  cargo tune -- <feature>         feature bench; a seed may go first (cargo tune -- 42 mud)
+  cargo tune -- [feature]          feature bench; pick another in the features window (cargo tune -- 42 mud)
   cargo test                      unit tests
   cargo clippy                    lints
   cargo cmds                      this list

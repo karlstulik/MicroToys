@@ -5,7 +5,7 @@ use crate::game::{Game, Mode, State};
 use crate::gfx::{Color, GMesh, WHITE};
 use crate::minimap::{minimap_image, MiniMap};
 use crate::showroom::ShowCam;
-use crate::track::{self, LAND_H, LAND_W, SCREEN_H, SCREEN_W};
+use crate::track::{self, SCREEN_H, SCREEN_W};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::camera::{OrthographicProjection, Projection, ScalingMode, Viewport};
@@ -222,11 +222,7 @@ fn sync_track(
         }
     }
     let bytes: Vec<u8> = t.map.iter().flatten().copied().collect();
-    let (mw, mh) = if bench {
-        (crate::bench::BENCH_TILE, crate::bench::BENCH_TILE)
-    } else {
-        (LAND_W as u32, LAND_H as u32)
-    };
+    let (mw, mh) = t.map_size;
     let mut map_img = Image::new(
         Extent3d {
             width: mw,
@@ -240,8 +236,8 @@ fn sync_track(
     );
     map_img.sampler = if bench {
         ImageSampler::Descriptor(ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::Repeat,
+            address_mode_u: ImageAddressMode::ClampToEdge,
+            address_mode_v: ImageAddressMode::ClampToEdge,
             mag_filter: ImageFilterMode::Nearest,
             min_filter: ImageFilterMode::Nearest,
             mipmap_filter: ImageFilterMode::Nearest,

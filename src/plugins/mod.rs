@@ -50,7 +50,7 @@ impl PluginGroup for MicroToysPlugins {
             .add(minimap::MinimapPlugin)
             .add(audio::AudioPlugin)
             .add(debug::DebugPlugin);
-        // Feature ramp bench (`cargo tune -- <feature>`): preview plus a tuner window.
+        // Feature ramp bench (`cargo tune`): preview, feature list, and tuner window.
         #[cfg(feature = "bench")]
         let group = group.add(bench::FeatureBenchPlugin);
         group

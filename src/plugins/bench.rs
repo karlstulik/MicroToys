@@ -1,12 +1,13 @@
-//! Feature ramp bench (`cargo tune -- <feature>`).
+//! Feature ramp bench (`cargo tune -- [feature]`).
 //!
-//! The preview stays in the game window. Sliders live in a second window, the same way the old
-//! tuner did: its own camera, on a layer nothing else is drawn to, with its own egui pass.
+//! Three windows: the preview strip, a tuner of sliders, and a list for picking which feature
+//! the strip emulates. Each egui window has its own camera and pass; the preview pass stays empty.
 
 use super::Frame as FrameSet;
 use crate::bench::{self, BenchConfig};
 use crate::game::Game;
 use crate::track::spec::{self, FEATURES};
+use crate::track::Surface;
 use crate::tuning;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::RenderTarget;
@@ -22,13 +23,25 @@ use bevy_egui::{EguiContext, EguiPlugin, EguiPrimaryContextPass, EguiSchedule};
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct BenchPass;
 
+/// Draws the feature list.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct SelectPass;
+
 /// The controls window.
 #[derive(Component)]
 struct BenchWindow;
 
+/// The feature-list window.
+#[derive(Component)]
+struct SelectWindow;
+
 /// Camera whose only job is to host egui for [`BenchWindow`].
 #[derive(Component)]
 struct BenchCamera(Entity);
+
+/// Camera whose only job is to host egui for [`SelectWindow`].
+#[derive(Component)]
+struct SelectCamera(Entity);
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 148, 58);
 const PANEL: egui::Color32 = egui::Color32::from_rgb(28, 30, 36);
@@ -49,6 +62,8 @@ struct BenchState {
     status: String,
     keep_ramp_ratio: bool,
     keep_bridge_ratio: bool,
+    /// Surfaces ticked in the tuner. One is the whole strip; more than one repeat along it.
+    surfaces: Vec<Surface>,
 }
 
 pub struct FeatureBenchPlugin;
@@ -73,6 +88,7 @@ impl Plugin for FeatureBenchPlugin {
                 status: String::new(),
                 keep_ramp_ratio: true,
                 keep_bridge_ratio: true,
+                surfaces: vec![Surface::Dirt],
             })
             .add_systems(Startup, open_controls)
             .add_systems(
@@ -100,16 +116,28 @@ impl Plugin for FeatureBenchPlugin {
             // bevy_egui runs this for the preview camera. It has to exist even though the
             // sliders are drawn on `BenchPass`.
             .add_systems(EguiPrimaryContextPass, preview_window)
-            .add_systems(BenchPass, panel);
+            .add_systems(BenchPass, panel)
+            .add_systems(SelectPass, selector);
     }
 }
 
 /// Preview window: no controls. They are on [`BenchPass`].
 fn preview_window() {}
 
-/// Opens the controls window beside the preview, with a camera on a layer the game never draws to.
+/// Opens the feature list and the tuner, each with a camera on a layer the game never draws to.
 fn open_controls(mut commands: Commands) {
-    let window = commands
+    let list = commands
+        .spawn((
+            Window {
+                title: "MicroToys features".into(),
+                resolution: WindowResolution::new(300, 640),
+                ..default()
+            },
+            SelectWindow,
+        ))
+        .id();
+    commands.spawn((ui_camera_base(list, SelectPass), SelectCamera(list)));
+    let tuner = commands
         .spawn((
             Window {
                 title: "MicroToys tuner".into(),
@@ -119,7 +147,11 @@ fn open_controls(mut commands: Commands) {
             BenchWindow,
         ))
         .id();
-    commands.spawn((
+    commands.spawn((ui_camera_base(tuner, BenchPass), BenchCamera(tuner)));
+}
+
+fn ui_camera_base(window: Entity, schedule: impl ScheduleLabel) -> impl Bundle {
+    (
         Camera2d,
         Camera {
             clear_color: ClearColorConfig::Custom(Color::srgb(
@@ -131,33 +163,53 @@ fn open_controls(mut commands: Commands) {
         },
         RenderTarget::Window(WindowRef::Entity(window)),
         RenderLayers::layer(31),
-        EguiSchedule::new(BenchPass),
-        BenchCamera(window),
+        EguiSchedule::new(schedule),
         Msaa::Off,
-    ));
+    )
 }
 
-/// Closing the controls window leaves its camera behind, and egui would then warn every frame
+/// Closing a controls window leaves its camera behind, and egui would then warn every frame
 /// about a window that no longer exists.
 fn drop_closed_camera(
     mut commands: Commands,
-    cams: Query<(Entity, &BenchCamera)>,
+    bench: Query<(Entity, &BenchCamera)>,
+    list: Query<(Entity, &SelectCamera)>,
     windows: Query<(), With<Window>>,
 ) {
-    for (cam, BenchCamera(window)) in &cams {
+    for (cam, BenchCamera(window)) in &bench {
+        if windows.get(*window).is_err() {
+            commands.entity(cam).despawn();
+        }
+    }
+    for (cam, SelectCamera(window)) in &list {
         if windows.get(*window).is_err() {
             commands.entity(cam).despawn();
         }
     }
 }
 
-/// Puts the preview at the top-left and the controls just to its right. Runs once, a few frames
-/// in, when both windows and their scale factors exist.
+/// Puts the feature list at the top-left, the preview beside it, and the tuner to the right of
+/// that. Runs once, a few frames in, when the windows and their scale factors exist.
 fn place_windows(
     mut frames: Local<u32>,
     mut done: Local<bool>,
     mut game: Query<&mut Window, With<PrimaryWindow>>,
-    mut tuner: Query<&mut Window, (With<BenchWindow>, Without<PrimaryWindow>)>,
+    mut tuner: Query<
+        &mut Window,
+        (
+            With<BenchWindow>,
+            Without<PrimaryWindow>,
+            Without<SelectWindow>,
+        ),
+    >,
+    mut list: Query<
+        &mut Window,
+        (
+            With<SelectWindow>,
+            Without<PrimaryWindow>,
+            Without<BenchWindow>,
+        ),
+    >,
 ) {
     if *done {
         return;
@@ -166,11 +218,16 @@ fn place_windows(
     if *frames < 5 {
         return;
     }
-    let (Ok(mut g), Ok(mut t)) = (game.single_mut(), tuner.single_mut()) else {
+    let (Ok(mut g), Ok(mut t), Ok(mut s)) =
+        (game.single_mut(), tuner.single_mut(), list.single_mut())
+    else {
         return;
     };
-    g.position = WindowPosition::At(IVec2::ZERO);
-    t.position = WindowPosition::At(IVec2::new(g.physical_width() as i32 + 16, 0));
+    let list_w = s.physical_width() as i32;
+    let preview_w = g.physical_width() as i32;
+    s.position = WindowPosition::At(IVec2::ZERO);
+    g.position = WindowPosition::At(IVec2::new(list_w + 16, 0));
+    t.position = WindowPosition::At(IVec2::new(list_w + preview_w + 32, 0));
     *done = true;
 }
 
@@ -216,6 +273,7 @@ fn bench_init(
     game.fixed_seed = Some(cfg.seed);
     game.bench_preview = true;
     game.bench_feature = Some(cfg.feature);
+    game.bench_surfaces = st.surfaces.clone();
     game.bench_window_x = bench::snap_x(bench::BENCH_SPAWN_X);
     game.zoom = bench::BENCH_VIEW_ZOOM;
     game.view_zoom = bench::BENCH_VIEW_ZOOM;
@@ -274,11 +332,88 @@ fn bench_keep_straight(mut game: ResMut<Game>) {
     }
 }
 
+/// Feature list. Choosing one rebuilds the strip and swaps the tuner's sliders.
+fn selector(
+    ctx: Option<Single<&mut EguiContext, With<SelectCamera>>>,
+    mut cfg: ResMut<BenchConfig>,
+    mut st: ResMut<BenchState>,
+    mut game: ResMut<Game>,
+    time: Res<Time>,
+    mut scrolled: Local<Option<usize>>,
+) {
+    let Some(mut ctx) = ctx else {
+        return;
+    };
+    let ctx = ctx.get_mut();
+    apply_theme(ctx);
+    let rect = ctx.content_rect();
+    let mut pick = None;
+    egui::Window::new("features")
+        .title_bar(false)
+        .movable(false)
+        .resizable(false)
+        .collapsible(false)
+        .fixed_pos(rect.min)
+        .fixed_size(rect.size())
+        .frame(
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 10))
+                .fill(PANEL),
+        )
+        .show(ctx, |ui| {
+            ui.label(
+                egui::RichText::new("Emulate")
+                    .strong()
+                    .size(16.0)
+                    .color(ACCENT),
+            );
+            ui.label(
+                egui::RichText::new("What the strip shows")
+                    .small()
+                    .color(egui::Color32::from_gray(150)),
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (i, name) in FEATURES.iter().enumerate() {
+                        if !spec::feature_on_track(i) {
+                            continue;
+                        }
+                        let on = i == cfg.feature;
+                        let mut text = egui::RichText::new(*name);
+                        if on {
+                            text = text.strong().color(ACCENT);
+                        }
+                        let resp = ui
+                            .selectable_label(on, text)
+                            .on_hover_text(spec::FEATURE_HELP[i]);
+                        if scrolled.is_none() && on {
+                            resp.scroll_to_me(Some(egui::Align::Center));
+                            *scrolled = Some(i);
+                        }
+                        if resp.clicked() {
+                            pick = Some(i);
+                        }
+                    }
+                });
+        });
+    if let Some(i) = pick.filter(|i| *i != cfg.feature) {
+        cfg.feature = i;
+        game.bench_feature = Some(i);
+        st.rows = bench::tuning_rows_for_bench(i);
+        st.draft.fill(None);
+        st.pending = Some(time.elapsed_secs());
+        st.status.clear();
+        *scrolled = None;
+    }
+}
+
 fn panel(
     ctx: Option<Single<&mut EguiContext, With<BenchCamera>>>,
     mut st: ResMut<BenchState>,
     cfg: Res<BenchConfig>,
-    game: Res<Game>,
+    mut game: ResMut<Game>,
     time: Res<Time>,
 ) {
     let Some(mut ctx) = ctx else {
@@ -328,6 +463,8 @@ fn panel(
                         .color(egui::Color32::from_gray(150)),
                 );
             });
+            ui.add_space(4.0);
+            road_types(ui, &mut st, &mut game, now);
             if !spec::feature_on_track(cfg.feature) {
                 ui.weak("Landscape feature: full maps only — not on this straight strip.");
             }
@@ -422,6 +559,58 @@ fn panel(
                     }
                 });
         });
+}
+
+/// Tick surfaces on and off. One ticked surface is the whole road; several repeat along the strip
+/// in the order they are listed.
+fn road_types(ui: &mut egui::Ui, st: &mut BenchState, game: &mut Game, now: f32) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Road").strong());
+        info(
+            ui,
+            "Tick one surface for the whole strip. Tick more than one and they repeat along the road in uneven stretches, fading into each other.",
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        for s in Surface::ALL {
+            let on = st.surfaces.contains(&s);
+            if ui.selectable_label(on, s.label()).clicked() {
+                toggle_surface(st, game, s, now);
+            }
+        }
+    });
+    if st.surfaces.len() > 1 {
+        let names = st
+            .surfaces
+            .iter()
+            .map(|s| s.label())
+            .collect::<Vec<_>>()
+            .join(", ");
+        ui.label(
+            egui::RichText::new(format!("Mixed: {names}"))
+                .small()
+                .color(egui::Color32::from_gray(160)),
+        );
+    }
+}
+
+fn toggle_surface(st: &mut BenchState, game: &mut Game, s: Surface, now: f32) {
+    if let Some(i) = st.surfaces.iter().position(|x| *x == s) {
+        if st.surfaces.len() == 1 {
+            return;
+        }
+        st.surfaces.remove(i);
+    } else {
+        let rank = |s: Surface| Surface::ALL.iter().position(|x| *x == s).unwrap_or(0);
+        let at = st
+            .surfaces
+            .iter()
+            .position(|x| rank(*x) > rank(s))
+            .unwrap_or(st.surfaces.len());
+        st.surfaces.insert(at, s);
+    }
+    game.bench_surfaces.clone_from(&st.surfaces);
+    st.pending = Some(now);
 }
 
 fn apply_drafts(st: &mut BenchState, now: f32) {

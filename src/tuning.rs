@@ -106,6 +106,9 @@ tunables! {
     mud_liquid_start, "Mud liquid start", "Mud/Ramping", 1.2, 0.5, 2.5, true;
     mud_liquid_band, "Mud liquid band", "Mud/Ramping", 0.6, 0.2, 1.5, true;
     stone_size, "Stone size", "Stones", 1.0, 0.5, 3.0, true;
+    bump_height, "Bump height", "Bumpy road", 1.0, 0.0, 3.0, true;
+    kerb_height, "Kerb height", "Raised kerbs", 1.0, 0.0, 3.0, true;
+    runoff_width, "Run-off width", "Run-off", 1.0, 0.0, 2.5, true;
     rolling_height, "Rolling road height", "Rolling road", 1.0, 0.0, 3.0, true;
     rolling_length, "Rolling road mound length", "Rolling road", 1.0, 0.6, 2.0, true;
     rolling_keep, "Rolling road launch share", "Rolling road/Launch", 0.5, 0.0, 2.0, false;
@@ -176,6 +179,9 @@ pub fn help(name: &str) -> &'static str {
         "mud_liquid_start" => "Where mud liquidity starts easing in (squared radii).",
         "mud_liquid_band" => "Width of the mud liquidity ramp (in radii).",
         "stone_size" => "Size of the stones on the road (1 = usual).",
+        "bump_height" => "How tall the small undulation on loose roads is (1 = usual, 0 = smooth).",
+        "kerb_height" => "How tall the raised kerbs on loose-surface bends stand (1 = usual, 0 = flat).",
+        "runoff_width" => "How far a run-off strip opens the road past its usual edge (1 = usual, 0 = no extra width).",
         "rolling_height" => "How tall the rolling-road mounds are (1 = usual, 0 = flat).",
         "rolling_length" => "How long each rolling-road mound is (1 = usual).",
         "rolling_keep" => "How much of its climb over a rolling-road mound a car keeps as upward speed when it leaves the mound.",

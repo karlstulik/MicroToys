@@ -271,6 +271,9 @@ pub struct Game {
     /// Feature bench: snapped centre of the sliding road window.
     #[cfg(feature = "bench")]
     pub bench_window_x: f32,
+    /// Feature bench: surfaces along the strip. One entry is the whole road; several repeat.
+    #[cfg(feature = "bench")]
+    pub bench_surfaces: Vec<crate::track::Surface>,
     /// How long the shop's test car has been (nearly) stopped, to put it back on the road.
     pub test_stuck: f32,
     /// Shop selection: the part slots, then the dials, then the Race button (`TUNE_ROWS`).
@@ -496,6 +499,8 @@ impl Game {
             bench_feature: None,
             #[cfg(feature = "bench")]
             bench_window_x: crate::bench::snap_x(crate::bench::BENCH_SPAWN_X),
+            #[cfg(feature = "bench")]
+            bench_surfaces: vec![crate::track::Surface::Dirt],
             test_stuck: 0.0,
             shop_flash: 0.0,
             shop_last: 0,
@@ -1071,7 +1076,12 @@ impl Game {
     fn generate_track_map(&self) -> Track {
         if self.bench_preview {
             let seed = self.fixed_seed.unwrap_or(0);
-            Track::generate_bench(self.bench_feature.unwrap_or(0), self.bench_window_x, seed)
+            Track::generate_bench(
+                self.bench_feature.unwrap_or(0),
+                self.bench_window_x,
+                seed,
+                &self.bench_surfaces,
+            )
         } else {
             Track::generate()
         }

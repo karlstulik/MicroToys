@@ -14,7 +14,7 @@ pub const THEME_NAMES: [&str; 5] = ["Meadow", "Racetrack", "Desert", "Snow", "Au
 
 /// Other things that appear on the road, in display order. Their counts are caps on what the road
 /// generator places (space permitting), so `0` removes the feature and a big number packs it in.
-pub const FEATURES: [&str; 24] = [
+pub const FEATURES: [&str; 28] = [
     "dirt lump chains",
     "rally fields",
     "puddles",
@@ -39,9 +39,13 @@ pub const FEATURES: [&str; 24] = [
     "jump crossings",
     "flat crossings",
     "tyre track laps",
+    "bumpy road",
+    "raised kerbs",
+    "run off strips",
+    "ice patches",
 ];
 /// (min, max) wanted count of each of `FEATURES`.
-pub const FEATURE_RANGES: [(usize, usize); 24] = [
+pub const FEATURE_RANGES: [(usize, usize); 28] = [
     (0, 20),
     (0, 10),
     (0, 60),
@@ -66,6 +70,10 @@ pub const FEATURE_RANGES: [(usize, usize); 24] = [
     (0, 1),
     (0, 1),
     (0, MAX_TYRE_LAPS),
+    (0, 1),
+    (0, 40),
+    (0, 40),
+    (0, 40),
 ];
 pub const LUMP_CHAINS: usize = 0;
 pub const FIELDS: usize = 1;
@@ -92,11 +100,19 @@ pub const JUMPS: usize = 21;
 pub const FLATS: usize = 22;
 /// The tyre tracks the road starts with, as laps of earlier traffic (0 = a clean road).
 pub const TYRE_LAPS: usize = 23;
+/// Loose-surface undulation along the lap (0 = smooth, 1 = the usual bumps).
+pub const BUMPS: usize = 24;
+/// Raised concrete kerbs on the inside of loose-surface bends.
+pub const KERBS: usize = 25;
+/// Bends where the road opens out past the usual edge.
+pub const RUNOFFS: usize = 26;
+/// Frozen puddles: glassy sheets on the road.
+pub const ICE: usize = 27;
 /// The most laps of earlier traffic the tuner and the map spec allow.
 pub const MAX_TYRE_LAPS: usize = 8;
 
 /// One-line explanation of each of `FEATURES`.
-pub const FEATURE_HELP: [&str; 24] = [
+pub const FEATURE_HELP: [&str; 28] = [
     "Rows of dirt mounds to drive over, on long straight dirt stretches.",
     "Dense fields of mounds spread across the whole road width (they count as chains too).",
     "Pools of water, ice or muddy water lying on loose surfaces.",
@@ -121,6 +137,10 @@ pub const FEATURE_HELP: [&str; 24] = [
     "1 makes the crossing a jump: one road leaps a trench that the other runs along.",
     "1 makes the crossing a plain junction at ground level.",
     "Laps of earlier traffic already driven into the road when a race starts (0 = a clean road). Independent of the other settings and of the tyre track distance.",
+    "0 makes loose roads smooth; 1 leaves the usual small undulation along them. Paved stretches stay smooth either way.",
+    "How many loose-surface bends get a raised concrete kerb on the inside. 0 removes them.",
+    "How many bends open out past the usual road edge, so the barrier sits further back. 0 removes them.",
+    "How many puddles are frozen into ice sheets. 0 keeps every pool liquid. Shares the puddle size and depth.",
 ];
 
 /// One-line explanation of a road element (by its name in `track::element_names`).
@@ -149,7 +169,10 @@ pub const THEME_HELP: &str =
 /// Whether road feature `f` sits on the track itself (road, crossings, surfaces) as opposed to
 /// the land and scenery around it.
 pub fn feature_on_track(f: usize) -> bool {
-    matches!(f, LUMP_CHAINS..=STONES | SECTIONS | BRIDGES..=FLATS | TYRE_LAPS)
+    matches!(
+        f,
+        LUMP_CHAINS..=STONES | SECTIONS | BRIDGES..=FLATS | TYRE_LAPS | BUMPS..=ICE
+    )
 }
 
 /// How many laps of earlier traffic the road starts with (0 when the map does not ask). Noted

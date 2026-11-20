@@ -79,16 +79,17 @@ fn main() {
     #[cfg(feature = "bench")]
     let (cli_seed, feature_name) = cli_bench_args();
     #[cfg(feature = "bench")]
-    let feature = feature_name
-        .as_deref()
-        .and_then(bench::parse_feature)
-        .unwrap_or_else(|| {
+    let feature = match feature_name.as_deref() {
+        // No name: open on puddles. The features window switches the strip after that.
+        None => track::spec::PUDDLES,
+        Some(name) => bench::parse_feature(name).unwrap_or_else(|| {
             eprintln!(
-                "Usage: cargo tune -- [seed] <feature>\nFeatures: {}",
+                "Unknown feature {name}.\nUsage: cargo tune -- [seed] [feature]\nFeatures: {}",
                 bench::feature_usage_list()
             );
             std::process::exit(1);
-        });
+        }),
+    };
     #[cfg(not(feature = "bench"))]
     let cli_seed = cli_seed();
     let seed = cli_seed

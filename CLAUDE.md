@@ -48,7 +48,7 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 | `net.rs` | Online play over UDP (std sockets, no extra crate): wire format, `Host`, `Client`, loopback test. Plain Rust, no Bevy. The `online_*`/`net_*` methods at the end of `game.rs` connect it to the race |
 | `tuning.rs` | Table of live-tunable numbers (ramps, bridges, jump and grip physics): one `tunables!` row each, read as `tuning::ramp_h()`. Overrides come from `tuning.txt` (gitignored) then `MICROTOYS_TUNE`. Add new tweakable numbers here, not as `const`s |
 | `bench.rs` | CLI feature names, minimal `MapSpec` per feature, which `tuning.rs` rows appear in the bench window |
-| `plugins/bench.rs` | Feature `bench` only: preview window plus a tuner window of sliders; rebuilds the map after track-baked slider changes |
+| `plugins/bench.rs` | Feature `bench` only: preview, a feature list, and a tuner window of sliders; rebuilds the map after a new feature or a track-baked slider change |
 | `track/spec.rs` | `MapSpec`: theme / crossing / per-element and feature counts (`MICROTOYS_MAP` or the feature bench). With counts set, `Layout::random` tries 600 loops instead of 30 and keeps the closest; `spec::last_counts` reports what the map really has |
 | `fx.rs`, `sfx.rs`, `minimap.rs`, `showroom.rs` | Particles/effects, synthesised WAV sounds, corner minimap, shop test-drive camera / garage turntable |
 

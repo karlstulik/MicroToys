@@ -606,7 +606,7 @@ impl Road {
         let k = self.kerb[i] + (self.kerb[j] - self.kerb[i]) * t;
         let q = self.pos[i] + (self.pos[j] - self.pos[i]) * t;
         let s = (p - q).dot(self.lerp_nrm(i, t)) * k.signum();
-        KERB_H * k.abs().min(1.0) * kerb_profile(s)
+        KERB_H * crate::tuning::kerb_height() * k.abs().min(1.0) * kerb_profile(s)
     }
 
     /// True if `p` is on a dirt lump (mud bowls are dips, not launch ramps).
@@ -914,12 +914,22 @@ pub(super) fn build_road(
         }
     }
     let peak = bump.iter().fold(1e-4f32, |m, b| m.max(b.abs()));
+    // Asking for 0 smooths loose roads; leaving it unset keeps the usual undulation. The noise
+    // above is always drawn so a fixed seed still places everything else the same way.
+    let bump_on = spec::get().feature(spec::BUMPS).unwrap_or(1) > 0;
+    let bump_amp = if bump_on {
+        2.8 * crate::tuning::bump_height()
+    } else {
+        0.0
+    };
+    let mut saw_bump = false;
     for i in 0..n {
         // Paved stretches are smooth; loose surfaces stay bumpy.
-        let rough = if parts[part[i]].surface.is_paved() {
+        let rough = if parts[part[i]].surface.is_paved() || !bump_on {
             0.0
         } else {
-            2.8
+            saw_bump = true;
+            bump_amp
         };
         h[i] += bump[i] / peak * rough;
     }
@@ -1059,6 +1069,7 @@ pub(super) fn build_road(
             .collect()
     };
     let bendy = |i: usize| turn[i].abs() > 0.035 && part[i] != 0 && !by_crossing(i);
+    let mut runoff_n = 0;
     let runoff: Vec<f32> = {
         // The sharpest bend within reach of each sample (not the smoothed one, which hides kinks
         // where an edge pushed outwards would fold over itself).
@@ -1076,6 +1087,7 @@ pub(super) fn build_road(
         };
         let bend = sharp;
         // Where each bend starts: wanted or not, decided once per bend.
+        let runoff_cap = spec.feature(spec::RUNOFFS);
         let mut want = vec![0.0f32; n];
         let first = (0..n).find(|&i| !bendy(i)).unwrap_or(0);
         let mut i = 0;
@@ -1086,8 +1098,9 @@ pub(super) fn build_road(
                 while i + len < n && bendy((first + i + len) % n) {
                     len += 1;
                 }
-                if hash01(k, 4242) < 0.5 {
-                    let amp = 0.18 + 0.14 * hash01(k, 4243);
+                if hash01(k, 4242) < 0.5 && runoff_cap.is_none_or(|c| runoff_n < c) {
+                    runoff_n += 1;
+                    let amp = (0.18 + 0.14 * hash01(k, 4243)) * crate::tuning::runoff_width();
                     for m in 0..len {
                         want[(first + i + m) % n] = amp;
                     }
@@ -1135,6 +1148,8 @@ pub(super) fn build_road(
 
     //       Raised kerbs on the inside of bends of loose-surface roads (tarmac has its painted
     //       ones). Which side, signed, and how strongly: smoothed so they ease in and out.
+    let kerb_cap = spec.feature(spec::KERBS);
+    let mut kerb_n = 0;
     let kerb: Vec<f32> = {
         let ok = |i: usize| bendy(i) && parts[part[i]].surface != Surface::Asphalt;
         let mut side = vec![0.0f32; n];
@@ -1148,7 +1163,8 @@ pub(super) fn build_road(
                 while i + len < n && ok((first + i + len) % n) {
                     len += 1;
                 }
-                if hash01(k, 5151) < 0.45 {
+                if hash01(k, 5151) < 0.45 && kerb_cap.is_none_or(|c| kerb_n < c) {
+                    kerb_n += 1;
                     for m in 0..len {
                         let s = (first + i + m) % n;
                         side[s] = turn[s].signum();
@@ -1297,6 +1313,30 @@ pub(super) fn build_road(
             .min(1.0),
         });
         centres.push(i);
+    }
+    // Ice is a kind of puddle. Leaving the count unset keeps whatever the surface rolled; a count
+    // freezes that many pools and thaws the rest.
+    if let Some(want) = spec.feature(spec::ICE) {
+        let mut kept = 0;
+        for u in puddles.iter_mut() {
+            if u.kind != Liquid::Ice {
+                continue;
+            }
+            if kept < want {
+                kept += 1;
+            } else {
+                u.kind = Liquid::Clear;
+            }
+        }
+        for u in puddles.iter_mut() {
+            if kept >= want {
+                break;
+            }
+            if u.kind != Liquid::Ice {
+                u.kind = Liquid::Ice;
+                kept += 1;
+            }
+        }
     }
 
     //    e) Mud: wide, ragged patches of thick mud on dirt and mud stretches, clear of the lumps
@@ -1707,6 +1747,13 @@ pub(super) fn build_road(
     {
         spec::note_feature(f, n);
     }
+    spec::note_feature(spec::BUMPS, saw_bump as usize);
+    spec::note_feature(spec::KERBS, kerb_n);
+    spec::note_feature(spec::RUNOFFS, runoff_n);
+    spec::note_feature(
+        spec::ICE,
+        puddles.iter().filter(|u| u.kind == Liquid::Ice).count(),
+    );
     Road {
         cross,
         cross_near,

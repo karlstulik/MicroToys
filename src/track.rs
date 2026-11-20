@@ -187,7 +187,7 @@ pub(super) fn is_rutted(s: Surface) -> bool {
 }
 
 impl Surface {
-    const ALL: [Surface; 8] = [
+    pub const ALL: [Surface; 8] = [
         Surface::Dirt,
         Surface::Sand,
         Surface::Mud,
@@ -197,6 +197,21 @@ impl Surface {
         Surface::Slush,
         Surface::Ice,
     ];
+
+    /// Short name for the tuner and other pickers.
+    #[cfg_attr(not(feature = "bench"), allow(dead_code))]
+    pub fn label(self) -> &'static str {
+        match self {
+            Surface::Dirt => "Dirt",
+            Surface::Sand => "Sand",
+            Surface::Mud => "Mud",
+            Surface::Asphalt => "Asphalt",
+            Surface::Snow => "Snow",
+            Surface::SnowDirt => "Snowy dirt",
+            Surface::Slush => "Slush",
+            Surface::Ice => "Ice",
+        }
+    }
 
     fn index(self) -> usize {
         self as usize
@@ -326,8 +341,10 @@ pub struct Track {
     pub barrier: GMesh,
     /// See-through water, drawn after everything else.
     pub water: GMesh,
-    /// The top-down picture of the land (LAND_W x LAND_H, RGBA).
+    /// The top-down picture of the land (`map_size`, RGBA).
     pub map: Vec<[u8; 4]>,
+    /// Width and height of [`Self::map`] in pixels.
+    pub map_size: (u32, u32),
     road: Road,
     /// Theme index, to rebuild the barriers in the same colours.
     theme: usize,
@@ -659,6 +676,40 @@ impl Layout {
     }
 }
 
+/// The bench window painted in world pixels, with mixed surfaces faded into each other.
+#[cfg(feature = "bench")]
+fn bench_blend_map(x0: f32, x1: f32, surfaces: &[Surface]) -> (textures::Pixels, u32, u32, Vec2) {
+    use crate::bench::{BENCH_LANE_Y, BENCH_MAP_H, BENCH_MAP_PAD};
+    let origin = vec2(x0 - BENCH_MAP_PAD, BENCH_LANE_Y - BENCH_MAP_H * 0.5);
+    let w = ((x1 - x0) + BENCH_MAP_PAD * 2.0).ceil().max(1.0) as u32;
+    let h = BENCH_MAP_H.ceil().max(1.0) as u32;
+    let mut pats = Vec::with_capacity(Surface::ALL.len());
+    for (i, s) in Surface::ALL.iter().enumerate() {
+        crate::gfx::rng::srand(if *s == Surface::Dirt {
+            1
+        } else {
+            10 + i as u64
+        });
+        pats.push(textures::road_pattern(*s, 0));
+    }
+    let mut map = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let wx = origin.x + x as f32;
+            let wy = origin.y + y as f32;
+            // A soft wave so the join is not a straight cut across the road.
+            let wave = (wy * 0.17).sin() * 10.0 + (wy * 0.05).sin() * 6.0;
+            let (a, b, t) = crate::bench::surface_mix(wx + wave, surfaces);
+            let px = wx.rem_euclid(textures::PAT as f32) as usize % textures::PAT;
+            let py = wy.rem_euclid(textures::PAT as f32) as usize % textures::PAT;
+            let ca = pats[a.index()][py * textures::PAT + px];
+            let cb = pats[b.index()][py * textures::PAT + px];
+            map.push(textures::mix_px(ca, cb, t));
+        }
+    }
+    (map, w, h, origin)
+}
+
 impl Track {
     /// Build a fresh random circuit.
     pub fn generate() -> Self {
@@ -667,9 +718,14 @@ impl Track {
 
     /// Sliding window of the infinite bench straight, centred on `center_x`.
     #[cfg(feature = "bench")]
-    pub fn generate_bench(feature: usize, center_x: f32, seed: u64) -> Self {
+    pub fn generate_bench(feature: usize, center_x: f32, seed: u64, surfaces: &[Surface]) -> Self {
         let (x0, x1) = crate::bench::window(center_x);
-        Self::from_layout_bench(bench::layout(feature, x0, x1, seed))
+        Self::from_layout_bench(
+            bench::layout(feature, x0, x1, seed, surfaces),
+            x0,
+            x1,
+            surfaces,
+        )
     }
 
     /// Build the most varied of `tries` random circuits: several surfaces, puddles and mud,
@@ -729,15 +785,16 @@ impl Track {
             barrier_dirty: false,
             water: water.mesh,
             map,
+            map_size: (LAND_W as u32, LAND_H as u32),
             road,
             points,
             half_width: 42.0,
         }
     }
 
-    /// Road ribbon only: repeating dirt tile, no land, terrain or scenery (feature bench).
+    /// Road ribbon only: the window's picture, no land, terrain or scenery (feature bench).
     #[cfg(feature = "bench")]
-    fn from_layout_bench(layout: Layout) -> Self {
+    fn from_layout_bench(layout: Layout, x0: f32, x1: f32, surfaces: &[Surface]) -> Self {
         let Layout {
             theme: ti,
             road,
@@ -753,17 +810,19 @@ impl Track {
         if points.len() < 2 {
             points = vec![road.pos[0], *road.pos.last().unwrap_or(&road.pos[0])];
         }
-        // Same 32×32 dirt every rebuild so world-x tiling never pops.
-        crate::gfx::rng::srand(1);
-        let map = road_pattern(Surface::Dirt, 0);
-        let (textured, plain, water, wear, barrier) = with_tiled_uv(|| {
-            let (mut textured, mut plain, mut water) =
-                (Builder::new(), Builder::new(), Builder::new());
-            let wear = build_road_meshes(&road, th, &mut textured, &mut plain, &mut water);
-            let mut barrier = Builder::new();
-            build_barrier_mesh(&road, th, &wear, &mut barrier);
-            (textured, plain, water, wear, barrier)
-        });
+        // One picture of this window. Mixed surfaces are already faded together in the pixels,
+        // and each tile is seeded on its own so the pattern does not change as the window slides.
+        let (map, mw, mh, origin) = bench_blend_map(x0, x1, surfaces);
+        let (textured, plain, water, wear, barrier) =
+            with_baked_uv(origin, vec2(mw as f32, mh as f32), || {
+                let (mut textured, mut plain, mut water) =
+                    (Builder::new(), Builder::new(), Builder::new());
+                let wear = build_road_meshes(&road, th, &mut textured, &mut plain, &mut water);
+                draw_bench_crossings(&road, &mut textured);
+                let mut barrier = Builder::new();
+                build_barrier_mesh(&road, th, &wear, &mut barrier);
+                (textured, plain, water, wear, barrier)
+            });
         Track {
             textured: textured.mesh,
             plain: plain.mesh,
@@ -773,6 +832,7 @@ impl Track {
             barrier_dirty: false,
             water: water.mesh,
             map,
+            map_size: (mw, mh),
             road,
             points,
             half_width: 42.0,
@@ -816,7 +876,8 @@ impl Track {
 
     pub fn surface_at(&self, p: Vec2) -> Surface {
         let (_, _, i, t) = self.nearest(p);
-        self.road.surface[if t < 0.5 { i } else { (i + 1) % self.road.n() }]
+        let j = if t < 0.5 { i } else { self.road.seg_end(i) };
+        self.road.surface[j]
     }
 
     /// Which road segment `p` is on, following on from `seg` (the segment it was on last time, or
@@ -1446,6 +1507,34 @@ mod tests {
         assert_eq!(dir_of((0, 0), (0, 1)), 1);
         assert_eq!(dir_of((0, 0), (-1, 0)), 2);
         assert_eq!(dir_of((0, 0), (0, -1)), 3);
+    }
+
+    /// A mixed bench strip fades across each join instead of cutting from one tile to the next.
+    #[cfg(feature = "bench")]
+    #[test]
+    fn mixture_fades_across_the_join() {
+        use crate::bench::{
+            window, BENCH_LANE_Y, BENCH_MAP_H, BENCH_MAP_PAD, BENCH_SURFACE_SPAN, BENCH_X0,
+        };
+        let _guard = rand::test_lock();
+        let mix = [Surface::Dirt, Surface::Asphalt];
+        let center = BENCH_X0 + BENCH_SURFACE_SPAN;
+        let track = Track::generate_bench(0, center, 1, &mix);
+        let (x0, _) = window(center);
+        let origin = vec2(x0 - BENCH_MAP_PAD, BENCH_LANE_Y - BENCH_MAP_H * 0.5);
+        let (w, h) = track.map_size;
+        assert_eq!(track.map.len(), (w * h) as usize);
+        let sample = |x: f32| {
+            let px = (x - origin.x).round().clamp(0.0, w as f32 - 1.0) as u32;
+            let py = (BENCH_LANE_Y - origin.y).round().clamp(0.0, h as f32 - 1.0) as u32;
+            track.map[(py * w + px) as usize]
+        };
+        let solid = sample(BENCH_X0 + BENCH_SURFACE_SPAN * 0.5);
+        let join = sample(BENCH_X0 + BENCH_SURFACE_SPAN);
+        assert_ne!(
+            solid, join,
+            "the join should not be a hard copy of the span's middle"
+        );
     }
 }
 
