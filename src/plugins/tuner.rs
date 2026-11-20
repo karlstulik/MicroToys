@@ -10,8 +10,18 @@ use bevy::camera::RenderTarget;
 use bevy::ecs::schedule::ScheduleLabel;
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowCloseRequested, WindowPosition, WindowRef, WindowResolution};
-use bevy_egui::egui;
+use bevy_egui::egui::{self, CornerRadius, Frame, Margin};
 use bevy_egui::{EguiContext, EguiPlugin, EguiPrimaryContextPass, EguiSchedule, PrimaryEguiContext};
+
+/// Accent and surfaces for the tuner panel (warm toy-racing palette on dark gray).
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 148, 58);
+const ACCENT_DIM: egui::Color32 = egui::Color32::from_rgb(200, 110, 40);
+const PANEL: egui::Color32 = egui::Color32::from_rgb(28, 30, 36);
+const CARD: egui::Color32 = egui::Color32::from_rgb(38, 41, 50);
+const CARD_HOVER: egui::Color32 = egui::Color32::from_rgb(48, 52, 62);
+const STAGED: egui::Color32 = egui::Color32::from_rgb(255, 210, 90);
+const OK: egui::Color32 = egui::Color32::from_rgb(120, 200, 140);
+const WARN: egui::Color32 = egui::Color32::from_rgb(240, 170, 90);
 
 /// Seed of the map the game started with (`cargo run -- <seed>` / `MICROTOYS_SEED`).
 #[derive(Resource)]
@@ -174,8 +184,8 @@ fn open_window(mut commands: Commands) {
     let window = commands
         .spawn((
             Window {
-                title: "MicroToys tuner".into(),
-                resolution: WindowResolution::new(460, 820),
+                title: "MicroToys Tuner".into(),
+                resolution: WindowResolution::new(500, 880),
                 ..default()
             },
             TunerWindow,
@@ -264,6 +274,69 @@ fn rebuild_when_due(mut st: ResMut<TunerState>, mut game: ResMut<Game>, time: Re
     }
 }
 
+/// Dark panel theme with a warm accent, tuned for long tuning sessions.
+fn apply_tuner_theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.style_mut_of(egui::Theme::Dark, |style| {
+        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+        style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        style.spacing.indent = 18.0;
+        style.spacing.slider_width = 148.0;
+        style.visuals = egui::Visuals::dark();
+        style.visuals.window_fill = PANEL;
+        style.visuals.panel_fill = PANEL;
+        style.visuals.extreme_bg_color = egui::Color32::from_rgb(22, 24, 28);
+        style.visuals.faint_bg_color = CARD;
+        style.visuals.widgets.noninteractive.bg_fill = CARD;
+        style.visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(52, 56, 66);
+        style.visuals.widgets.hovered.bg_fill = CARD_HOVER;
+        style.visuals.widgets.active.bg_fill = ACCENT_DIM;
+        style.visuals.widgets.open.bg_fill = ACCENT_DIM;
+        style.visuals.selection.bg_fill = ACCENT.gamma_multiply(0.35);
+        style.visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
+        style.visuals.hyperlink_color = ACCENT;
+        style.visuals.warn_fg_color = WARN;
+        style.visuals.window_corner_radius = CornerRadius::same(10);
+        style.visuals.menu_corner_radius = CornerRadius::same(8);
+    });
+}
+
+fn card_frame() -> Frame {
+    Frame::new()
+        .fill(CARD)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(12, 10))
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(55, 58, 68)))
+}
+
+fn section_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).strong().color(ACCENT).size(13.0));
+    ui.add_space(4.0);
+}
+
+/// Pill-style tab; returns whether this tab was clicked.
+fn tab_pick(ui: &mut egui::Ui, selected: &mut usize, id: usize, label: &str) {
+    let on = *selected == id;
+    let text = if on {
+        egui::RichText::new(label).strong().color(egui::Color32::WHITE)
+    } else {
+        egui::RichText::new(label).color(egui::Color32::from_gray(175))
+    };
+    let fill = if on { ACCENT_DIM } else { egui::Color32::TRANSPARENT };
+    let stroke = if on {
+        egui::Stroke::NONE
+    } else {
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(60, 64, 74))
+    };
+    let btn = egui::Button::new(text)
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(6));
+    if ui.add(btn).clicked() {
+        *selected = id;
+    }
+}
+
 fn panel(
     ctx: Option<Single<&mut EguiContext, Without<PrimaryEguiContext>>>,
     mut st: ResMut<TunerState>,
@@ -273,6 +346,7 @@ fn panel(
     let Some(mut ctx) = ctx else { return };
     let st = &mut *st;
     let ctx = ctx.get_mut();
+    apply_tuner_theme(ctx);
     let mut root = egui::Ui::new(
         ctx.clone(),
         "tuner".into(),
@@ -280,126 +354,211 @@ fn panel(
             .layer_id(egui::LayerId::background())
             .max_rect(ctx.viewport_rect()),
     );
-    egui::CentralPanel::default().show(&mut root, |ui| {
-        header(ui, st, &mut game, time.elapsed_secs());
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("Search");
-            ui.text_edit_singleline(&mut st.search);
-        });
-        let filter = st.search.to_lowercase();
-        let live = st.auto;
-        let now = time.elapsed_secs();
-        let hidden: Vec<&str> = attached_groups(true).into_iter().chain(attached_groups(false)).collect();
-        let mut groups: Vec<&str> = Vec::new();
-        for d in tuning::DEFS {
-            // The jump and bridge settings sit under their counters on the Track tab instead.
-            let g = top(d.group);
-            if !groups.contains(&g) && !hidden.contains(&g) {
-                groups.push(g);
-            }
-        }
-        // A tab for the track (shapes, crossings and what is on the road), one for the map (theme,
-        // land and scenery), then one per group of values (a marker shows staged changes).
-        st.tab = st.tab.min(groups.len() + 1);
-        ui.horizontal_wrapped(|ui| {
-            let staged = |g: &str| {
-                st.draft
-                    .iter()
-                    .enumerate()
-                    .any(|(i, d)| d.is_some() && top(tuning::DEFS[i].group) == g)
-            };
-            let mut tab = st.tab;
-            let track_mark = if st.map_dirty || attached_groups(true).iter().any(|g| staged(g)) { " *" } else { "" };
-            let mark = if st.map_dirty || attached_groups(false).iter().any(|g| staged(g)) { " *" } else { "" };
-            ui.selectable_value(&mut tab, 0, format!("Track{track_mark}"));
-            ui.selectable_value(&mut tab, 1, format!("Map{mark}"));
-            for (t, g) in groups.iter().enumerate() {
-                let label = if staged(g) { format!("{g} *") } else { g.to_string() };
-                ui.selectable_value(&mut tab, t + 2, label);
-            }
-            st.tab = tab;
-        });
-        ui.separator();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if !filter.is_empty() {
-                // A search looks through every tab.
-                ui.weak("Search results from all tabs");
-                for i in 0..tuning::DEFS.len() {
-                    let d = &tuning::DEFS[i];
-                    if d.label.to_lowercase().contains(&filter) || d.name.contains(&filter) {
-                        row(ui, i, &mut st.draft[i], live);
+    egui::CentralPanel::default()
+        .frame(Frame::new().inner_margin(Margin::symmetric(14, 12)).fill(PANEL))
+        .show(&mut root, |ui| {
+            header(ui, st, &mut game, time.elapsed_secs());
+            ui.add_space(8.0);
+            card_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Search").color(egui::Color32::from_gray(160)));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut st.search)
+                            .hint_text("Filter by name or label…")
+                            .desired_width(f32::INFINITY)
+                            .margin(egui::vec2(8.0, 6.0)),
+                    );
+                    if !st.search.is_empty() && ui.small_button("Clear").clicked() {
+                        st.search.clear();
                     }
-                }
-            } else if st.tab < 2 {
-                map_section(ui, st, now, st.tab == 0);
-            } else {
-                let group = groups[st.tab - 2];
-                for i in (0..tuning::DEFS.len()).filter(|&i| top(tuning::DEFS[i].group) == group) {
-                    row(ui, i, &mut st.draft[i], live);
+                });
+            });
+            let filter = st.search.to_lowercase();
+            let live = st.auto;
+            let now = time.elapsed_secs();
+            let hidden: Vec<&str> = attached_groups(true).into_iter().chain(attached_groups(false)).collect();
+            let mut groups: Vec<&str> = Vec::new();
+            for d in tuning::DEFS {
+                let g = top(d.group);
+                if !groups.contains(&g) && !hidden.contains(&g) {
+                    groups.push(g);
                 }
             }
+            st.tab = st.tab.min(groups.len() + 1);
+            ui.add_space(8.0);
+            card_frame().show(ui, |ui| {
+                let staged = |g: &str| {
+                    st.draft
+                        .iter()
+                        .enumerate()
+                        .any(|(i, d)| d.is_some() && top(tuning::DEFS[i].group) == g)
+                };
+                let track_mark = if st.map_dirty || attached_groups(true).iter().any(|g| staged(g)) {
+                    " •"
+                } else {
+                    ""
+                };
+                let mark = if st.map_dirty || attached_groups(false).iter().any(|g| staged(g)) {
+                    " •"
+                } else {
+                    ""
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    tab_pick(ui, &mut st.tab, 0, &format!("Track{track_mark}"));
+                    tab_pick(ui, &mut st.tab, 1, &format!("Map{mark}"));
+                    for (t, g) in groups.iter().enumerate() {
+                        let dot = if staged(g) { " •" } else { "" };
+                        tab_pick(ui, &mut st.tab, t + 2, &format!("{g}{dot}"));
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if !filter.is_empty() {
+                        section_title(ui, "Search results");
+                        ui.label(
+                            egui::RichText::new("Across all tabs")
+                                .italics()
+                                .color(egui::Color32::from_gray(140)),
+                        );
+                        ui.add_space(6.0);
+                        for i in 0..tuning::DEFS.len() {
+                            let d = &tuning::DEFS[i];
+                            if d.label.to_lowercase().contains(&filter) || d.name.contains(&filter) {
+                                row(ui, i, &mut st.draft[i], live);
+                            }
+                        }
+                    } else if st.tab < 2 {
+                        map_section(ui, st, now, st.tab == 0);
+                    } else {
+                        let group = groups[st.tab - 2];
+                        section_title(ui, group);
+                        for i in (0..tuning::DEFS.len()).filter(|&i| top(tuning::DEFS[i].group) == group) {
+                            row(ui, i, &mut st.draft[i], live);
+                        }
+                    }
+                });
         });
+}
+
+/// Title bar, status chips, and a menu with session / map / file actions.
+fn header(ui: &mut egui::Ui, st: &mut TunerState, game: &mut Game, now: f32) {
+    let pending = st.draft.iter().flatten().count() + st.map_dirty as usize;
+    let unsaved = tuning::revision() != st.saved_rev;
+    let cars = game.solo_cars;
+    card_frame().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("MicroToys")
+                    .strong()
+                    .size(20.0)
+                    .color(egui::Color32::WHITE),
+            );
+            ui.label(egui::RichText::new("Tuner").size(20.0).color(ACCENT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let menu_title = if pending > 0 {
+                    format!("Menu  ·  {pending} pending")
+                } else {
+                    "Menu".into()
+                };
+                let menu = ui.menu_button(egui::RichText::new(menu_title).strong().color(ACCENT), |ui| {
+                    session_menu(ui, st, game, now);
+                });
+                menu.response.on_hover_text("Session, map seed, apply, and tuning file");
+                if cars > 0 {
+                    ui.label(
+                        egui::RichText::new(if cars == 1 {
+                            "1 car".into()
+                        } else {
+                            format!("{cars} cars")
+                        })
+                        .small()
+                        .color(egui::Color32::from_gray(170)),
+                    );
+                }
+                if unsaved {
+                    ui.label(egui::RichText::new("Unsaved").small().color(WARN));
+                } else {
+                    ui.label(egui::RichText::new("Saved").small().color(OK));
+                }
+                if st.auto {
+                    ui.label(egui::RichText::new("Live").small().color(OK));
+                } else if pending > 0 {
+                    ui.label(egui::RichText::new(format!("{pending} staged")).small().color(STAGED));
+                }
+            });
+        });
+        if !st.status.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(&st.status)
+                    .italics()
+                    .color(egui::Color32::from_gray(190))
+                    .size(12.0),
+            );
+        }
     });
 }
 
-/// Buttons and options along the top.
-fn header(ui: &mut egui::Ui, st: &mut TunerState, game: &mut Game, now: f32) {
-    ui.horizontal_wrapped(|ui| {
-        let cars = game.solo_cars;
+/// Dropdown for test drive, apply/seed, and tuning file actions.
+fn session_menu(ui: &mut egui::Ui, st: &mut TunerState, game: &mut Game, now: f32) {
+    ui.set_min_width(268.0);
+    ui.label(egui::RichText::new("Test drive").strong().color(ACCENT));
+    ui.add_space(2.0);
+    let cars = game.solo_cars;
+    ui.horizontal(|ui| {
         if ui
-            .add_enabled(cars < 4, egui::Button::new(format!("Add car ({cars}/4)")))
-            .on_hover_text("Nothing races until you add a car: the first sets the car driving, each press after adds another, up to 4. The race restarts on the same map.")
+            .add_enabled(
+                cars < 4,
+                egui::Button::new(format!("Add car ({cars}/4)")).corner_radius(CornerRadius::same(5)),
+            )
+            .on_hover_text(
+                "Nothing races until you add a car: the first starts driving; up to 4 on the same map.",
+            )
             .clicked()
         {
             game.add_test_car();
         }
-        if ui.add_enabled(cars > 0, egui::Button::new("Remove cars")).clicked() {
+        if ui
+            .add_enabled(cars > 0, egui::Button::new("Remove cars").corner_radius(CornerRadius::same(5)))
+            .clicked()
+        {
             game.clear_test_cars();
         }
     });
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Save tuning.txt").clicked() {
-            st.status = match tuning::save() {
-                Ok(()) => {
-                    st.saved_rev = tuning::revision();
-                    format!("Saved to {}", tuning::FILE)
-                }
-                Err(e) => format!("Save failed: {e}"),
-            };
-        }
-        if ui.button("Copy as Rust").clicked() {
-            let text = tuning::rust_text();
-            st.status = if text.is_empty() {
-                "Nothing changed".into()
-            } else {
-                ui.ctx().copy_text(text);
-                "Copied rows for the tunables! table".into()
-            };
-        }
-        if ui.button("Reset all").clicked() {
-            tuning::reset_all();
-            st.draft.fill(None);
-            st.status = "All values back to defaults".into();
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        let pending = st.draft.iter().flatten().count() + st.map_dirty as usize;
-        if ui
-            .button(if pending > 0 { format!("Apply ({pending})") } else { "Apply".into() })
-            .on_hover_text("Use the changed values and restart the race on the seed's map")
-            .clicked()
-        {
-            apply_drafts(st, now);
-        }
-        if ui
-            .checkbox(&mut st.auto, "Apply as I adjust")
-            .on_hover_text("Off: changes (marked *) wait until Apply is pressed")
-            .changed()
-            && st.auto
-        {
-            apply_drafts(st, now);
-        }
+    ui.separator();
+    ui.label(egui::RichText::new("Map & apply").strong().color(ACCENT));
+    ui.add_space(2.0);
+    let pending = st.draft.iter().flatten().count() + st.map_dirty as usize;
+    let apply_label = if pending > 0 {
+        format!("Apply changes ({pending})")
+    } else {
+        "Apply changes".into()
+    };
+    if ui
+        .add(
+            egui::Button::new(egui::RichText::new(apply_label).strong())
+                .fill(if pending > 0 { ACCENT } else { ACCENT_DIM })
+                .corner_radius(CornerRadius::same(5)),
+        )
+        .on_hover_text("Use staged values and restart on the seed's map")
+        .clicked()
+    {
+        apply_drafts(st, now);
+        ui.close();
+    }
+    if ui
+        .checkbox(&mut st.auto, "Live preview")
+        .on_hover_text("Off: changes wait until Apply")
+        .changed()
+        && st.auto
+    {
+        apply_drafts(st, now);
+    }
+    ui.horizontal(|ui| {
         ui.label("Map seed");
         ui.add(egui::DragValue::new(&mut st.seed).speed(1.0));
         if ui.button("Random").clicked() {
@@ -407,13 +566,32 @@ fn header(ui: &mut egui::Ui, st: &mut TunerState, game: &mut Game, now: f32) {
             st.pending = Some(now);
         }
     });
-    let unsaved = tuning::revision() != st.saved_rev;
-    ui.weak(format!(
-        "{}{}{}",
-        st.status,
-        if st.status.is_empty() { "" } else { "  |  " },
-        if unsaved { "unsaved changes" } else { "saved" }
-    ));
+    ui.separator();
+    ui.label(egui::RichText::new("Tuning file").strong().color(ACCENT));
+    ui.add_space(2.0);
+    if ui.button("Save tuning.txt").clicked() {
+        st.status = match tuning::save() {
+            Ok(()) => {
+                st.saved_rev = tuning::revision();
+                format!("Saved to {}", tuning::FILE)
+            }
+            Err(e) => format!("Save failed: {e}"),
+        };
+    }
+    if ui.button("Copy as Rust").clicked() {
+        let text = tuning::rust_text();
+        st.status = if text.is_empty() {
+            "Nothing changed".into()
+        } else {
+            ui.ctx().copy_text(text);
+            "Copied rows for the tunables! table".into()
+        };
+    }
+    if ui.button("Reset all to defaults").clicked() {
+        tuning::reset_all();
+        st.draft.fill(None);
+        st.status = "All values back to defaults".into();
+    }
 }
 
 /// The map request tabs. With `track` set this is the Track tab (how many of each road element,
@@ -424,7 +602,13 @@ fn map_section(ui: &mut egui::Ui, st: &mut TunerState, now: f32, track: bool) {
     let ranges = element_ranges();
     let actual = spec::last_counts();
     let feats = spec::last_features();
-    ui.weak("Each counter shows how many the map has. Change one to ask for that many (0 for none); R goes back to random.");
+    ui.label(
+        egui::RichText::new("Counters show what the map has. Change one to request a count (0 = none); R clears the request.")
+            .italics()
+            .color(egui::Color32::from_gray(145))
+            .size(12.0),
+    );
+    ui.add_space(6.0);
     if !track {
         ui.horizontal(|ui| {
             egui::ComboBox::from_label("Theme")
@@ -438,32 +622,46 @@ fn map_section(ui: &mut egui::Ui, st: &mut TunerState, now: f32, track: bool) {
             info(ui, spec::THEME_HELP);
         });
     } else {
-        // The Track tab has two parts: what is on the road, and the shapes the road is made of.
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut st.track_sub, 0, "Track items");
-            ui.selectable_value(&mut st.track_sub, 1, "Road shape");
+            ui.spacing_mut().item_spacing.x = 4.0;
+            tab_pick(ui, &mut st.track_sub, 0, "Track items");
+            tab_pick(ui, &mut st.track_sub, 1, "Road shape");
         });
-        ui.separator();
+        ui.add_space(8.0);
     }
     let shapes = track && st.track_sub == 1;
     let items = !track || st.track_sub == 0;
     if shapes {
-        ui.label("How many of each road shape the circuit is built from");
+        section_title(ui, "Road shapes");
         for (e, name) in names.iter().enumerate() {
             let (lo, hi) = ranges.get(e).copied().unwrap_or((0, 60));
             let help = spec::element_help(name);
             let want = count_row(ui, name, help, st.map.count(e), actual.get(e).copied().unwrap_or(0), lo, hi);
             st.map.set_count(e, want);
         }
-        ui.separator();
-        ui.label("Road features and crossings");
+        ui.add_space(8.0);
+        section_title(ui, "Road features & crossings");
     }
     if items {
-        ui.label(if track {
-            "On the track (how many are placed, space permitting)"
-        } else {
-            "Land and scenery around the track"
-        });
+        section_title(
+            ui,
+            if track {
+                "On the track"
+            } else {
+                "Land & scenery"
+            },
+        );
+        ui.label(
+            egui::RichText::new(if track {
+                "Counts are best-effort where space allows"
+            } else {
+                "Decorations placed around the circuit"
+            })
+            .italics()
+            .color(egui::Color32::from_gray(140))
+            .size(11.0),
+        );
+        ui.add_space(4.0);
     }
     for (f, name) in spec::FEATURES.iter().enumerate() {
         // Features that shape the road sit under the road shape counters; everything else under
@@ -493,10 +691,12 @@ fn map_section(ui: &mut egui::Ui, st: &mut TunerState, now: f32, track: bool) {
         });
     }
     ui.horizontal(|ui| {
-        if ui.button("All minimum").on_hover_text("The plainest map: every counter at its lowest").clicked() {
+        let min = egui::Button::new("All minimum").corner_radius(CornerRadius::same(5));
+        let rnd = egui::Button::new("All random").corner_radius(CornerRadius::same(5));
+        if ui.add(min).on_hover_text("The plainest map: every counter at its lowest").clicked() {
             st.map = minimum_map();
         }
-        if ui.button("All random").on_hover_text("Drop every request").clicked() {
+        if ui.add(rnd).on_hover_text("Drop every request").clicked() {
             st.map = spec::MapSpec::new();
         }
     });
@@ -527,11 +727,11 @@ fn group_rows(ui: &mut egui::Ui, st: &mut TunerState, group: &str, salt: usize) 
         .filter_map(|n| tuning::DEFS.iter().position(|d| d.name == *n))
         .collect();
     let shown = |st: &TunerState, i: usize| st.draft[i].unwrap_or_else(|| tuning::value(i));
-    egui::CollapsingHeader::new(format!("{group} settings"))
+    let head = egui::CollapsingHeader::new(egui::RichText::new(format!("{group} settings")).strong())
         .id_salt((group, salt))
-        // The crossings start open, the rest closed.
-        .default_open(matches!(group, "Bridge crossing" | "Jump crossing"))
-        .show(ui, |ui| {
+        .default_open(matches!(group, "Bridge crossing" | "Jump crossing"));
+    card_frame().show(ui, |ui| {
+        head.show(ui, |ui| {
             if idx.len() >= 2 {
                 ui.checkbox(&mut st.keep_ratio, "Keep the proportions when changing one value")
                     .on_hover_text("Moving height, approach or deck length moves the others by the same factor, so the slope stays gentle and the approach smooth. The generator also never builds a ramp steeper than the default slope, even with this off.");
@@ -588,6 +788,7 @@ fn group_rows(ui: &mut egui::Ui, st: &mut TunerState, group: &str, salt: usize) 
                 }
             }
         });
+    });
 }
 
 /// The rows of value group `path` and, nested to any depth, every group below it (`path/child`,
@@ -627,11 +828,15 @@ fn put(st: &mut TunerState, i: usize, v: f32) {
     }
 }
 
-/// A little "i" that explains an option when the mouse rests on it.
+/// Compact help control shown beside labels.
 fn info(ui: &mut egui::Ui, help: &str) {
     if !help.is_empty() {
-        ui.add(egui::Button::new(egui::RichText::new("i").italics()).small().frame(false))
-            .on_hover_text(help);
+        let btn = egui::Button::new(egui::RichText::new("?").small().color(ACCENT))
+            .fill(egui::Color32::from_rgb(50, 54, 64))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(70, 74, 86)))
+            .corner_radius(CornerRadius::same(10))
+            .min_size(egui::vec2(20.0, 20.0));
+        ui.add(btn).on_hover_text(help);
     }
 }
 
@@ -650,25 +855,55 @@ fn count_row(
     let before = want.unwrap_or(actual).clamp(min, max);
     let mut n = before;
     let mut cleared = false;
-    ui.horizontal(|ui| {
-        cleared = ui
-            .add_enabled(want.is_some(), egui::Button::new("R").small())
-            .on_hover_text("Back to random")
-            .clicked();
-        ui.add(egui::DragValue::new(&mut n).range(min..=max));
-        if ui.small_button(" - ").clicked() {
-            n = n.saturating_sub(1).max(min);
-        }
-        if ui.small_button(" + ").clicked() {
-            n = (n + 1).min(max);
-        }
-        ui.label(name);
-        info(ui, help);
-        ui.weak(format!("({min}-{max})"));
-        if want.is_some() && n != actual {
-            ui.weak(format!("map has {actual}"));
-        }
-    });
+    let requested = want.is_some();
+    Frame::new()
+        .fill(if requested {
+            egui::Color32::from_rgb(44, 48, 58)
+        } else {
+            egui::Color32::TRANSPARENT
+        })
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+            cleared = ui
+                .add_enabled(
+                    requested,
+                    egui::Button::new(egui::RichText::new("R").small()).corner_radius(CornerRadius::same(4)),
+                )
+                .on_hover_text("Back to random")
+                .clicked();
+            if ui
+                .add(egui::Button::new("−").min_size(egui::vec2(22.0, 22.0)))
+                .on_hover_text("Decrease")
+                .clicked()
+            {
+                n = n.saturating_sub(1).max(min);
+            }
+            ui.add(egui::DragValue::new(&mut n).range(min..=max));
+            if ui
+                .add(egui::Button::new("+").min_size(egui::vec2(22.0, 22.0)))
+                .on_hover_text("Increase")
+                .clicked()
+            {
+                n = (n + 1).min(max);
+            }
+            ui.label(egui::RichText::new(name).strong());
+            info(ui, help);
+            ui.label(
+                egui::RichText::new(format!("{min}–{max}"))
+                    .small()
+                    .color(egui::Color32::from_gray(120)),
+            );
+            if requested && n != actual {
+                ui.label(
+                    egui::RichText::new(format!("map has {actual}"))
+                        .italics()
+                        .color(STAGED),
+                );
+            }
+            });
+        });
     if cleared {
         None
     } else if n != before {
@@ -698,29 +933,69 @@ fn row(ui: &mut egui::Ui, i: usize, draft: &mut Option<f32>, live: bool) {
     let cur = tuning::value(i);
     let mut v = draft.unwrap_or(cur);
     let mut new = None;
-    ui.horizontal(|ui| {
-        ui.label(if draft.is_some() { "*" } else { " " });
-        let reset = ui.add_enabled(v != d.default, egui::Button::new("R").small());
-        if reset.on_hover_text(format!("Default {:?}", d.default)).clicked() {
-            new = Some(d.default);
-        }
-        // Nudge by one step down / up (`step` is about 1% of the range).
-        let step = step_for(d);
-        if ui.small_button(" - ").on_hover_text(format!("-{step}")).clicked() {
-            new = Some(v - step);
-        }
-        if ui.small_button(" + ").on_hover_text(format!("+{step}")).clicked() {
-            new = Some(v + step);
-        }
-        let label = if d.rebuild { format!("{} (rebuilds)", d.label) } else { d.label.to_string() };
-        if ui
-            .add(egui::Slider::new(&mut v, d.min..=d.max).text(label))
-            .changed()
-        {
-            new = Some(v);
-        }
-        info(ui, tuning::help(d.name));
-    });
+    let staged = draft.is_some();
+    let fill = if staged {
+        egui::Color32::from_rgb(44, 48, 58)
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if staged {
+                    ui.label(egui::RichText::new("•").color(STAGED).strong());
+                } else {
+                    ui.add_space(8.0);
+                }
+                let reset = ui.add_enabled(
+                    v != d.default,
+                    egui::Button::new(egui::RichText::new("R").small()).corner_radius(CornerRadius::same(4)),
+                );
+                if reset.on_hover_text(format!("Default {:?}", d.default)).clicked() {
+                    new = Some(d.default);
+                }
+                let step = step_for(d);
+                if ui
+                    .add(egui::Button::new("−").min_size(egui::vec2(22.0, 22.0)))
+                    .on_hover_text(format!("−{step}"))
+                    .clicked()
+                {
+                    new = Some(v - step);
+                }
+                if ui
+                    .add(egui::Button::new("+").min_size(egui::vec2(22.0, 22.0)))
+                    .on_hover_text(format!("+{step}"))
+                    .clicked()
+                {
+                    new = Some(v + step);
+                }
+                let mut label = egui::RichText::new(d.label).strong();
+                if d.rebuild {
+                    label = label.color(WARN);
+                }
+                ui.label(label);
+                if d.rebuild {
+                    ui.label(
+                        egui::RichText::new("rebuilds map")
+                            .small()
+                            .italics()
+                            .color(egui::Color32::from_gray(130)),
+                    );
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    info(ui, tuning::help(d.name));
+                    if ui
+                        .add(egui::Slider::new(&mut v, d.min..=d.max))
+                        .changed()
+                    {
+                        new = Some(v);
+                    }
+                });
+            });
+        });
     if let Some(n) = new {
         let n = n.clamp(d.min, d.max);
         if live {
