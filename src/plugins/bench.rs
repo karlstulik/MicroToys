@@ -280,6 +280,7 @@ fn bench_init(
     game.solo = true;
     game.solo_cars = 1;
     game.autopilot = true;
+    game.bench_autopilot = true;
     game.splash = false;
     game.menu = None;
     game.menu_open = false;
@@ -308,7 +309,7 @@ fn rebuild_when_due(
     if st.pending.is_some_and(|t| now >= t) {
         st.pending = None;
         game.rebuild_track(cfg.seed);
-        game.bench_loop = Some(bench::compute_bench_loop(&game.track));
+        game.refresh_bench_loop();
     }
 }
 
@@ -316,9 +317,11 @@ fn bench_slide_road(mut game: ResMut<Game>) {
     game.slide_bench_road();
 }
 
-/// Keep the preview on a flat eastbound line (not the main game's AI line).
+/// Autopilot: keep the preview on a flat eastbound line (not the main game's AI line) at the
+/// tuner's cruise speed. Runs after physics, so the speed it sets is what the next frame starts
+/// from. Off, the player drives and nothing is touched.
 fn bench_keep_straight(mut game: ResMut<Game>) {
-    if !game.bench_preview || game.cars.is_empty() {
+    if !game.bench_preview || !game.bench_autopilot || game.cars.is_empty() {
         return;
     }
     let Some(loop_) = game.bench_loop else {
@@ -327,7 +330,8 @@ fn bench_keep_straight(mut game: ResMut<Game>) {
     let car = &mut game.cars[0];
     car.angle = 0.0;
     car.pos.y += (loop_.lane_y - car.pos.y) * 0.35;
-    if car.speed < loop_.cruise * 0.9 {
+    // Features may slow the car a little before it is topped up; it never runs above the target.
+    if car.speed < loop_.cruise * 0.9 || car.speed > loop_.cruise {
         car.speed = loop_.cruise;
     }
 }
@@ -492,6 +496,7 @@ fn panel(
                     );
                 }
             });
+            drive_controls(ui, &mut game);
             if matches!(cfg.feature, spec::JUMPS) {
                 ui.checkbox(&mut st.keep_ramp_ratio, "Keep jump ramp proportions");
             }
@@ -560,6 +565,34 @@ fn panel(
                 });
         });
 }
+
+/// Autopilot on: the car cruises its lane at the slider's speed. Off: WASD / arrows drive it.
+fn drive_controls(ui: &mut egui::Ui, game: &mut Game) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut game.bench_autopilot, "Autopilot");
+        let on = game.bench_autopilot;
+        if let Some(loop_) = game.bench_loop.as_mut() {
+            ui.add_enabled(
+                on,
+                egui::Slider::new(&mut loop_.cruise, CRUISE_MIN..=CRUISE_MAX)
+                    .suffix(" px/s")
+                    .fixed_decimals(0),
+            )
+            .on_hover_text("Cruise speed. Stock top speed is 200; above that is a nitro run.");
+        }
+        if !on {
+            ui.label(
+                egui::RichText::new("WASD to drive")
+                    .small()
+                    .color(egui::Color32::from_gray(160)),
+            );
+        }
+    });
+}
+
+/// Range of the autopilot speed slider (px/s).
+const CRUISE_MIN: f32 = 40.0;
+const CRUISE_MAX: f32 = 280.0;
 
 /// Tick surfaces on and off. One ticked surface is the whole road; several repeat along the strip
 /// in the order they are listed.

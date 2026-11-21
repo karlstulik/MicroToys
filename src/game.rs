@@ -266,6 +266,10 @@ pub struct Game {
     /// Feature bench: long straight preview instead of a full circuit.
     #[cfg(feature = "bench")]
     pub bench_preview: bool,
+    /// Feature bench: the preview car cruises on its lane at `bench_loop.cruise`. Off, the player
+    /// drives it with the normal controls.
+    #[cfg(feature = "bench")]
+    pub bench_autopilot: bool,
     #[cfg(feature = "bench")]
     pub bench_feature: Option<usize>,
     /// Feature bench: snapped centre of the sliding road window.
@@ -495,6 +499,8 @@ impl Game {
             bench_loop: None,
             #[cfg(feature = "bench")]
             bench_preview: false,
+            #[cfg(feature = "bench")]
+            bench_autopilot: false,
             #[cfg(feature = "bench")]
             bench_feature: None,
             #[cfg(feature = "bench")]
@@ -1123,6 +1129,17 @@ impl Game {
         }
     }
 
+    /// Feature bench: lane and start of the preview car for the current map. The cruise speed is
+    /// the tuner's, so it survives a rebuild.
+    #[cfg(feature = "bench")]
+    pub fn refresh_bench_loop(&mut self) {
+        let mut loop_ = crate::bench::compute_bench_loop(&self.track);
+        if let Some(old) = self.bench_loop {
+            loop_.cruise = old.cruise;
+        }
+        self.bench_loop = Some(loop_);
+    }
+
     #[cfg(not(feature = "bench"))]
     fn generate_track_map(&self) -> Track {
         Track::generate()
@@ -1144,7 +1161,7 @@ impl Game {
         crate::gfx::rng::srand(seed);
         self.track = self.generate_track_map();
         self.track_dirty = true;
-        self.bench_loop = Some(crate::bench::compute_bench_loop(&self.track));
+        self.refresh_bench_loop();
         if (matches!(self.state, State::Race | State::Countdown(_))
             || (self.solo && matches!(self.state, State::Results)))
             && self.net.is_none()
@@ -1182,7 +1199,7 @@ impl Game {
         self.track_dirty = true;
         #[cfg(feature = "bench")]
         if self.bench_preview {
-            self.bench_loop = Some(crate::bench::compute_bench_loop(&self.track));
+            self.refresh_bench_loop();
         }
         let p0 = self.track.points[0];
         let dir = (self.track.points[1] - p0).normalize();
@@ -1806,7 +1823,12 @@ impl Game {
             0.0
         };
         self.update_zoom(dt, keys);
-        if !self.cars.is_empty() {
+        #[cfg(feature = "bench")]
+        let bench_auto = self.bench_preview && self.bench_autopilot;
+        #[cfg(not(feature = "bench"))]
+        let bench_auto = false;
+        // The bench autopilot holds its own speed; brake and nitro would fight it.
+        if !self.cars.is_empty() && !bench_auto {
             self.driver_aids(0, dt, keys);
         }
         if split {
@@ -1823,10 +1845,7 @@ impl Game {
                 // Finished: roll to a stop.
                 self.cars[i].update(dt, 0.0, 0.0, &self.track);
             } else {
-                #[cfg(feature = "bench")]
-                let bench_cruise = self.bench_preview && self.cars[i].is_player;
-                #[cfg(not(feature = "bench"))]
-                let bench_cruise = false;
+                let bench_cruise = bench_auto && self.cars[i].is_player;
                 let (t, s) = if bench_cruise {
                     (1.0, 0.0)
                 } else if self.cars[i].is_player && !auto {

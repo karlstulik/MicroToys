@@ -200,7 +200,8 @@ pub fn feature_usage_list() -> String {
         .join(", ")
 }
 
-/// Tunable row indices to show in the bench window for this feature.
+/// Tunable row indices to show in the bench window for this feature: its own rows, then the
+/// `Car` rows (grip, gravity, take-off), which matter on every feature.
 pub fn tuning_rows_for_bench(feature: usize) -> Vec<usize> {
     let groups = tuning_groups(feature);
     let mut rows = Vec::new();
@@ -209,8 +210,16 @@ pub fn tuning_rows_for_bench(feature: usize) -> Vec<usize> {
             rows.push(i);
         }
     }
+    for (i, d) in tuning::DEFS.iter().enumerate() {
+        if group_matches(d.group, CAR_GROUP) && !rows.contains(&i) {
+            rows.push(i);
+        }
+    }
     rows
 }
+
+/// Tuning group of the car's own physics, shown under every feature.
+const CAR_GROUP: &str = "Car";
 
 fn group_matches(def_group: &str, root: &str) -> bool {
     def_group == root || def_group.starts_with(&format!("{root}/"))
@@ -294,6 +303,24 @@ mod tests {
         let min = runs.iter().take(6).map(|r| r.1).fold(f32::MAX, f32::min);
         let max = runs.iter().take(6).map(|r| r.1).fold(0.0, f32::max);
         assert!(max - min > 20.0, "stretches should not be equal: {runs:?}");
+    }
+
+    #[test]
+    fn every_feature_has_car_rows() {
+        let grip = tuning::DEFS
+            .iter()
+            .position(|d| d.name == "tyre_grip")
+            .expect("tyre_grip row");
+        for f in 0..FEATURES.len() {
+            let rows = tuning_rows_for_bench(f);
+            assert!(rows.contains(&grip), "{} lacks tyre_grip", FEATURES[f]);
+            let own = rows
+                .iter()
+                .position(|&i| group_matches(tuning::DEFS[i].group, CAR_GROUP));
+            assert!(rows[own.unwrap()..]
+                .iter()
+                .all(|&i| group_matches(tuning::DEFS[i].group, CAR_GROUP)));
+        }
     }
 
     #[test]
