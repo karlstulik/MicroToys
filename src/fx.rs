@@ -413,21 +413,29 @@ impl Fx {
         let lines = laps
             .min(crate::track::spec::MAX_TYRE_LAPS)
             .saturating_sub(1) as u32;
+        let pc = |v: f32| v / 100.0;
         for k in 0..=lines {
             let racing = k == 0;
+            if racing && !crate::tuning::on(crate::tuning::gen_rule_track_racing()) {
+                continue;
+            }
             let r = |_: u32| rand::gen_range(0.0, 1.0);
             // This driver's line: where on the road, how it weaves, and how much of the lap it is
             // laid down for (messier roads have longer, denser stretches of every line).
-            let (off, wander_amp) = (r(0) * 2.0 - 1.0, 6.0 + 14.0 * r(1));
+            let (off, wander_amp) = (
+                r(0) * 2.0 - 1.0,
+                crate::tuning::gen_track_wander_min() + (crate::tuning::gen_track_wander_max() - crate::tuning::gen_track_wander_min()) * r(1),
+            );
             let (wave, phase) = (0.06 + 0.12 * r(2), std::f32::consts::TAU * r(3));
             let (fade_f, fade_p) = (0.02 + 0.05 * r(4), std::f32::consts::TAU * r(5));
             let weight = if racing {
-                0.35 + 0.5 * messy
+                pc(crate::tuning::gen_track_racing_base()) + pc(crate::tuning::gen_track_racing_busy()) * messy
             } else {
-                0.45 + 0.5 * r(6)
+                pc(crate::tuning::gen_track_other_min())
+                    + pc(crate::tuning::gen_track_other_max() - crate::tuning::gen_track_other_min()) * r(6)
             };
-            let sep = 8.0 * (0.9 + 0.25 * r(7));
-            let cutoff = 0.8 - 0.65 * messy;
+            let sep = crate::tuning::gen_track_sep() * (0.9 + 0.25 * r(7));
+            let cutoff = pc(crate::tuning::gen_track_cut_base()) - pc(crate::tuning::gen_track_cut_busy()) * messy;
             for i in 0..n {
                 let j = (i + 1) % n;
                 let present = |s: usize| -> f32 {
@@ -440,7 +448,7 @@ impl Fx {
                 };
                 let w = weight * present(i);
                 let surf = samples[i].surface;
-                if w < 0.08 || surf.is_paved() {
+                if w < 0.08 || (surf.is_paved() && !crate::tuning::on(crate::tuning::gen_rule_track_tarmac())) {
                     continue;
                 }
                 let line = |s: usize| {
@@ -458,11 +466,13 @@ impl Fx {
                 for sign in [-1.0f32, 1.0] {
                     let a = si.pos + si.nrm * (bi + sign * sep);
                     let b = sj.pos + sj.nrm * (bj + sign * sep);
-                    if track.in_puddle(a) || track.on_ramp(a, i) {
+                    if (track.in_puddle(a) && !crate::tuning::on(crate::tuning::gen_rule_track_puddles()))
+                        || (track.on_ramp(a, i) && !crate::tuning::on(crate::tuning::gen_rule_track_ramps()))
+                    {
                         continue;
                     }
                     let soft = softness(surf);
-                    let alpha = ((0.22 + 0.35 * w + 0.3 * soft) * (0.5 + 0.6 * w)).min(0.9);
+                    let alpha = ((0.22 + 0.35 * w + 0.3 * soft) * (0.5 + 0.6 * w) * pc(crate::tuning::gen_track_opacity())).min(0.9);
                     let c = heap_colour(surf);
                     self.old.push(Mark {
                         a,
@@ -474,7 +484,7 @@ impl Fx {
                         life: 1.0e9,
                         soft,
                         heap: Color::new(c.0, c.1, c.2, 1.0),
-                        width: 1.3,
+                        width: crate::tuning::gen_track_width(),
                     });
                 }
             }

@@ -132,8 +132,23 @@ tunables! {
     gen_theme_desert, "Desert weight", "Map generator/Themes", 14.0, 0.0, 100.0, true;
     gen_theme_snow, "Snow weight", "Map generator/Themes", 13.0, 0.0, 100.0, true;
     gen_theme_autumn, "Autumn weight", "Map generator/Themes", 13.0, 0.0, 100.0, true;
-    gen_history_min, "Earlier traffic at the start, least (laps)", "Map generator/Surfaces/Traffic", 0.0, 0.0, 8.0, true;
-    gen_history_max, "Earlier traffic at the start, most (laps)", "Map generator/Surfaces/Traffic", 6.0, 0.0, 8.0, true;
+    gen_history_min, "Earlier traffic at the start, least (laps)", "Map generator/Starting tracks", 0.0, 0.0, 8.0, true;
+    gen_history_max, "Earlier traffic at the start, most (laps)", "Map generator/Starting tracks", 6.0, 0.0, 8.0, true;
+    gen_rule_track_racing, "Lay the racing line", "Map generator/Starting tracks", 1.0, 0.0, 1.0, true;
+    gen_rule_track_ramps, "Tracks run over ramps", "Map generator/Starting tracks", 0.0, 0.0, 1.0, true;
+    gen_rule_track_puddles, "Tracks run through puddles", "Map generator/Starting tracks", 0.0, 0.0, 1.0, true;
+    gen_rule_track_tarmac, "Tracks on paved road", "Map generator/Starting tracks", 0.0, 0.0, 1.0, true;
+    gen_track_racing_base, "Racing line strength (%)", "Map generator/Starting tracks", 35.0, 0.0, 100.0, true;
+    gen_track_racing_busy, "Racing line extra strength on a busy road (%)", "Map generator/Starting tracks", 50.0, 0.0, 100.0, true;
+    gen_track_other_min, "Other lines' strength, least (%)", "Map generator/Starting tracks", 45.0, 0.0, 100.0, true;
+    gen_track_other_max, "Other lines' strength, most (%)", "Map generator/Starting tracks", 95.0, 0.0, 100.0, true;
+    gen_track_cut_base, "Other lines' gaps, quiet road (%)", "Map generator/Starting tracks", 80.0, 0.0, 100.0, true;
+    gen_track_cut_busy, "Other lines' fewer gaps on a busy road (%)", "Map generator/Starting tracks", 65.0, 0.0, 100.0, true;
+    gen_track_sep, "Gap between the two wheel tracks (px)", "Map generator/Starting tracks", 8.0, 2.0, 24.0, true;
+    gen_track_wander_min, "Other lines' weave, least (px)", "Map generator/Starting tracks", 6.0, 0.0, 40.0, true;
+    gen_track_wander_max, "Other lines' weave, most (px)", "Map generator/Starting tracks", 20.0, 0.0, 40.0, true;
+    gen_track_width, "Track line width (px)", "Map generator/Starting tracks", 1.3, 0.5, 4.0, true;
+    gen_track_opacity, "Track darkness (%)", "Map generator/Starting tracks", 100.0, 20.0, 200.0, true;
     gen_pure_dirt, "Pure dirt track chance (%)", "Map generator/Surfaces/Sections", 15.0, 0.0, 100.0, true;
     gen_rule_sand_limit, "Keep sand sections short", "Map generator/Surfaces/Sections", 1.0, 0.0, 1.0, true;
     gen_rule_snow, "Snowy surfaces on snow maps", "Map generator/Surfaces/Sections", 1.0, 0.0, 1.0, true;
@@ -191,6 +206,7 @@ tunables! {
     gen_rule_roll_tarmac, "Rolling allowed on tarmac", "Map generator/Jumps/Rolling", 1.0, 0.0, 1.0, true;
     gen_rule_roll_clear, "Keep rolling clear of puddles, mud and lumps", "Map generator/Jumps/Rolling", 0.0, 0.0, 1.0, true;
     gen_ramp_gap, "Space between ramps (samples)", "Map generator/Jumps/Ramps", 90.0, 10.0, 300.0, true;
+    gen_ramp_roll_gap, "Space between ramps and rolling stretches (samples)", "Map generator/Jumps/Ramps", 0.0, 0.0, 100.0, true;
     gen_ramp_runway, "Level runway either side (samples)", "Map generator/Jumps/Ramps", 6.0, 0.0, 20.0, true;
     gen_ramp_skip, "Chance a non-dirt ramp is dropped (%)", "Map generator/Jumps/Ramps", 60.0, 0.0, 100.0, true;
     gen_ramp_dirt_scale, "Dirt ramp size (%)", "Map generator/Jumps/Ramps", 135.0, 50.0, 250.0, true;
@@ -210,16 +226,20 @@ tunables! {
     gen_roll_skip, "Chance a non-dirt rolling stretch is dropped (%)", "Map generator/Jumps/Rolling", 50.0, 0.0, 100.0, true;
     gen_roll_dirt_scale, "Dirt rolling height (%)", "Map generator/Jumps/Rolling", 130.0, 50.0, 250.0, true;
     gen_roll_margin, "Rolling stretch margin (samples)", "Map generator/Jumps/Rolling", 6.0, 0.0, 20.0, true;
+    gen_roll_wave_min, "Gap between mounds, least (samples)", "Map generator/Jumps/Rolling", 14.0, 4.0, 60.0, true;
+    gen_roll_wave_max, "Gap between mounds, most (samples)", "Map generator/Jumps/Rolling", 24.0, 4.0, 60.0, true;
     gen_lump_straight, "Lump road straightness (1 = dead straight)", "Map generator/Jumps/Mounds", 0.96, 0.8, 1.0, true;
     gen_lump_stride, "Lump straight length (samples per step)", "Map generator/Jumps/Mounds", 2.0, 1.0, 4.0, true;
     gen_lump_apart_dirt, "Chain start spacing on dirt (x lump spacing)", "Map generator/Jumps/Mounds", 2.0, 0.0, 4.0, true;
     gen_lump_apart_other, "Chain start spacing elsewhere (x lump spacing)", "Map generator/Jumps/Mounds", 3.0, 0.0, 4.0, true;
     gen_field_gap, "Rally field link spacing (samples)", "Map generator/Jumps/Mounds", 30.0, 0.0, 60.0, true;
     gen_field_stagger, "Rally field mound stagger (samples)", "Map generator/Jumps/Mounds", 10.0, 0.0, 30.0, true;
-    gen_cluster_chance, "Big lump cluster chance (%)", "Map generator/Jumps/Mounds", 15.0, 0.0, 100.0, true;
-    gen_cluster_min, "Big lumps in a cluster, least", "Map generator/Jumps/Mounds", 3.0, 2.0, 10.0, true;
-    gen_cluster_max, "Big lumps in a cluster, most", "Map generator/Jumps/Mounds", 6.0, 2.0, 10.0, true;
-    gen_cluster_spread, "Cluster spread (samples)", "Map generator/Jumps/Mounds", 6.0, 0.0, 20.0, true;
+    gen_cluster_chance, "Big lump cluster chance (%)", "Map generator/Jumps/Mounds", 35.0, 0.0, 100.0, true;
+    gen_cluster_min, "Big lumps in a cluster, least", "Map generator/Jumps/Mounds", 8.0, 2.0, 40.0, true;
+    gen_cluster_max, "Big lumps in a cluster, most", "Map generator/Jumps/Mounds", 18.0, 2.0, 40.0, true;
+    gen_cluster_spread, "Cluster spread (samples)", "Map generator/Jumps/Mounds", 16.0, 0.0, 60.0, true;
+    gen_cluster_mix, "Small mounds mixed into clusters (%)", "Map generator/Jumps/Mounds", 30.0, 0.0, 100.0, true;
+    gen_lump_jitter, "Randomness of chain spacing (%)", "Map generator/Jumps/Mounds", 30.0, 0.0, 90.0, true;
     gen_lump_gap, "Lump chain spacing (samples)", "Map generator/Jumps/Mounds", 14.0, 0.0, 40.0, true;
     gen_lump_links_min, "Lumps after the first, least", "Map generator/Jumps/Mounds", 1.0, 0.0, 6.0, true;
     gen_lump_links_max, "Lumps after the first, most", "Map generator/Jumps/Mounds", 4.0, 0.0, 6.0, true;
@@ -317,6 +337,21 @@ pub fn help(name: &str) -> &'static str {
         "gen_theme_desert" => "How likely a random map is a desert (relative to the other weights).",
         "gen_theme_snow" => "How likely a random map is snowy (relative to the other weights).",
         "gen_theme_autumn" => "How likely a random map is autumn (relative to the other weights).",
+        "gen_rule_track_racing" => "On: the first lap's racing line (following the best line through the bends) is laid. Off: only the wandering lines of other drivers.",
+        "gen_rule_track_ramps" => "On: old tracks also run over ramps and jumps. Off: they stop short of them.",
+        "gen_rule_track_puddles" => "On: old tracks also run through puddles. Off: they skip them.",
+        "gen_rule_track_tarmac" => "On: old tracks are also drawn on paved road. Off: loose surfaces only.",
+        "gen_track_racing_base" => "How strong (heavy and dark) the racing line is on a nearly clean road.",
+        "gen_track_racing_busy" => "How much stronger the racing line gets as the road approaches the most laps.",
+        "gen_track_other_min" => "Weakest strength of a wandering line from another driver.",
+        "gen_track_other_max" => "Strongest strength of a wandering line from another driver.",
+        "gen_track_cut_base" => "How patchy other drivers' lines are on a quiet road: higher breaks them into shorter stretches.",
+        "gen_track_cut_busy" => "How much the patchiness falls as the road gets busier, so lines run longer.",
+        "gen_track_sep" => "Distance between a car's left and right wheel track.",
+        "gen_track_wander_min" => "Least sideways weave of another driver's line.",
+        "gen_track_wander_max" => "Most sideways weave of another driver's line.",
+        "gen_track_width" => "Width of each track line.",
+        "gen_track_opacity" => "How dark the old tracks are: 100 is the usual, more makes them stand out.",
         "gen_history_min" => "Fewest laps of earlier traffic whose tyre tracks the road starts with (0 = can be clean).",
         "gen_history_max" => "Most laps of earlier traffic whose tyre tracks the road starts with, when the map does not fix the amount.",
         "gen_pure_dirt" => "Chance (%) that a map on loose ground is dirt all the way round (start line still tarmac).",
@@ -395,6 +430,9 @@ pub fn help(name: &str) -> &'static str {
         "gen_roll_amp_max" => "Highest mound height in a rolling stretch (times Rolling height).",
         "gen_roll_skip" => "Chance (%) that a rolling stretch candidate on a surface other than dirt is thrown away.",
         "gen_roll_dirt_scale" => "Height of rolling stretches on dirt, as a percentage of the usual.",
+        "gen_roll_wave_min" => "Shortest distance from one rolling mound to the next, in road samples (about 1 px each; times Rolling length).",
+        "gen_roll_wave_max" => "Longest distance from one rolling mound to the next, in road samples.",
+        "gen_ramp_roll_gap" => "Least distance a road ramp keeps from a rolling stretch. 0 lets ramps sit on rolling road.",
         "gen_roll_margin" => "Plain road kept clear before and after a rolling stretch.",
         "gen_lump_straight" => "How straight the road must be for a lump chain or rally field to go on it: 1 is dead straight, lower lets gentle bends through.",
         "gen_lump_stride" => "How far along the road the straightness is checked: 3 was the old, strict value; lower accepts shorter straights.",
@@ -405,6 +443,8 @@ pub fn help(name: &str) -> &'static str {
         "gen_cluster_chance" => "Chance (%) that a dirt lump start is a cluster: a knot of big lumps heaped together instead of a chain.",
         "gen_cluster_min" => "Fewest lumps in a cluster.",
         "gen_cluster_max" => "Most lumps in a cluster.",
+        "gen_cluster_mix" => "Share (%) of the lumps in a cluster that are drawn at any size, small to big, instead of all being big.",
+        "gen_lump_jitter" => "How much (%) each lump in a chain may be nudged along the road from its even spacing, so chains look irregular. 0 is evenly spaced.",
         "gen_cluster_spread" => "How far along the road (samples either side) a cluster's lumps are scattered; small packs them tighter.",
         "gen_lump_gap" => "Distance between the lumps of a chain. Also scales how far apart chain starts must be. 0 stacks the lumps of a chain on one spot.",
         "gen_lump_links_min" => "Fewest extra lumps after the first in a dirt chain.",
