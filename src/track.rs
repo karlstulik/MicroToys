@@ -1,6 +1,7 @@
 use crate::gfx::{rng as rand, Color, GMesh};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 
+#[cfg(feature = "bench")]
 mod bench;
 mod layout;
 mod mesh;

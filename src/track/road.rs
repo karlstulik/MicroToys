@@ -207,6 +207,8 @@ impl Buckets {
         Self::new_impl(pos, false)
     }
 
+    /// Open polyline (bench strip): no wrap-around segment.
+    #[cfg(feature = "bench")]
     pub(super) fn new_open(pos: &[Vec2]) -> Self {
         Self::new_impl(pos, true)
     }
