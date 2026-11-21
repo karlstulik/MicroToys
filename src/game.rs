@@ -1848,7 +1848,8 @@ impl Game {
                     } else {
                         self.loudness(self.cars[i].pos)
                     };
-                    self.sfx.push(sfx::Sfx::Nitro { vol });
+                    let (pitch, loud) = self.cars[i].nitro_tone();
+                    self.sfx.push(sfx::Sfx::Nitro { vol, pitch, loud });
                 }
             }
         }
@@ -1929,7 +1930,8 @@ impl Game {
                     let fresh = !car.boosting;
                     if ai.nitro && car.burn_nitro(dt) && fresh {
                         let vol = self.loudness(self.cars[i].pos);
-                        self.sfx.push(sfx::Sfx::Nitro { vol });
+                        let (pitch, loud) = self.cars[i].nitro_tone();
+                        self.sfx.push(sfx::Sfx::Nitro { vol, pitch, loud });
                     }
                     (ai.throttle, ai.steer)
                 };
@@ -1951,8 +1953,9 @@ impl Game {
         self.wall_scrape = (self.wall_scrape - dt * 4.0).max(0.0);
         for i in 0..self.cars.len() {
             if self.cars[i].landed {
-                let vol = self.loudness(self.cars[i].pos);
-                self.sfx.push(sfx::Sfx::Land { vol });
+                let (pitch, loud) = self.cars[i].landing_tone();
+                let vol = self.loudness(self.cars[i].pos) * loud;
+                self.sfx.push(sfx::Sfx::Land { vol, pitch });
             }
             // Rubbing along a barrier (no real impact) makes a continuous scuff that follows speed.
             let rub = self.cars[i].wall_rub;
@@ -1968,6 +1971,7 @@ impl Game {
                 self.sfx.push(sfx::Sfx::Knock {
                     strength: nudge * 0.05,
                     vol,
+                    pitch: self.cars[i].crash_tone(),
                 });
                 self.wall_cd = 0.15;
             }
@@ -1985,6 +1989,7 @@ impl Game {
                 self.sfx.push(sfx::Sfx::Crash {
                     strength: hit * 0.5,
                     vol,
+                    pitch: self.cars[i].crash_tone(),
                 });
                 let z = self.track.height_at(at);
                 let col = Color::from_rgba(215, 205, 190, 255);
@@ -2665,7 +2670,8 @@ impl Game {
                     used.nitro = true;
                     if fresh {
                         let vol = self.loudness(self.cars[i].pos);
-                        self.sfx.push(sfx::Sfx::Nitro { vol });
+                        let (pitch, loud) = self.cars[i].nitro_tone();
+                        self.sfx.push(sfx::Sfx::Nitro { vol, pitch, loud });
                     }
                 }
                 self.net_ctl[i] = used;

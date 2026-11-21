@@ -30,6 +30,7 @@ fn play_sfx(
             Without<sfx::Puddle>,
             Without<sfx::Scrape>,
             Without<sfx::WallScrape>,
+            Without<sfx::Layer>,
         ),
     >,
     mut puddles: Query<
@@ -38,10 +39,26 @@ fn play_sfx(
             Without<sfx::Engine>,
             Without<sfx::Scrape>,
             Without<sfx::WallScrape>,
+            Without<sfx::Layer>,
         ),
     >,
-    mut scrapes: Query<&mut AudioSink, (With<sfx::Scrape>, Without<sfx::WallScrape>)>,
-    mut wall_scrapes: Query<&mut AudioSink, (With<sfx::WallScrape>, Without<sfx::Scrape>)>,
+    mut layers: Query<
+        (&sfx::Layer, &mut AudioSink),
+        (
+            Without<sfx::Engine>,
+            Without<sfx::Puddle>,
+            Without<sfx::Scrape>,
+            Without<sfx::WallScrape>,
+        ),
+    >,
+    mut scrapes: Query<
+        &mut AudioSink,
+        (With<sfx::Scrape>, Without<sfx::WallScrape>, Without<sfx::Layer>),
+    >,
+    mut wall_scrapes: Query<
+        &mut AudioSink,
+        (With<sfx::WallScrape>, Without<sfx::Scrape>, Without<sfx::Layer>),
+    >,
 ) {
     // Quiet behind the menu; silent in the shop and results screens.
     let master = if game.menu.is_some() { 0.4 } else { 1.0 };
@@ -50,17 +67,14 @@ fn play_sfx(
     if racing {
         sfx::play(&mut commands, &sounds, events, master);
     }
-    for (e, mut sink) in &mut engines {
-        let Some(car) = game.cars.get(e.0) else {
-            // No such car (the tuner removed it): silence the loop, or it keeps its last revs.
-            sfx::set_engine(&mut sink, 0.0, 0.0);
-            continue;
-        };
+    // Revs (speed fraction) and loudness of car `i`'s engine, or None when there is no such car.
+    let engine_of = |i: usize| -> Option<(f32, f32)> {
+        let car = game.cars.get(i)?;
         let revving = matches!(game.state, State::Countdown(_));
         let (frac, loud) = if !racing || car.place.is_some() && car.speed < 1.0 {
             (0.0, 0.0)
         } else if revving {
-            (if e.0 == 0 { 0.15 } else { 0.1 }, 0.5)
+            (if i == 0 { 0.15 } else { 0.1 }, 0.5)
         } else {
             (car.speed / car.top_speed(), 1.0)
         };
@@ -74,7 +88,30 @@ fn play_sfx(
         } else {
             game.loudness(car.pos)
         };
-        sfx::set_engine(&mut sink, frac, base * loud * master * near);
+        Some((frac, base * loud * master * near))
+    };
+    for (e, mut sink) in &mut engines {
+        // No such car (the tuner removed it): silence the loop, or it keeps its last revs.
+        let (frac, vol) = engine_of(e.0).unwrap_or((0.0, 0.0));
+        let car_loud = game.cars.get(e.0).map_or(1.0, |c| c.engine_loudness());
+        sfx::set_engine(&mut sink, frac, vol * car_loud);
+    }
+    // Upgrade loops: heard only on a car with the matching part.
+    for (layer, mut sink) in &mut layers {
+        let (frac, vol) = engine_of(layer.car).unwrap_or((0.0, 0.0));
+        // How much of the layer is heard: 0 without the part; the turbo only while accelerating.
+        let level = game.cars.get(layer.car).map_or(0.0, |c| match layer.kind {
+            sfx::LayerKind::Whine if c.look.engine == 1 => c.spool,
+            sfx::LayerKind::Growl if c.look.engine == 2 => 1.0,
+            sfx::LayerKind::Tread if c.look.traction > 0 && !c.air => 1.0,
+            _ => 0.0,
+        });
+        // The turbo's note also winds up with the spool instead of starting at full pitch.
+        let frac = match layer.kind {
+            sfx::LayerKind::Whine => frac * (0.75 + 0.25 * level),
+            _ => frac,
+        };
+        sfx::set_layer(&mut sink, layer.kind, frac, vol * level);
     }
     for mut sink in &mut scrapes {
         let level = if racing { game.scrape } else { 0.0 };

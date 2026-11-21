@@ -11,10 +11,12 @@ const RATE: u32 = 22_050;
 /// One-off sounds the game logic asks for.
 #[derive(Clone, Copy)]
 pub enum Sfx {
-    /// Knock against a barrier; strength roughly 0..=3+. `vol` is the loudness from distance to the player.
+    /// Knock against a barrier; strength roughly 0..=3+. `vol` is the loudness from distance to the
+    /// player; `pitch` comes from the car's body (`Car::crash_tone`).
     Crash {
         strength: f32,
         vol: f32,
+        pitch: f32,
     },
     /// Car-to-car knock with a plastic scrape; same scales as `Crash`.
     Bump {
@@ -25,16 +27,22 @@ pub enum Sfx {
     Knock {
         strength: f32,
         vol: f32,
+        pitch: f32,
     },
     /// Light plastic click of two cars just touching.
     Tap {
         vol: f32,
     },
+    /// Boost whoosh; `pitch` and `loud` come from the nitro part (`Car::nitro_tone`).
     Nitro {
         vol: f32,
+        pitch: f32,
+        loud: f32,
     },
+    /// Touching down; `pitch` comes from the springs (`Car::landing_tone`).
     Land {
         vol: f32,
+        pitch: f32,
     },
 }
 
@@ -50,6 +58,27 @@ pub struct Sounds {
     tap: Handle<AudioSource>,
     nitro: Handle<AudioSource>,
     land: Handle<AudioSource>,
+    whine: Handle<AudioSource>,
+    growl: Handle<AudioSource>,
+    tread: Handle<AudioSource>,
+}
+
+/// Which upgrade an extra engine-side loop belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LayerKind {
+    /// Turbo: a whistle over the engine that climbs with the revs.
+    Whine,
+    /// Race engine: a deep growl with exhaust pops.
+    Growl,
+    /// Off-road tyres: the hum of knobbly tread on the road.
+    Tread,
+}
+
+/// A looping sound of car `car` that is only heard when it has the matching part fitted.
+#[derive(Component)]
+pub struct Layer {
+    pub car: usize,
+    pub kind: LayerKind,
 }
 
 /// The looping scuff heard while a car rubs along a barrier.
@@ -362,6 +391,95 @@ fn nitro() -> AudioSource {
     wav(&s)
 }
 
+/// Cross-fade the end of a loop into its start so noise in it does not click at the seam.
+fn seamless(mut s: Vec<f32>) -> AudioSource {
+    let n = s.len();
+    let f = 200.min(n / 4);
+    for i in 0..f {
+        let t = i as f32 / f as f32;
+        let tail = s[n - f + i];
+        s[i] = s[i] * t + tail * (1.0 - t);
+    }
+    s.truncate(n - f);
+    wav(&s)
+}
+
+/// Turbo whistle: a thin, slightly breathy whine (whole cycles in the loop, so it repeats cleanly).
+fn whine() -> AudioSource {
+    let mut rng = Noise(0x7A5B_0C11);
+    let n = RATE as usize / 2; // 0.5 s: 2600 Hz and 5200 Hz both fit whole cycles
+    let mut hp = 0.0;
+    let mut prev = 0.0;
+    let s: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            // High and thin, so it sits above the engine rather than in it.
+            let tone = (TAU * 2600.0 * t).sin() + 0.2 * (TAU * 5200.0 * t).sin();
+            // A breathy rush of air through the compressor: white noise, a little brightened.
+            let x = rng.next();
+            hp = 0.8 * (hp + x - prev);
+            prev = x;
+            (tone * 0.3 + x * 0.2 + hp * 0.2) * 0.5
+        })
+        .collect();
+    seamless(s)
+}
+
+/// Race engine: a deep, raspy growl with now and then a crackle of exhaust pops.
+fn growl() -> AudioSource {
+    let mut rng = Noise(0x0B0B_CAFE);
+    let fire = 26.0;
+    let cycles = 16;
+    let n = (cycles as f32 / fire * RATE as f32) as usize;
+    let mut lp = 0.0;
+    // Which firing cycles backfire, and how hard.
+    let pops: Vec<f32> = (0..cycles)
+        .map(|_| {
+            let r = rng.next();
+            if r > 0.55 {
+                0.3 + 0.4 * (r - 0.55)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let s: Vec<f32> = (0..n)
+        .map(|i| {
+            let c = i as f32 / n as f32 * cycles as f32;
+            let (idx, ph) = (c as usize % cycles, c.fract());
+            let mut pulse = 0.0;
+            for k in 1..=18 {
+                let k = k as f32;
+                pulse += (TAU * k * ph + 0.9 * k.sqrt()).sin() / k.powf(0.8);
+            }
+            lp += (rng.next() - lp) * 0.45;
+            let rasp = lp * 0.9 * (1.0 - ph).powi(3);
+            // A pop is a sharp burst of noise right after the cylinder fires.
+            let pop = pops[idx] * rng.next() * (-ph * 30.0).exp();
+            (pulse * 0.22 + rasp + pop) * 0.45
+        })
+        .collect();
+    seamless(s)
+}
+
+/// Knobbly off-road tread: a buzzing, rumbling hum of blocks slapping the road.
+fn tread() -> AudioSource {
+    let mut rng = Noise(0x1EAF_7EAD);
+    let n = RATE as usize / 2; // 0.5 s: 40 Hz block rate fits 20 whole cycles
+    let (mut a, mut b) = (0.0, 0.0);
+    let s: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let x = rng.next();
+            a += (x - a) * 0.25;
+            b += (a - b) * 0.25;
+            let blocks = 0.5 + 0.5 * (TAU * 40.0 * t).sin();
+            (b * 3.0 * blocks * blocks + 0.25 * (TAU * 80.0 * t).sin()) * 0.6
+        })
+        .collect();
+    seamless(s)
+}
+
 /// A soft low thud for touching down after a jump.
 fn land() -> AudioSource {
     let n = (RATE as f32 * 0.22) as usize;
@@ -388,6 +506,9 @@ pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, c
         tap: sources.add(tap()),
         nitro: sources.add(nitro()),
         land: sources.add(land()),
+        whine: sources.add(whine()),
+        growl: sources.add(growl()),
+        tread: sources.add(tread()),
     };
     commands.spawn((
         Scrape,
@@ -410,6 +531,17 @@ pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, c
             AudioPlayer::new(sounds.splash.clone()),
             PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
         ));
+        for (kind, src) in [
+            (LayerKind::Whine, &sounds.whine),
+            (LayerKind::Growl, &sounds.growl),
+            (LayerKind::Tread, &sounds.tread),
+        ] {
+            commands.spawn((
+                Layer { car: i, kind },
+                AudioPlayer::new(src.clone()),
+                PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
+            ));
+        }
     }
     commands.insert_resource(sounds);
 }
@@ -418,25 +550,33 @@ pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, c
 pub fn play(commands: &mut Commands, sounds: &Sounds, events: Vec<Sfx>, master: f32) {
     for e in events {
         let (src, vol, speed) = match e {
-            Sfx::Crash { strength, vol } => (
+            Sfx::Crash {
+                strength,
+                vol,
+                pitch,
+            } => (
                 &sounds.crash,
                 (0.05 + 0.06 * strength).min(0.2) * vol,
-                0.9 + 0.1 * strength.min(2.0),
+                (0.9 + 0.1 * strength.min(2.0)) * pitch,
             ),
             Sfx::Bump { strength, vol } => (
                 &sounds.bump,
                 (0.05 + 0.06 * strength).min(0.2) * vol,
                 0.9 + 0.1 * strength.min(2.0),
             ),
-            Sfx::Knock { strength, vol } => (
+            Sfx::Knock {
+                strength,
+                vol,
+                pitch,
+            } => (
                 &sounds.knock,
                 (0.12 + 0.05 * strength).min(0.25) * vol,
-                0.9 + 0.1 * strength.min(2.0),
+                (0.9 + 0.1 * strength.min(2.0)) * pitch,
             ),
             Sfx::Tap { vol } => (&sounds.tap, 0.12 * vol, 1.0),
             // Squared so a boost across the track is nearly inaudible.
-            Sfx::Nitro { vol } => (&sounds.nitro, 0.12 * vol * vol, 1.0),
-            Sfx::Land { vol } => (&sounds.land, 0.7 * vol, 1.0),
+            Sfx::Nitro { vol, pitch, loud } => (&sounds.nitro, 0.12 * vol * vol * loud, pitch),
+            Sfx::Land { vol, pitch } => (&sounds.land, 0.7 * vol, pitch),
         };
         let vol = vol * master;
         if vol > 0.01 {
@@ -455,6 +595,21 @@ pub fn set_engine(sink: &mut AudioSink, speed_frac: f32, loudness: f32) {
     let pitch = 0.75 + 1.5 * speed_frac.clamp(0.0, 1.5);
     sink.set_speed(pitch);
     sink.set_volume(Volume::Linear(loudness));
+}
+
+/// An upgrade's loop: pitch climbs with the car's speed like the engine. `loudness` is the
+/// engine's (0 when the car lacks the part); each layer sits at its own level under it.
+pub fn set_layer(sink: &mut AudioSink, kind: LayerKind, speed_frac: f32, loudness: f32) {
+    let f = speed_frac.clamp(0.0, 1.5);
+    let (pitch, level) = match kind {
+        // Kept well under the engine: a hint of the part, not a second engine. The whistle
+        // rises with the revs (and is only fed while accelerating, see `Car::spool`).
+        LayerKind::Whine => (0.7 + 0.8 * f, 0.07 * (0.3 + 0.7 * f.min(1.0))),
+        LayerKind::Growl => (0.8 + 1.2 * f, 0.35 * (0.5 + 0.5 * f.min(1.0))),
+        LayerKind::Tread => (0.5 + 1.0 * f, 0.25 * f.min(1.0)),
+    };
+    sink.set_speed(pitch.max(0.3));
+    sink.set_volume(Volume::Linear(loudness * level));
 }
 
 pub fn set_splash(sink: &mut AudioSink, speed_frac: f32, loudness: f32) {

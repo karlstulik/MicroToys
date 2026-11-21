@@ -18,9 +18,23 @@ pub struct Look {
     pub armor: u32,
     pub boost: u32,
     pub traction: u32,
+    /// Lowered sport springs: the body sits down over the wheels.
+    pub lowered: u32,
+    /// Lightweight body: carbon-fibre bonnet and roof.
+    pub light: u32,
+    /// Engine part as heard: 0 stock, 1 turbo (a whistle over the engine), 2 race engine (a
+    /// deeper growl that pops and crackles).
+    pub engine: u32,
 }
 
 pub const MAX_LEVEL: u32 = 5;
+
+impl Look {
+    /// How far the body sits above (or, lowered, below) its stock height on the wheels.
+    pub fn ride_height(&self) -> f32 {
+        0.5 * self.suspension as f32 - 0.4 * self.lowered as f32
+    }
+}
 
 /// Number of part slots on the car.
 pub const SLOTS: usize = 6;
@@ -187,15 +201,17 @@ pub const STAT_NAMES: [&str; 7] = [
 impl Mods {
     /// How good the car is at each of `STAT_NAMES`, 0..=1, with the stock car at 0.5.
     pub fn stats(&self) -> [f32; 7] {
+        // Scaled so one good part moves its bar about a quarter of the way and a fully built car
+        // fills it.
         let at = |v: f32| (0.5 + v).clamp(0.0, 1.0);
         [
-            at((self.accel - 1.0) / 0.8),
-            at((self.top - 1.0) / 0.4),
-            at((self.grip - 1.0) / 0.8),
-            at((self.turn - 1.0) / 0.5),
-            at(self.armor / 6.0),
-            at((self.susp + self.traction) / 10.0),
-            at((self.nitro * (1.0 + 0.15 * self.boost) - 1.0) / 1.4),
+            at((self.accel - 1.0) / 0.6),
+            at((self.top - 1.0) / 0.35),
+            at((self.grip - 1.0) / 1.0),
+            at((self.turn - 1.0) / 0.45),
+            at(self.armor / 8.0),
+            at((self.susp + self.traction) / 12.0),
+            at((self.nitro * (1.0 + 0.15 * self.boost) - 1.0) / 1.6),
         ]
     }
 }
@@ -272,66 +288,73 @@ impl Tune {
     /// Everything the fitted parts and dial settings do to the car's performance.
     pub fn mods(&self) -> Mods {
         let mut m = Mods::default();
+        // Every bought part is a clear step up in what it is for, with a smaller cost elsewhere,
+        // so a car that has been to the shop feels (and races) quicker than a stock one.
         match self.fitted[0] {
             1 => {
-                m.top *= 1.08;
-                m.accel *= 0.96;
+                m.top *= 1.15;
+                m.accel *= 0.97;
             }
             2 => {
-                m.accel *= 1.12;
-                m.top *= 1.06;
-                m.nitro *= 0.7;
+                m.accel *= 1.22;
+                m.top *= 1.10;
+                m.nitro *= 0.75;
             }
             _ => {}
         }
         match self.fitted[1] {
             1 => {
-                m.traction += 3.0;
-                m.grip *= 0.92;
+                m.traction += 4.0;
+                m.grip *= 0.95;
             }
             2 => {
-                m.grip *= 1.20;
+                m.grip *= 1.30;
                 m.turn *= 1.06;
                 m.traction -= 2.0;
             }
             _ => {}
         }
         match self.fitted[2] {
-            1 => m.susp += 3.0,
+            1 => {
+                m.susp += 4.0;
+                m.turn *= 0.97;
+            }
             2 => {
-                m.turn *= 1.05;
-                m.susp -= 1.0;
+                m.turn *= 1.10;
+                m.grip *= 1.05;
+                m.susp -= 2.0;
             }
             _ => {}
         }
         match self.fitted[3] {
             1 => {
-                m.grip *= 1.10;
-                m.top *= 0.97;
+                m.grip *= 1.15;
+                m.top *= 0.98;
             }
             2 => {
-                m.grip *= 1.20;
-                m.turn *= 1.05;
-                m.top *= 0.93;
+                m.grip *= 1.30;
+                m.turn *= 1.06;
+                m.top *= 0.95;
             }
             _ => {}
         }
         match self.fitted[4] {
             1 => {
-                m.accel *= 1.12;
+                m.accel *= 1.18;
+                m.top *= 1.02;
                 m.armor -= 2.0;
             }
             2 => {
-                m.armor += 2.0;
-                m.accel *= 0.92;
+                m.armor += 4.0;
+                m.accel *= 0.95;
             }
             _ => {}
         }
         match self.fitted[5] {
-            1 => m.nitro *= 1.6,
+            1 => m.nitro *= 1.8,
             2 => {
-                m.boost += 4.0;
-                m.nitro *= 0.8;
+                m.boost += 5.0;
+                m.nitro *= 0.85;
             }
             _ => {}
         }
@@ -349,15 +372,19 @@ impl Tune {
     /// The add-ons the fitted parts show on the car.
     pub fn look(&self) -> Look {
         let f = self.fitted.map(|n| n as usize);
+        // Every bought part shows: the pricier option of a slot shows more.
         Look {
-            accel: [0, 2, 4][f[0]],
+            accel: [0, 2, 5][f[0]],
             top_speed: [0, 2, 5][f[3]],
             tires: [0, 3, 4][f[1]],
-            nitro: [0, 3, 2][f[5]],
+            nitro: [0, 4, 2][f[5]],
             suspension: [0, 4, 0][f[2]],
-            armor: [0, 0, 3][f[4]],
-            boost: [0, 0, 4][f[5]],
-            traction: 0,
+            armor: [0, 0, 4][f[4]],
+            boost: [0, 0, 5][f[5]],
+            traction: [0, 3, 0][f[1]],
+            lowered: [0, 0, 2][f[2]],
+            light: [0, 1, 0][f[4]],
+            engine: f[0] as u32,
         }
     }
 
@@ -650,6 +677,9 @@ pub struct Car {
     /// Last steering input, where the rear wheels were last frame (for tyre tracks), and whether
     /// the car just landed from a jump.
     pub steer: f32,
+    /// 0..1, how hard the car is accelerating right now (throttle down and gaining speed),
+    /// eased so it swells and fades smoothly. The turbo whistle follows it.
+    pub spool: f32,
     pub trail: Option<[Vec2; 2]>,
     pub landed: bool,
     /// How hard the car struck a barrier in the last update (px/s into the wall; 0 if it did not).
@@ -751,6 +781,7 @@ impl Car {
             reversing: false,
             spin: 0.0,
             steer: 0.0,
+            spool: 0.0,
             trail: None,
             landed: false,
             wall_hit: 0.0,
@@ -782,14 +813,43 @@ impl Car {
     fn accel(&self) -> f32 {
         125.0 * self.mods.accel
     }
-    /// Traction levels: the upgrade plus whatever tyres and settings add or take away.
+    /// Traction levels: whatever tyres and settings add or take away. Below zero (slicks) loose
+    /// ground is worse than on stock tyres.
     fn traction(&self) -> f32 {
-        self.mods.traction.clamp(0.0, 8.0)
+        self.mods.traction.clamp(-3.0, 8.0)
     }
-    /// Armour levels: the upgrade plus the body parts.
+    /// Armour levels from the body parts. Below zero (lightweight body) knocks hurt more.
     fn armor_level(&self) -> f32 {
-        self.mods.armor.clamp(0.0, 6.0)
+        self.mods.armor.clamp(-3.0, 6.0)
     }
+    /// Suspension levels. Below zero (lowered sport springs) rough ground slows the car more.
+    fn susp_level(&self) -> f32 {
+        self.mods.susp.clamp(-2.0, 8.0)
+    }
+    /// Pitch of this car's barrier knocks: a roll cage clunks deep and heavy, a lightweight
+    /// body rattles thin and high.
+    pub fn crash_tone(&self) -> f32 {
+        (1.0 - 0.03 * self.armor_level()).clamp(0.85, 1.15)
+    }
+    /// (pitch, loudness) of touching down after a jump: raised rally springs soak it up in a
+    /// soft low thud, lowered sport springs bang down hard.
+    pub fn landing_tone(&self) -> (f32, f32) {
+        let s = self.susp_level();
+        (
+            (1.0 - 0.025 * s).clamp(0.88, 1.1),
+            (1.0 - 0.04 * s).clamp(0.8, 1.15),
+        )
+    }
+    /// (pitch, loudness) of the nitro whoosh: a hotter mix fires sharper and louder.
+    pub fn nitro_tone(&self) -> (f32, f32) {
+        let hot = (self.mods.boost / 5.0).clamp(0.0, 1.0);
+        (1.0 + 0.12 * hot, 1.0 + 0.25 * hot)
+    }
+    /// How loud the engine is relative to a stock one (a race engine is louder).
+    pub fn engine_loudness(&self) -> f32 {
+        [1.0, 1.03, 1.12][self.look.engine.min(2) as usize]
+    }
+
     /// Fuel in a full nitro tank, in seconds.
     pub fn nitro_capacity(&self) -> f32 {
         3.0 * self.nitro_per_charge() * self.mods.nitro
@@ -883,12 +943,25 @@ impl Car {
         let n = (dt / MAX_STEP).ceil().max(1.0);
         let h = dt / n;
         let (mut landed, mut wall_hit, mut wall_rub) = (false, 0.0f32, 0.0f32);
+        let speed_before = self.speed;
         for _ in 0..n as usize {
             self.step(h, throttle, steer, track);
             landed |= self.landed;
             wall_hit = wall_hit.max(self.wall_hit);
             wall_rub = wall_rub.max(self.wall_rub);
         }
+        // Accelerating: foot down, wheels on the ground and the speed climbing (not already held
+        // at top speed). The target follows how hard the car is pulling rather than switching on
+        // and off, and the spool winds up slowly (turbo lag) and runs down a bit quicker, so it
+        // never jumps in steps when the pull flickers from frame to frame.
+        let pull = if dt > 0.0 && !self.air {
+            ((self.speed - speed_before) / dt / 60.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target = throttle.clamp(0.0, 1.0) * pull;
+        let rate = if target > self.spool { 1.5 } else { 3.0 };
+        self.spool += (target - self.spool) * (1.0 - (-rate * dt).exp());
         self.landed = landed;
         self.wall_hit = wall_hit;
         self.wall_rub = wall_rub;
@@ -909,7 +982,7 @@ impl Car {
             top *= 1.4 + 0.05 * self.mods.boost;
             acc *= 2.5;
         }
-        let susp = self.mods.susp.max(0.0);
+        let susp = self.susp_level();
         let trac = self.traction();
         let (surf_top, surf_acc, surf_grip) = track.surface_at(self.pos).handling();
         // Traction pulls slippery surfaces towards full grip and acceleration.
@@ -1802,7 +1875,7 @@ impl Car {
         let (parts, wheels) = model(self.kind);
         let u = self.look;
         // Suspension lifts the body off the wheels; bigger tyres are wider, taller and set wider apart.
-        let raise = 0.5 * u.suspension as f32;
+        let raise = u.ride_height();
         let t = u.tires as f32;
         let wheels = (
             wheels.0,
@@ -2351,6 +2424,50 @@ fn upgrade_parts(
             .collect();
         let cyan = Rgb(0.3, 0.9, 0.95);
         body.push((stripe, cyan, cyan));
+    }
+
+    // Lowered (sport springs): a dark splitter lip low under the nose, ahead of any bumper.
+    if u.lowered > 0 {
+        let l0 = f.0 + bumper - 0.6;
+        let reach = 0.8 + 0.4 * lv(u.lowered);
+        body.push((
+            vec![
+                (l0, 0.0, 7.4, 1.4, 2.2),
+                (l0 + reach, 0.0, 6.6, 1.5, 1.9),
+            ],
+            Dark,
+            Dark,
+        ));
+    }
+
+    // Lightweight body: a carbon-fibre bonnet from the windscreen to the nose.
+    if u.light > 0 && parts.len() > 1 {
+        let cabin = &parts[1].0;
+        let l0 = cabin[cabin.len() - 1].0;
+        let l1 = f.0 - 1.0;
+        if l1 > l0 + 2.0 {
+            let width_at = |l: f32| -> f32 {
+                main.windows(2)
+                    .find(|w| l >= w[0].0 && l <= w[1].0)
+                    .map_or(f.2, |w| {
+                        let k = if w[1].0 > w[0].0 {
+                            (l - w[0].0) / (w[1].0 - w[0].0)
+                        } else {
+                            0.0
+                        };
+                        w[0].2 + (w[1].2 - w[0].2) * k
+                    })
+            };
+            let hood: Vec<Sec> = (0..=5)
+                .map(|i| {
+                    let l = l0 + (l1 - l0) * i as f32 / 5.0;
+                    let top = top_at(main, l);
+                    (l, 0.0, 0.8 * width_at(l), top, top + 0.08)
+                })
+                .collect();
+            let carbon = Rgb(0.16, 0.16, 0.19);
+            body.push((hood, carbon, carbon));
+        }
     }
 
     // Tyres: shiny hubcaps on the outside of the (already bigger) wheels.
