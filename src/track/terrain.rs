@@ -57,7 +57,10 @@ impl Land {
             hills: {
                 // A few ordinary hills, plus one huge mountain the whole track sits on the flank
                 // of. Its peak lies far beyond the top of the window, so only the slope shows.
-                let drawn = rand::gen_range(8, 13);
+                let drawn = crate::tuning::draw(
+                    crate::tuning::gen_hills_min(),
+                    crate::tuning::gen_hills_max(),
+                );
                 let n = spec.feature(spec::HILLS).unwrap_or(drawn);
                 spec::note_feature(spec::HILLS, n);
                 let (hs, hh) = (crate::tuning::hill_size(), crate::tuning::hill_height());
@@ -70,7 +73,10 @@ impl Land {
                 v
             },
             dips: {
-                let drawn = rand::gen_range(3, 6);
+                let drawn = crate::tuning::draw(
+                    crate::tuning::gen_dips_min(),
+                    crate::tuning::gen_dips_max(),
+                );
                 let n = spec.feature(spec::DIPS).unwrap_or(drawn);
                 spec::note_feature(spec::DIPS, n);
                 let d = crate::tuning::dip_depth();
@@ -86,10 +92,24 @@ impl Land {
     /// are not disturbed; lakes are kept clear of the road itself.
     pub(super) fn add_lakes(&mut self, ti: usize, road: &Road) {
         let (count, rlo, rhi) = match ti {
-            0 | 4 => (rand::gen_range(2, 4), 70.0, 160.0),
-            1 => (rand::gen_range(0, 2), 50.0, 90.0),
-            2 => (rand::gen_range(0, 2), 40.0, 75.0),
-            _ => (rand::gen_range(1, 3), 70.0, 140.0),
+            0 | 4 => (
+                crate::tuning::draw(
+                    crate::tuning::gen_lakes_green_min(),
+                    crate::tuning::gen_lakes_green_max(),
+                ),
+                70.0,
+                160.0,
+            ),
+            1 => (crate::tuning::draw(0.0, crate::tuning::gen_lakes_dry_max()), 50.0, 90.0),
+            2 => (crate::tuning::draw(0.0, crate::tuning::gen_lakes_dry_max()), 40.0, 75.0),
+            _ => (
+                crate::tuning::draw(
+                    crate::tuning::gen_lakes_snow_min(),
+                    crate::tuning::gen_lakes_snow_max(),
+                ),
+                70.0,
+                140.0,
+            ),
         };
         let count = spec::get().feature(spec::LAKES).unwrap_or(count);
         let (rlo, rhi) = (

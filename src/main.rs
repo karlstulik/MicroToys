@@ -81,7 +81,9 @@ fn main() {
     #[cfg(feature = "bench")]
     let feature = match feature_name.as_deref() {
         // No name: open on puddles. The features window switches the strip after that.
+        // The map generator tuner has no strip, so the feature here is never shown.
         None => track::spec::PUDDLES,
+        Some(name) if bench::is_mapgen(name) => track::spec::PUDDLES,
         Some(name) => bench::parse_feature(name).unwrap_or_else(|| {
             eprintln!(
                 "Unknown feature {name}.\nUsage: cargo tune -- [seed] [feature]\nFeatures: {}",

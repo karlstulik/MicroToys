@@ -122,6 +122,58 @@ tunables! {
     rock_size, "Loose rock size", "Loose rocks", 1.0, 0.4, 3.0, true;
     boulder_size, "Boulder size", "Boulders", 1.0, 0.5, 2.0, true;
     patch_size, "Patch size", "Patches", 1.0, 0.4, 2.5, true;
+    gen_rule_crossings, "Maps may cross themselves", "Map generator/Rules", 1.0, 0.0, 1.0, true;
+    gen_rule_shapes, "Big road shapes", "Map generator/Rules", 1.0, 0.0, 1.0, true;
+    gen_rule_zigzag, "Zigzag climbs", "Map generator/Rules", 1.0, 0.0, 1.0, true;
+    gen_rule_min_length, "Skip short loops", "Map generator/Rules", 1.0, 0.0, 1.0, true;
+    gen_rule_sections, "Surface changes", "Map generator/Rules", 1.0, 0.0, 1.0, true;
+    gen_rule_sand_limit, "Keep sand sections short", "Map generator/Rules", 1.0, 0.0, 1.0, true;
+    gen_rule_snow, "Snowy surfaces on snow maps", "Map generator/Rules", 1.0, 0.0, 1.0, true;
+    gen_rule_paved_start, "Start and finish are tarmac", "Map generator/Rules", 1.0, 0.0, 1.0, true;
+    gen_rule_crossing_dirt, "Crossing ground is dirt", "Map generator/Rules", 1.0, 0.0, 1.0, true;
+    gen_fig8_paved, "Figure-8 chance, tarmac (%)", "Map generator/Crossings", 50.0, 0.0, 100.0, true;
+    gen_fig8_other, "Figure-8 chance, other themes (%)", "Map generator/Crossings", 20.0, 0.0, 100.0, true;
+    gen_cross_jump, "Jump share of crossings (%)", "Map generator/Crossings", 30.0, 0.0, 100.0, true;
+    gen_cross_bridge, "Bridge share of crossings (%)", "Map generator/Crossings", 30.0, 0.0, 100.0, true;
+    gen_wiggle_paved_min, "Detours on tarmac, least", "Map generator/Loop", 9.0, 0.0, 80.0, true;
+    gen_wiggle_paved_max, "Detours on tarmac, most", "Map generator/Loop", 15.0, 0.0, 80.0, true;
+    gen_wiggle_other_min, "Detours elsewhere, least", "Map generator/Loop", 40.0, 0.0, 160.0, true;
+    gen_wiggle_other_max, "Detours elsewhere, most", "Map generator/Loop", 79.0, 0.0, 160.0, true;
+    gen_tries, "Loops tried per map", "Map generator/Loop", 30.0, 1.0, 300.0, true;
+    gen_min_cells, "Shortest loop wanted (cells)", "Map generator/Loop", 38.0, 12.0, 56.0, true;
+    gen_shape_chance, "Chance a big shape is used (%)", "Map generator/Loop", 80.0, 0.0, 100.0, true;
+    gen_zigzag_chance, "Zigzag climb chance (%)", "Map generator/Loop", 30.0, 0.0, 100.0, true;
+    gen_zigzag_bonus, "Hairpin score on a zigzag", "Map generator/Loop", 6.0, 1.0, 12.0, true;
+    gen_sections_min, "Surface sections, least", "Map generator/Surfaces", 3.0, 1.0, 12.0, true;
+    gen_sections_max, "Surface sections, most", "Map generator/Surfaces", 5.0, 1.0, 12.0, true;
+    gen_snow_switch, "Snow patch change (%)", "Map generator/Surfaces", 40.0, 0.0, 100.0, true;
+    gen_snow_clear, "Snow-free share (%)", "Map generator/Surfaces", 25.0, 0.0, 100.0, true;
+    gen_snow_dust, "Dusting-only share (%)", "Map generator/Surfaces", 30.0, 0.0, 100.0, true;
+    gen_hills_min, "Hills, least", "Map generator/Land", 8.0, 0.0, 30.0, true;
+    gen_hills_max, "Hills, most", "Map generator/Land", 12.0, 0.0, 30.0, true;
+    gen_dips_min, "Hollows, least", "Map generator/Land", 3.0, 0.0, 15.0, true;
+    gen_dips_max, "Hollows, most", "Map generator/Land", 5.0, 0.0, 15.0, true;
+    gen_lakes_green_min, "Lakes in meadow and autumn, least", "Map generator/Land", 2.0, 0.0, 10.0, true;
+    gen_lakes_green_max, "Lakes in meadow and autumn, most", "Map generator/Land", 3.0, 0.0, 10.0, true;
+    gen_lakes_snow_min, "Lakes in snow, least", "Map generator/Land", 1.0, 0.0, 10.0, true;
+    gen_lakes_snow_max, "Lakes in snow, most", "Map generator/Land", 2.0, 0.0, 10.0, true;
+    gen_lakes_dry_max, "Lakes on racetrack and desert, most", "Map generator/Land", 1.0, 0.0, 10.0, true;
+    gen_woods_min, "Woods, least", "Map generator/Scenery", 6.0, 0.0, 30.0, true;
+    gen_woods_max, "Woods, most", "Map generator/Scenery", 10.0, 0.0, 30.0, true;
+    gen_patches_min, "Grass and bush patches, least", "Map generator/Scenery", 9.0, 0.0, 40.0, true;
+    gen_patches_max, "Grass and bush patches, most", "Map generator/Scenery", 14.0, 0.0, 40.0, true;
+    gen_lone_trees, "Lone tree chance (%)", "Map generator/Scenery", 4.0, 0.0, 30.0, true;
+    gen_rock_tries, "Loose rock tries", "Map generator/Scenery", 170.0, 0.0, 800.0, true;
+    gen_peaks, "Peak boulders", "Map generator/Scenery", 3.0, 0.0, 10.0, true;
+    gen_clumps, "Boulder clumps", "Map generator/Scenery", 3.0, 0.0, 10.0, true;
+    gen_rings, "Boulder rings", "Map generator/Scenery", 2.0, 0.0, 10.0, true;
+    gen_singles, "Single boulders", "Map generator/Scenery", 16.0, 0.0, 60.0, true;
+    gen_puddles, "Puddle limit", "Map generator/Road", 10.0, 0.0, 60.0, true;
+    gen_mud, "Mud patch limit", "Map generator/Road", 10.0, 0.0, 40.0, true;
+    gen_rolling, "Rolling stretch limit", "Map generator/Road", 3.0, 0.0, 10.0, true;
+    gen_ramps, "Road ramp limit", "Map generator/Road", 7.0, 0.0, 30.0, true;
+    gen_stones, "Stone limit", "Map generator/Road", 80.0, 0.0, 300.0, true;
+    gen_lump_starts, "Dirt lump chain start limit", "Map generator/Road", 40.0, 0.0, 60.0, true;
     air_g, "Gravity in the air", "Car", 420.0, 100.0, 1200.0, false;
     fall_mult, "Extra gravity falling", "Car", 1.9, 1.0, 4.0, false;
     tyre_grip, "Tyre grip", "Car", 700.0, 200.0, 1600.0, false;
@@ -195,8 +247,82 @@ pub fn help(name: &str) -> &'static str {
         "rock_size" => "Size of the loose rocks scattered over the land (1 = usual).",
         "boulder_size" => "Size of all the big boulders (1 = usual).",
         "patch_size" => "Size of the grass and bush patches (1 = usual).",
+        "gen_rule_crossings" => "Off: every circuit is a plain loop with no crossing (overrides crossing pins).",
+        "gen_rule_shapes" => "Off: no hairpins, sweepers, esses and the like; the road is plain straights and single corners (long straights stay).",
+        "gen_rule_zigzag" => "Off: no map is a zigzag climb, even if asked for.",
+        "gen_rule_min_length" => "Off: the shortest loop is as good as any; the minimum loop length is ignored.",
+        "gen_rule_sections" => "Off: the whole lap is one surface.",
+        "gen_rule_sand_limit" => "Off: sand may run for several shapes in a row (brutal).",
+        "gen_rule_snow" => "Off: snow maps use the ordinary surfaces.",
+        "gen_rule_paved_start" => "Off: the start line pieces take the section's surface like any other.",
+        "gen_rule_crossing_dirt" => "Off: the ground at a crossing takes the section's surface (tarmac, sand ...).",
+        "gen_fig8_paved" => "Chance (%) that a tarmac map is a figure-8 whose road crosses itself (always on a bridge).",
+        "gen_fig8_other" => "Chance (%) that a dirt, desert, snow or autumn map is a figure-8 that crosses itself.",
+        "gen_cross_jump" => "Of the maps that cross themselves, the share (%) with a jump crossing. Tarmac always uses a bridge.",
+        "gen_cross_bridge" => "Of the maps that cross themselves, the share (%) with a bridge. What is left after jump and bridge is a flat crossing.",
+        "gen_wiggle_paved_min" => "Fewest random detours pushed into a tarmac loop. Each adds about two corners.",
+        "gen_wiggle_paved_max" => "Most random detours pushed into a tarmac loop.",
+        "gen_wiggle_other_min" => "Fewest random detours pushed into a loop on other themes.",
+        "gen_wiggle_other_max" => "Most random detours pushed into a loop on other themes.",
+        "gen_tries" => "How many random loops are generated per map; the one with the most interesting shapes is kept.",
+        "gen_min_cells" => "Loops shorter than this many grid cells are passed over unless nothing longer turns up.",
+        "gen_shape_chance" => "Chance (%) that a stretch of road that fits a big shape (hairpin, esses, ...) gets it instead of plain pieces.",
+        "gen_zigzag_chance" => "Chance (%) that a non-tarmac map is a zigzag climb, steeper and full of hairpins.",
+        "gen_zigzag_bonus" => "How much a hairpin counts when comparing candidate loops on a zigzag map (other shapes count 1 to 4).",
+        "gen_sections_min" => "Fewest stretches of different road surface around the lap (1 = one surface all the way).",
+        "gen_sections_max" => "Most stretches of different road surface around the lap.",
+        "gen_snow_switch" => "Chance (%) per piece of road that the snow level is drawn again, so a patch is about 100/this pieces long.",
+        "gen_snow_clear" => "Share (%) of snow patches that have no snow at all.",
+        "gen_snow_dust" => "Share (%) of snow patches with only a dusting; the rest are fully snowy or icy.",
+        "gen_hills_min" => "Fewest ordinary hills in the landscape.",
+        "gen_hills_max" => "Most ordinary hills in the landscape.",
+        "gen_dips_min" => "Fewest hollows in the ground.",
+        "gen_dips_max" => "Most hollows in the ground.",
+        "gen_lakes_green_min" => "Fewest lakes on meadow and autumn maps.",
+        "gen_lakes_green_max" => "Most lakes on meadow and autumn maps.",
+        "gen_lakes_snow_min" => "Fewest lakes on snow maps.",
+        "gen_lakes_snow_max" => "Most lakes on snow maps.",
+        "gen_lakes_dry_max" => "Most lakes on racetrack and desert maps (never fewer than none).",
+        "gen_woods_min" => "Fewest round woods.",
+        "gen_woods_max" => "Most round woods.",
+        "gen_patches_min" => "Fewest patches of grass tufts or bushes.",
+        "gen_patches_max" => "Most patches of grass tufts or bushes.",
+        "gen_lone_trees" => "Chance (%) that a spot outside a wood holds a lone tree.",
+        "gen_rock_tries" => "How many places are tried for loose rocks; the more tries the more rocks fit.",
+        "gen_peaks" => "How many mountain-sized peak boulders are placed (room permitting).",
+        "gen_clumps" => "How many boulder clumps are placed (room permitting).",
+        "gen_rings" => "How many giant boulders with a ring of smaller ones are placed.",
+        "gen_singles" => "How many individual medium boulders are placed.",
+        "gen_puddles" => "Most puddles on the road (space permitting).",
+        "gen_mud" => "Most mud patches on the road (space permitting).",
+        "gen_rolling" => "Most rolling-road stretches.",
+        "gen_ramps" => "Most gradual-climb road ramps (crests).",
+        "gen_stones" => "Most stones lying on the road.",
+        "gen_lump_starts" => "Most places a dirt lump chain may start from.",
         _ => "",
     }
+}
+
+/// Whether an on/off rule value is on.
+pub fn on(v: f32) -> bool {
+    v >= 0.5
+}
+
+/// Whole number from a slider value (never negative).
+pub fn count(v: f32) -> usize {
+    v.round().max(0.0) as usize
+}
+
+/// Random whole number between two slider values, both included (swapped if the wrong way round).
+pub fn draw(lo: f32, hi: f32) -> usize {
+    let (a, b) = (count(lo), count(hi));
+    let (a, b) = (a.min(b), a.max(b));
+    crate::gfx::rng::gen_range(a, b + 1)
+}
+
+/// True with a chance of `pct` percent.
+pub fn chance(pct: f32) -> bool {
+    crate::gfx::rng::gen_range(0.0f32, 100.0) < pct
 }
 
 /// How far either way from a crossing the road is guaranteed to be straight (px): the crossing

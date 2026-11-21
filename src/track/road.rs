@@ -983,7 +983,7 @@ pub(super) fn build_road(
     let start_limit = if spec.feature(spec::LUMP_CHAINS).is_some() {
         chain_cap.saturating_mul(4).max(40)
     } else {
-        40
+        crate::tuning::count(crate::tuning::gen_lump_starts())
     };
     let mut starts: Vec<usize> = vec![];
     let mut chains: Vec<Vec<(usize, f32)>> = vec![];
@@ -1237,7 +1237,7 @@ pub(super) fn build_road(
         g.min(n - g)
     };
     for i in tries {
-        if puddles.len() >= cap(spec::PUDDLES, 10) {
+        if puddles.len() >= cap(spec::PUDDLES, crate::tuning::count(crate::tuning::gen_puddles())) {
             break;
         }
         if part[i] == 0 || part[(i + 12) % n] == 0 || part[(i + n - 12) % n] == 0 || by_crossing(i)
@@ -1349,7 +1349,7 @@ pub(super) fn build_road(
         tries.swap(k, rand::gen_range(0, k + 1));
     }
     for i in tries {
-        if mud.len() >= cap(spec::MUD, 10) {
+        if mud.len() >= cap(spec::MUD, crate::tuning::count(crate::tuning::gen_mud())) {
             break;
         }
         if part[i] == 0 || part[(i + 14) % n] == 0 || part[(i + n - 14) % n] == 0 || by_crossing(i)
@@ -1428,9 +1428,9 @@ pub(super) fn build_road(
         for _ in 0..if all_tar {
             0
         } else {
-            1500usize.max(cap(spec::ROLLING, 3).saturating_mul(500))
+            1500usize.max(cap(spec::ROLLING, crate::tuning::count(crate::tuning::gen_rolling())).saturating_mul(500))
         } {
-            if sites >= cap(spec::ROLLING, 3) {
+            if sites >= cap(spec::ROLLING, crate::tuning::count(crate::tuning::gen_rolling())) {
                 break;
             }
             let i = rand::gen_range(0, n);
@@ -1500,9 +1500,9 @@ pub(super) fn build_road(
         for _ in 0..if all_tar {
             0
         } else {
-            2000usize.max(cap(spec::RAMPS, 7).saturating_mul(285))
+            2000usize.max(cap(spec::RAMPS, crate::tuning::count(crate::tuning::gen_ramps())).saturating_mul(285))
         } {
-            if sites.len() >= cap(spec::RAMPS, 7) {
+            if sites.len() >= cap(spec::RAMPS, crate::tuning::count(crate::tuning::gen_ramps())) {
                 break;
             }
             let i = rand::gen_range(0, n);
@@ -1591,8 +1591,8 @@ pub(super) fn build_road(
     let mut stones: Vec<Stone> = vec![];
     let mut big = 0;
     // More tries when more stones are asked for (1200 tries is plenty for the usual 80).
-    for k in 0..1200usize.max(cap(spec::STONES, 80).saturating_mul(15)) {
-        if stones.len() >= cap(spec::STONES, 80) {
+    for k in 0..1200usize.max(cap(spec::STONES, crate::tuning::count(crate::tuning::gen_stones())).saturating_mul(15)) {
+        if stones.len() >= cap(spec::STONES, crate::tuning::count(crate::tuning::gen_stones())) {
             break;
         }
         let i = rand::gen_range(0, n);

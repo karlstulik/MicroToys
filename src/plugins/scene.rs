@@ -434,14 +434,14 @@ fn fit_view(
     } else {
         1.0
     };
-    let want = if bench && racing {
+    let want = if (bench || game.zoom_out_only) && racing {
         1.0
     } else if racing {
         game.zoom * fit
     } else {
         1.0
     };
-    if bench && racing {
+    if (bench || game.zoom_out_only) && racing {
         game.view_zoom = 1.0;
     } else {
         game.view_zoom += (want - game.view_zoom) * (1.0 - (-5.0 * time.delta_secs()).exp());

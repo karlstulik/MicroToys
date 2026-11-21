@@ -329,7 +329,10 @@ pub(super) fn plan(path: &[(i32, i32)], shapes: &[&str], zigzag: bool) -> (Vec<E
                 match spec.count(k) {
                     Some(0) => false,
                     Some(_) => true,
-                    None => name.contains("straight") || shapes.contains(&name),
+                    None => {
+                        name.contains("straight")
+                            || (tuning::on(tuning::gen_rule_shapes()) && shapes.contains(&name))
+                    }
                 }
             })
             .collect();
@@ -341,7 +344,7 @@ pub(super) fn plan(path: &[(i32, i32)], shapes: &[&str], zigzag: bool) -> (Vec<E
             let len = pat.cells.len();
             if n < len + 2
                 || (0..len).any(|k| member[(i + k) % n] || locked[(i + k) % n])
-                || rand::gen_range(0, 10) >= 8
+                || !tuning::chance(tuning::gen_shape_chance())
             {
                 continue;
             }
@@ -372,7 +375,7 @@ pub(super) fn plan(path: &[(i32, i32)], shapes: &[&str], zigzag: bool) -> (Vec<E
                     taken.extend(extra);
                     // A zigzag climb is built from hairpins.
                     score += if zigzag && pat.name == "hairpin" {
-                        pat.weight * 6
+                        pat.weight * tuning::count(tuning::gen_zigzag_bonus())
                     } else {
                         pat.weight
                     };

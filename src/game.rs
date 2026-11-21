@@ -292,6 +292,8 @@ pub struct Game {
     pub mouse_moved: bool,
     /// Race camera: zoom factor (1 = whole map) and the view centre in screen pixels.
     pub zoom: f32,
+    /// The race view stays fully zoomed out (the map generator tuner wants the whole map).
+    pub zoom_out_only: bool,
     /// Split screen: player 2's own zoom (target and eased value shown), kept apart from player 1's.
     pub zoom2: f32,
     pub view_zoom2: f32,
@@ -520,6 +522,7 @@ impl Game {
             livery2: Livery::default(),
             split_sel: [0; 2],
             split_ready: [false; 2],
+            zoom_out_only: false,
             zoom: 2.0, // races start zoomed in half way (range 1..=3)
             view_zoom: 1.0,
             zoom2: 2.0,

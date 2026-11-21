@@ -43,12 +43,12 @@ struct BenchCamera(Entity);
 #[derive(Component)]
 struct SelectCamera(Entity);
 
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 148, 58);
-const PANEL: egui::Color32 = egui::Color32::from_rgb(28, 30, 36);
+pub(super) const ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 148, 58);
+pub(super) const PANEL: egui::Color32 = egui::Color32::from_rgb(28, 30, 36);
 const CARD: egui::Color32 = egui::Color32::from_rgb(38, 41, 50);
-const STAGED: egui::Color32 = egui::Color32::from_rgb(255, 210, 90);
-const OK: egui::Color32 = egui::Color32::from_rgb(120, 200, 140);
-const WARN: egui::Color32 = egui::Color32::from_rgb(240, 170, 90);
+pub(super) const STAGED: egui::Color32 = egui::Color32::from_rgb(255, 210, 90);
+pub(super) const OK: egui::Color32 = egui::Color32::from_rgb(120, 200, 140);
+pub(super) const WARN: egui::Color32 = egui::Color32::from_rgb(240, 170, 90);
 
 #[derive(Resource)]
 struct BenchState {
@@ -150,7 +150,7 @@ fn open_controls(mut commands: Commands) {
     commands.spawn((ui_camera_base(tuner, BenchPass), BenchCamera(tuner)));
 }
 
-fn ui_camera_base(window: Entity, schedule: impl ScheduleLabel) -> impl Bundle {
+pub(super) fn ui_camera_base(window: Entity, schedule: impl ScheduleLabel) -> impl Bundle {
     (
         Camera2d,
         Camera {
@@ -655,7 +655,7 @@ fn apply_drafts(st: &mut BenchState, now: f32) {
     st.pending = Some(now);
 }
 
-fn apply_theme(ctx: &egui::Context) {
+pub(super) fn apply_theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         style.spacing.slider_width = 140.0;
@@ -666,7 +666,7 @@ fn apply_theme(ctx: &egui::Context) {
     });
 }
 
-fn card_frame() -> Frame {
+pub(super) fn card_frame() -> Frame {
     Frame::new()
         .fill(CARD)
         .corner_radius(CornerRadius::same(8))
@@ -674,7 +674,7 @@ fn card_frame() -> Frame {
         .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(55, 58, 68)))
 }
 
-fn info(ui: &mut egui::Ui, help: &str) {
+pub(super) fn info(ui: &mut egui::Ui, help: &str) {
     if !help.is_empty() {
         ui.add(egui::Button::new("?").small()).on_hover_text(help);
     }
@@ -762,7 +762,7 @@ fn link_ramp_h_len(st: &mut BenchState, moved: usize, v: f32) {
     }
 }
 
-fn row(ui: &mut egui::Ui, i: usize, draft: &mut Option<f32>, live: bool) -> Option<f32> {
+pub(super) fn row(ui: &mut egui::Ui, i: usize, draft: &mut Option<f32>, live: bool) -> Option<f32> {
     let d = &tuning::DEFS[i];
     let cur = tuning::value(i);
     let mut v = draft.unwrap_or(cur);

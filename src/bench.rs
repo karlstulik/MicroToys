@@ -168,6 +168,33 @@ pub struct BenchLoop {
     pub lane_y: f32,
 }
 
+/// Whether `name` asks for the map generator tuner (`cargo tune -- mapgen`) instead of a
+/// feature strip.
+pub fn is_mapgen(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "mapgen" | "map_gen" | "map" | "generator" | "gen"
+    )
+}
+
+/// Whether the command line asked for the map generator tuner.
+pub fn mapgen_requested() -> bool {
+    std::env::args().skip(1).any(|a| is_mapgen(&a))
+}
+
+/// Tuning rows of the map generator (the "Map generator" group), in table order.
+pub fn mapgen_rows() -> Vec<usize> {
+    tuning::DEFS
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| group_matches(d.group, MAPGEN_GROUP))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Tuning group holding the map generator's rules and limits.
+pub const MAPGEN_GROUP: &str = "Map generator";
+
 /// Parses a CLI feature name into a [`spec::FEATURES`] index.
 pub fn parse_feature(name: &str) -> Option<usize> {
     let key = name.to_lowercase().replace([' ', '-'], "_");
@@ -263,6 +290,16 @@ pub fn compute_bench_loop(_track: &Track) -> BenchLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapgen_rows_are_all_generator_rows() {
+        let rows = mapgen_rows();
+        assert!(rows.len() > 20);
+        assert!(rows
+            .iter()
+            .all(|&i| tuning::DEFS[i].name.starts_with("gen_") && tuning::DEFS[i].rebuild));
+        assert!(is_mapgen("MapGen") && !is_mapgen("puddles"));
+    }
 
     #[test]
     fn parses_aliases() {

@@ -120,6 +120,7 @@ MicroToys
   cargo dev                       fast iteration (Bevy linked as a DLL)
   cargo run -- <seed>             fixed map; also -- --seed <seed>
   cargo tune -- [feature]          feature bench; pick another in the features window (cargo tune -- 42 mud)
+  cargo tune -- mapgen            map generator tuner: whole random map, sliders for the generator's rules and limits
   cargo build-release             compile the play build
   cargo build-dev                 compile the fast-iteration build
   cargo build-tune                compile the feature bench

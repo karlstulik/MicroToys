@@ -1221,13 +1221,13 @@ impl<'a> Planner<'a> {
         let sp = spec::get();
         // (how many, tries) for a kind of boulder: the usual, or what was asked for with enough tries.
         let lim = |f: usize, usual: usize, tries: usize| match sp.feature(f) {
-            Some(c) => (c, tries.max(c.saturating_mul(tries / usual))),
+            Some(c) => (c, tries.max(c.saturating_mul(tries / usual.max(1)))),
             None => (usual, tries),
         };
         let anywhere = || vec2(rf(LX.0, LX.1), rf(LY.0, LY.1));
         // Mountain-like boulders: vast, tall and knobbly, placed first so they get the room.
         let mut peaks = 0;
-        let (peak_cap, peak_tries) = lim(spec::PEAKS, 3, 60);
+        let (peak_cap, peak_tries) = lim(spec::PEAKS, crate::tuning::count(crate::tuning::gen_peaks()), 60);
         for _ in 0..peak_tries {
             if peaks >= peak_cap {
                 break;
@@ -1255,7 +1255,7 @@ impl<'a> Planner<'a> {
         }
         // Clumps of massive boulders: a heap of giants packed round a middle one.
         let mut clumps = 0;
-        let (clump_cap, clump_tries) = lim(spec::CLUMPS, 3, 40);
+        let (clump_cap, clump_tries) = lim(spec::CLUMPS, crate::tuning::count(crate::tuning::gen_clumps()), 40);
         for _ in 0..clump_tries {
             if clumps >= clump_cap {
                 break;
@@ -1274,7 +1274,7 @@ impl<'a> Planner<'a> {
         // Patches: a few even bigger boulders, each ringed by many smaller individual boulders
         // standing almost touching.
         let mut patches = 0;
-        let (ring_cap, ring_tries) = lim(spec::RINGS, 2, 40);
+        let (ring_cap, ring_tries) = lim(spec::RINGS, crate::tuning::count(crate::tuning::gen_rings()), 40);
         for _ in 0..ring_tries {
             if patches >= ring_cap {
                 break;
@@ -1294,7 +1294,7 @@ impl<'a> Planner<'a> {
         }
         // Plenty of single boulders besides.
         let mut singles = 0;
-        let (single_cap, single_tries) = lim(spec::SINGLES, 16, 200);
+        let (single_cap, single_tries) = lim(spec::SINGLES, crate::tuning::count(crate::tuning::gen_singles()), 200);
         for _ in 0..single_tries {
             if singles >= single_cap {
                 break;
@@ -1315,7 +1315,8 @@ impl<'a> Planner<'a> {
     fn rocks(&mut self, hgt: &Hgt) {
         // Normally up to 170 tries; asking for a number caps the rocks and gives enough tries.
         let cap = spec::get().feature(spec::ROCKS);
-        let tries = cap.map_or(170, |c| 170usize.max(c.saturating_mul(3)));
+        let usual = crate::tuning::count(crate::tuning::gen_rock_tries());
+        let tries = cap.map_or(usual, |c| usual.max(c.saturating_mul(3)));
         let mut placed = 0;
         for _ in 0..tries {
             if cap.is_some_and(|c| placed >= c) {
@@ -1349,7 +1350,10 @@ impl<'a> Planner<'a> {
     /// Random round patches of grass tufts and of bushes, each patch dense in the middle and
     /// thinning out towards its edge. Patch count, place, size and type all vary per map.
     fn patches(&mut self, hgt: &Hgt) {
-        let drawn_patches = ri(9, 15);
+        let drawn_patches = crate::tuning::draw(
+            crate::tuning::gen_patches_min(),
+            crate::tuning::gen_patches_max(),
+        );
         let n_patches = spec::get().feature(spec::PATCHES).unwrap_or(drawn_patches);
         spec::note_feature(spec::PATCHES, n_patches);
         for _ in 0..n_patches {
@@ -1397,13 +1401,16 @@ impl<'a> Planner<'a> {
         let ti = self.ti;
         // Woods are random round patches; between them only a few lone trees stand.
         let sp = spec::get();
-        let drawn_woods = ri(6, 11);
+        let drawn_woods = crate::tuning::draw(
+            crate::tuning::gen_woods_min(),
+            crate::tuning::gen_woods_max(),
+        );
         let n_woods = sp.feature(spec::WOODS).unwrap_or(drawn_woods);
         spec::note_feature(spec::WOODS, n_woods);
         // Chance that a spot outside a wood holds a lone tree.
         let lone = sp
             .feature(spec::LONE_TREES)
-            .map_or(0.04, |p| p as f32 / 100.0);
+            .map_or(crate::tuning::gen_lone_trees() / 100.0, |p| p as f32 / 100.0);
         spec::note_feature(spec::LONE_TREES, (lone * 100.0).round() as usize);
         let woods: Vec<(Vec2, f32)> = (0..n_woods)
             .map(|_| {

@@ -1,4 +1,5 @@
 use crate::gfx::{rng as rand, Color, GMesh};
+use crate::tuning;
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 
 #[cfg(feature = "bench")]
@@ -444,8 +445,14 @@ impl Layout {
                 let w = (c.saturating_sub(4) / 2) as i32;
                 w..w + 1
             }
-            None if th.paved => 9..16,
-            None => 40..80,
+            None if th.paved => {
+                let (a, b) = (tuning::count(tuning::gen_wiggle_paved_min()) as i32, tuning::count(tuning::gen_wiggle_paved_max()) as i32);
+                a.min(b)..a.max(b) + 1
+            }
+            None => {
+                let (a, b) = (tuning::count(tuning::gen_wiggle_other_min()) as i32, tuning::count(tuning::gen_wiggle_other_max()) as i32);
+                a.min(b)..a.max(b) + 1
+            }
         };
         // Try a number of random loops and keep the one that ended up with the most interesting
         // big shapes.
@@ -454,12 +461,23 @@ impl Layout {
         // Crossings are fairly rare and never on a paved (tar) circuit. Most are flat (the two
         // roads just cross); only some have a jump ramp.
         // Tar circuits are figure-8s half the time; other maps only rarely.
-        let mut figure8 = rand::gen_range(0, 10) < if th.paved { 5 } else { 2 };
-        let roll = if figure8 { rand::gen_range(0, 10) } else { 10 };
-        let mut kind = match roll {
-            0..=2 => Cross::Jump,
-            3..=5 => Cross::Bridge,
-            _ => Cross::Flat,
+        let mut figure8 = tuning::chance(if th.paved {
+            tuning::gen_fig8_paved()
+        } else {
+            tuning::gen_fig8_other()
+        });
+        let roll = if figure8 {
+            rand::gen_range(0.0f32, 100.0)
+        } else {
+            100.0
+        };
+        let jump = tuning::gen_cross_jump();
+        let mut kind = if roll < jump {
+            Cross::Jump
+        } else if roll < jump + tuning::gen_cross_bridge() {
+            Cross::Bridge
+        } else {
+            Cross::Flat
         };
         // Tar circuits only cross on a bridge (no trench jumps, no flat junctions).
         if th.paved {
@@ -513,13 +531,21 @@ impl Layout {
         {
             figure8 = false;
         }
-        let drawn_zigzag = !th.paved && rand::gen_range(0, 10) < 3;
-        let zigzag = spec
-            .feature(spec::ZIGZAG)
-            .map_or(drawn_zigzag, |n| n > 0 && !th.paved);
+        if !tuning::on(tuning::gen_rule_crossings()) {
+            figure8 = false;
+        }
+        let drawn_zigzag = !th.paved && tuning::chance(tuning::gen_zigzag_chance());
+        let zigzag = tuning::on(tuning::gen_rule_zigzag())
+            && spec
+                .feature(spec::ZIGZAG)
+                .map_or(drawn_zigzag, |n| n > 0 && !th.paved);
         spec::note_feature(spec::ZIGZAG, zigzag as usize);
         // Asked for particular element counts? Look through many more loops for the closest.
-        let tries = if spec.wants_counts() { 600 } else { 30 };
+        let tries = if spec.wants_counts() {
+            600.max(tuning::count(tuning::gen_tries()))
+        } else {
+            tuning::count(tuning::gen_tries())
+        };
         for _ in 0..tries {
             let path = random_loop(wiggles.clone(), figure8);
             let (entries, score) = plan(&path, th.shapes, zigzag);
@@ -528,10 +554,11 @@ impl Layout {
             );
             // Circuits that are too short (a bare rectangle with few bends) are passed over,
             // unless nothing longer turns up in the tries.
-            let long_enough = path.len() >= 38;
+            let min_cells = tuning::count(tuning::gen_min_cells());
+            let long_enough = !tuning::on(tuning::gen_rule_min_length()) || path.len() >= min_cells;
             let dev = spec.deviation(&count_elements(&path, &entries));
             let better = best.as_ref().is_none_or(|b| {
-                let b_long = b.0.len() >= 38;
+                let b_long = !tuning::on(tuning::gen_rule_min_length()) || b.0.len() >= min_cells;
                 (std::cmp::Reverse(dev), long_enough, score) > (std::cmp::Reverse(b.3), b_long, b.2)
             });
             if has_start && better {
@@ -573,11 +600,14 @@ impl Layout {
 
         // Surface sections: a few runs of the same surface around the loop.
         let m = parts.len();
-        let drawn_sections = rand::gen_range(3usize, 6);
-        let sections = spec
-            .feature(spec::SECTIONS)
-            .unwrap_or(drawn_sections)
-            .max(1);
+        let drawn_sections = tuning::draw(tuning::gen_sections_min(), tuning::gen_sections_max());
+        let sections = if tuning::on(tuning::gen_rule_sections()) {
+            spec.feature(spec::SECTIONS)
+                .unwrap_or(drawn_sections)
+                .max(1)
+        } else {
+            1
+        };
         spec::note_feature(spec::SECTIONS, sections);
         let mut cur = th.surfaces[0];
         // One section means no surface changes at all.
@@ -600,7 +630,8 @@ impl Layout {
         }
         // Sand is brutal, so keep its sections small: one shape at most, then back to what came before.
         for i in 1..m {
-            if parts[i].surface == Surface::Sand && parts[i - 1].surface == Surface::Sand {
+            if tuning::on(tuning::gen_rule_sand_limit())
+                && parts[i].surface == Surface::Sand && parts[i - 1].surface == Surface::Sand {
                 let mut j = i;
                 while j > 0 && parts[j].surface == Surface::Sand {
                     j -= 1;
@@ -612,11 +643,13 @@ impl Layout {
         if th.paved {
             parts.iter_mut().for_each(|p| p.surface = Surface::Asphalt);
         }
-        parts[0].surface = Surface::Asphalt; // the start piece is always paved
-        parts[m - 1].surface = Surface::Asphalt;
+        if tuning::on(tuning::gen_rule_paved_start()) {
+            parts[0].surface = Surface::Asphalt; // the start piece is paved
+            parts[m - 1].surface = Surface::Asphalt;
+        }
         // Both roads through a crossing share the ground there, and it is dirt (never tar) unless
         // the circuit is paved, where a bridge keeps both roads tarmac.
-        if let (Some(x), false) = (cross, th.paved) {
+        if let (Some(x), false) = (cross, th.paved || !tuning::on(tuning::gen_rule_crossing_dirt())) {
             let cell = ((x.x / PIECE as f32) as i32, (x.y / PIECE as f32) as i32);
             for part in parts.iter_mut().filter(|p| {
                 p.cells.len() == 1
@@ -628,14 +661,18 @@ impl Layout {
         // Snow maps: every surface gets its snowy version, and only snow maps have them.
         // Snow lies in patches: stretches that are fully snowy or icy, stretches with only a
         // dusting, and stretches with none.
-        if th.snowy {
+        if th.snowy && tuning::on(tuning::gen_rule_snow()) {
             let mut level = 0;
             for (k, p) in parts.iter_mut().enumerate() {
-                if k == 0 || rand::gen_range(0, 10) < 4 {
-                    level = match rand::gen_range(0, 20) {
-                        0..=4 => 0,
-                        5..=10 => 1,
-                        _ => 2,
+                if k == 0 || tuning::chance(tuning::gen_snow_switch()) {
+                    let roll = rand::gen_range(0.0f32, 100.0);
+                    let clear = tuning::gen_snow_clear();
+                    level = if roll < clear {
+                        0
+                    } else if roll < clear + tuning::gen_snow_dust() {
+                        1
+                    } else {
+                        2
                     };
                 }
                 p.surface = match level {
@@ -722,6 +759,36 @@ fn bench_blend_map(
         }
     }
     (map, w, h, origin)
+}
+
+/// What one sampled layout looked like (the map generator tuner averages these).
+#[cfg(feature = "bench")]
+pub struct MapSample {
+    pub theme: usize,
+    /// Road shapes in the loop.
+    pub parts: usize,
+    /// Count of each road element (see `element_names`).
+    pub counts: Vec<usize>,
+    /// Count of each of `spec::FEATURES` noted while the layout was built. Only the features the
+    /// layout stage decides (road, crossings, hills, hollows, lakes) are fresh; scenery is not.
+    pub features: Vec<usize>,
+}
+
+/// Generates `n` layouts (no meshes, no scenery) from seeds derived from `seed`.
+#[cfg(feature = "bench")]
+pub fn sample_layouts(n: usize, seed: u64) -> Vec<MapSample> {
+    (0..n)
+        .map(|i| {
+            rand::srand(seed.wrapping_add(i as u64 * 7919));
+            let l = Layout::random();
+            MapSample {
+                theme: l.theme,
+                parts: l.parts.len(),
+                counts: l.counts.clone(),
+                features: spec::last_features(),
+            }
+        })
+        .collect()
 }
 
 impl Track {

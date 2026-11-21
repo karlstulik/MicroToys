@@ -10,6 +10,8 @@ mod bench;
 mod debug;
 mod hud;
 mod logic;
+#[cfg(feature = "bench")]
+mod mapgen;
 mod minimap;
 mod scene;
 mod showroom;
@@ -51,8 +53,13 @@ impl PluginGroup for MicroToysPlugins {
             .add(audio::AudioPlugin)
             .add(debug::DebugPlugin);
         // Feature ramp bench (`cargo tune`): preview, feature list, and tuner window.
+        // `cargo tune -- mapgen` swaps the strip for the whole-map generator tuner.
         #[cfg(feature = "bench")]
-        let group = group.add(bench::FeatureBenchPlugin);
+        let group = if crate::bench::mapgen_requested() {
+            group.add(mapgen::MapGenPlugin)
+        } else {
+            group.add(bench::FeatureBenchPlugin)
+        };
         group
     }
 }
