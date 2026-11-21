@@ -1046,7 +1046,14 @@ pub(super) fn build_road(
         let is_cluster = dirty
             && !is_field
             && crate::tuning::chance(crate::tuning::gen_cluster_chance())
-            && straight_run(i, 6);
+            && straight_run(
+                i,
+                // A big, spread-out cluster needs a long enough straight to sit on.
+                ((crate::tuning::gen_cluster_spread()
+                    / crate::tuning::count(crate::tuning::gen_lump_stride()).max(1) as f32)
+                    .ceil() as isize)
+                    .max(6),
+            );
         clusters.push(is_cluster);
         let gap = if is_field { field_gap } else { chain_gap };
         let links = if is_cluster {
@@ -1058,10 +1065,17 @@ pub(super) fn build_road(
         } else {
             crate::tuning::draw(crate::tuning::gen_lump_links_min(), crate::tuning::gen_lump_links_max()) // more lumps after the first
         };
+        // Each link may be nudged along the road, so chains are not evenly spaced.
+        let jitter = (crate::tuning::gen_lump_jitter() / 100.0 * gap as f32).round() as isize;
         for j in 1..=links {
-            let k = (i + j * gap) % n;
+            let nudge = if jitter > 0 {
+                rand::gen_range(-(jitter as i32), jitter as i32 + 1) as isize
+            } else {
+                0
+            };
+            let k = ((i + j * gap) % n).wrapping_add_signed(nudge) % n;
             if !straight_run(k, if is_field { 8 } else { 4 })
-                || starts.iter().any(|&s| sample_gap(k, s) < gap)
+                || starts.iter().any(|&s| sample_gap(k, s) < gap.saturating_sub(jitter as usize))
             {
                 break;
             }
@@ -1260,8 +1274,8 @@ pub(super) fn build_road(
                 if fields[ci] {
                     r *= 0.8; // a bit smaller so there are lines through them
                 }
-                if clusters[ci] {
-                    r = 0.7 + 0.3 * rand::gen_range(0.0f32, 1.0); // a knot is made of big ones
+                if clusters[ci] && !crate::tuning::chance(crate::tuning::gen_cluster_mix()) {
+                    r = 0.7 + 0.3 * rand::gen_range(0.0f32, 1.0); // a knot is mostly big ones
                 }
                 let height = crate::tuning::mound_h_max() * (0.2 + 0.8 * r);
                 // Half-width across the road: small ones leave room to drive round, big ones fill it.
@@ -1519,7 +1533,7 @@ pub(super) fn build_road(
                 continue;
             }
             let mounds = crate::tuning::draw(crate::tuning::gen_roll_mounds_min(), crate::tuning::gen_roll_mounds_max()).max(1);
-            let wave = ((rand::gen_range(14usize, 25) as f32 * crate::tuning::rolling_length())
+            let wave = ((crate::tuning::draw(crate::tuning::gen_roll_wave_min(), crate::tuning::gen_roll_wave_max()) as f32 * crate::tuning::rolling_length())
                 .round() as usize)
                 .max(4); // samples per mound (112..200 px)
             let amp = crate::tuning::between(crate::tuning::gen_roll_amp_min(), crate::tuning::gen_roll_amp_max())
@@ -1581,6 +1595,11 @@ pub(super) fn build_road(
             f32::MIN / 4.0
         };
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        // Road within this many samples of a rolling stretch is off limits to ramps (0: none).
+        let keep = crate::tuning::count(crate::tuning::gen_ramp_roll_gap());
+        let near_rolling: Vec<bool> = (0..n)
+            .map(|k| keep > 0 && (0..=2 * keep).any(|d| rolling[(k + n + d - keep) % n]))
+            .collect();
         let mut sites: Vec<usize> = vec![];
         // Never on a tarmac circuit, and never on a paved stretch of a mixed one.
         for _ in 0..if all_tar && !on_tarmac {
@@ -1618,6 +1637,7 @@ pub(super) fn build_road(
                 let k = (i + n + j - margin) % n;
                 part[k] != 0
                     && (on_tarmac || unpaved(k))
+                    && !near_rolling[k]
                     && !by_crossing(k)
                     && !gap[k]
                     && lift[k] == 0.0

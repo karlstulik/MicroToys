@@ -103,6 +103,8 @@ struct GenState {
     stats: Option<Stats>,
     /// Selected tab: the fixed ones, then one per slider group.
     tab: usize,
+    /// The car shown in the Cars tab.
+    car: usize,
     /// Selected sub-tab within the tab (for tabs whose groups have sub-groups).
     sub: usize,
     /// A save waiting for the user's yes.
@@ -146,6 +148,7 @@ impl Plugin for MapGenPlugin {
                 status: String::new(),
                 stats: None,
                 tab: 0,
+                car: 0,
                 sub: 0,
                 confirm: None,
                 spec_draft: None,
@@ -335,7 +338,7 @@ fn small(text: impl Into<String>) -> egui::RichText {
 }
 
 /// Tabs that come before the slider groups.
-const FIXED_TABS: [&str; 3] = ["Overview", "Themes", "Elements"];
+const FIXED_TABS: [&str; 4] = ["Overview", "Themes", "Elements", "Cars"];
 
 /// The slider groups (the part of each group name after the root) with their rows, in table
 /// order. Each one is a tab.
@@ -487,6 +490,7 @@ fn panel(
                     0 => overview(ui, &mut st, &groups, cfg.seed, now),
                     1 => theme_picker(ui, &mut st, now),
                     2 => elements_tab(ui, &mut st, now),
+                    3 => cars_tab(ui, &mut st, &mut game),
                     k => {
                         let (name, subs) = &tabs[k - FIXED_TABS.len()];
                         // Sub-tabs, when the tab has more than one group of sliders.
@@ -534,6 +538,17 @@ fn header(ui: &mut egui::Ui, st: &mut GenState, cfg: &mut BenchConfig, game: &mu
         }
     });
     ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut game.autopilot, "Autopilot")
+            .on_hover_text("The first car drives itself round the map.");
+    });
+    value_buttons(ui, st, now);
+}
+
+/// The cars on the grid: add and clear them, and fit each one with parts and dial settings as in
+/// the shop. Changes reach the car at once and are kept when the map is rebuilt.
+fn cars_tab(ui: &mut egui::Ui, st: &mut GenState, game: &mut Game) {
+    use crate::car::{DIALS, DIAL_ENDS, DIAL_MAX, DIAL_NAMES, OPTIONS, PARTS, SLOTS, SLOT_COLORS, SLOT_NAMES, STAT_NAMES};
+    ui.horizontal_wrapped(|ui| {
         let full = game.cars.len() > crate::game::RIVALS.len();
         if ui
             .add_enabled(!full, egui::Button::new("Add car"))
@@ -541,6 +556,7 @@ fn header(ui: &mut egui::Ui, st: &mut GenState, cfg: &mut BenchConfig, game: &mu
             .clicked()
         {
             game.add_solo_car();
+            st.car = game.cars.len() - 1;
         }
         if ui
             .add_enabled(!game.cars.is_empty(), egui::Button::new("Clear cars"))
@@ -550,10 +566,71 @@ fn header(ui: &mut egui::Ui, st: &mut GenState, cfg: &mut BenchConfig, game: &mu
             game.clear_solo_cars();
         }
         ui.label(small(format!("{} cars", game.cars.len())));
-        ui.checkbox(&mut game.autopilot, "Autopilot")
-            .on_hover_text("The first car drives itself round the map.");
     });
-    value_buttons(ui, st, now);
+    if game.cars.is_empty() {
+        ui.add_space(6.0);
+        ui.label(small("No cars yet: press Add car."));
+        return;
+    }
+    st.car = st.car.min(game.cars.len() - 1);
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        for i in 0..game.cars.len() {
+            let name = if i == 0 { "Player".to_string() } else { format!("Rival {i}") };
+            if ui.selectable_label(st.car == i, name).clicked() {
+                st.car = i;
+            }
+        }
+    });
+    ui.separator();
+    let i = st.car;
+    let mut tune = game.solo_tunes[i];
+    let before = tune;
+    if ui.button("Back to stock").clicked() {
+        tune = crate::car::Tune::default();
+    }
+    ui.add_space(4.0);
+    for s in 0..SLOTS {
+        let c = SLOT_COLORS[s];
+        let colour = egui::Color32::from_rgb((c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8);
+        ui.label(egui::RichText::new(SLOT_NAMES[s]).strong().color(colour));
+        ui.horizontal_wrapped(|ui| {
+            for o in 0..OPTIONS {
+                let part = &PARTS[s][o];
+                if ui
+                    .selectable_label(tune.fitted[s] as usize == o, part.name)
+                    .on_hover_text(part.hint)
+                    .clicked()
+                {
+                    // The tuner has no money: any part can be fitted.
+                    tune.buy(s, o);
+                }
+            }
+        });
+        ui.label(small(PARTS[s][tune.fitted[s] as usize].hint));
+    }
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new("Tuning").strong());
+    for d in 0..DIALS {
+        let mut v = tune.dial[d];
+        ui.horizontal(|ui| {
+            ui.label(small(DIAL_ENDS[d].0));
+            ui.add(egui::Slider::new(&mut v, 0..=DIAL_MAX).text(DIAL_NAMES[d]));
+            ui.label(small(DIAL_ENDS[d].1));
+        });
+        tune.dial[d] = v;
+    }
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new("Result").strong());
+    for (name, v) in STAT_NAMES.iter().zip(tune.mods().stats()) {
+        ui.add(egui::ProgressBar::new(v).desired_width(260.0).text(*name));
+    }
+    if tune != before {
+        game.solo_tunes[i] = tune;
+        if let Some(car) = game.cars.get_mut(i) {
+            tune.retune(car);
+        }
+    }
 }
 
 /// Dropdown at the top right: keep the changed values as `tuning.txt` or as Rust table rows.

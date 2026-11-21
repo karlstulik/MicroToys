@@ -294,6 +294,10 @@ pub struct Game {
     pub zoom: f32,
     /// The race view stays fully zoomed out (the map generator tuner wants the whole map).
     pub zoom_out_only: bool,
+    /// Map generator tuner: the parts and dials of each car on the grid (index = place on the grid,
+    /// 0 the player), kept when cars are cleared and added again.
+    #[cfg(feature = "bench")]
+    pub solo_tunes: Vec<Tune>,
     /// Split screen: player 2's own zoom (target and eased value shown), kept apart from player 1's.
     pub zoom2: f32,
     pub view_zoom2: f32,
@@ -523,6 +527,8 @@ impl Game {
             split_sel: [0; 2],
             split_ready: [false; 2],
             zoom_out_only: false,
+            #[cfg(feature = "bench")]
+            solo_tunes: vec![Tune::default(); RIVALS.len() + 1],
             zoom: 2.0, // races start zoomed in half way (range 1..=3)
             view_zoom: 1.0,
             zoom2: 2.0,
@@ -1230,6 +1236,11 @@ impl Game {
         if !self.solo {
             self.tune.apply(&mut player);
         }
+        // The map generator tuner gives every car on the grid its own parts.
+        #[cfg(feature = "bench")]
+        if self.solo {
+            self.solo_tunes[0].apply(&mut player);
+        }
         if !empty_grid {
             self.cars.push(player);
         }
@@ -1270,7 +1281,12 @@ impl Game {
             RIVALS.len()
         };
         for i in 0..rivals {
-            let rival = self.rival_car(i, angle, slot(i), rival_paints[i], &other_kinds);
+            #[allow(unused_mut)]
+            let mut rival = self.rival_car(i, angle, slot(i), rival_paints[i], &other_kinds);
+            #[cfg(feature = "bench")]
+            if self.solo {
+                self.solo_tunes[i + 1].apply(&mut rival);
+            }
             self.cars.push(rival);
         }
         self.next_place = 1;
@@ -1338,7 +1354,7 @@ impl Game {
             p0 - dir * (20.0 + 28.0 * (k / 2) as f32)
                 + nrm * if k.is_multiple_of(2) { -16.0 } else { 16.0 }
         };
-        let car = if i == 0 {
+        let mut car = if i == 0 {
             let mut player = Car::new(slot(3), angle, self.livery.color(), true);
             self.livery.apply(&mut player);
             player
@@ -1349,6 +1365,7 @@ impl Game {
             let paints = rival_paints(self.livery.paint);
             self.rival_car(i - 1, angle, slot(i - 1), paints[i - 1], &other_kinds)
         };
+        self.solo_tunes[i].apply(&mut car);
         self.cars.push(car);
         self.solo_cars = self.cars.len();
     }
