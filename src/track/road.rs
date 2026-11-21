@@ -660,6 +660,7 @@ pub(super) fn build_road(
     land: &mut Land,
     cross: Option<Vec2>,
     kind: Cross,
+    look: usize,
 ) -> Road {
     let reach = match kind {
         Cross::Bridge => bridge_span() + bridge_ramp(),
@@ -940,6 +941,13 @@ pub(super) fn build_road(
     //       sometimes round). Only on long straight, horizontal dirt stretches (never on
     //       tarmac, corners or vertical roads), often several in a row.
     let loose = |k: usize| matches!(parts[part[k]].surface, Surface::Dirt | Surface::Mud);
+    // Lumps lie on dirt (snowy dirt too) and mud, though dirt gets them most.
+    let lumpy = |k: usize| {
+        matches!(
+            parts[part[k]].surface,
+            Surface::Dirt | Surface::SnowDirt | Surface::Mud
+        )
+    };
     let unpaved = |k: usize| !parts[part[k]].surface.is_paved();
     let dir = |k: usize| (pos[(k + 4) % n] - pos[(k + n - 4) % n]).normalize_or_zero();
     let by_crossing = |i: usize| cross.is_some_and(|x| pos[i].distance(x) < CROSS_CLEAR);
@@ -950,13 +958,15 @@ pub(super) fn build_road(
         let d0 = dir(i);
         // Lumps are only ever driven horizontally across the screen (left or right), so the
         // profile is seen from the side; never on a stretch running up or down the screen.
-        if d0.x.abs() < 0.98 {
+        let straight = crate::tuning::gen_lump_straight();
+        if d0.x.abs() < straight - 0.015 {
             return false;
         }
-        // The road must be straight, dirt, and clear of corners for 12 samples either side.
+        // The road must be fairly straight, dirt, and clear of sharp corners a short way either side.
+        let stride = crate::tuning::count(crate::tuning::gen_lump_stride()).max(1) as isize;
         (-reach..=reach).all(|s| {
-            let k = (i + n).wrapping_add_signed(s * 3) % n;
-            part[k] != 0 && loose(k) && dir(k).dot(d0) > 0.995
+            let k = (i + n).wrapping_add_signed(s * stride) % n;
+            part[k] != 0 && lumpy(k) && dir(k).dot(d0) > straight
         })
     };
     let mut order: Vec<usize> = (0..n).collect();
@@ -964,10 +974,10 @@ pub(super) fn build_road(
         order.swap(k, rand::gen_range(0, k + 1));
     }
     // A chain: lumps this many samples apart, each one's lip landing before the next slope.
-    let chain_gap = crate::tuning::count(crate::tuning::gen_lump_gap()).max(1);
-    // Rally fields: links this far apart, each holding three mounds `FIELD_STAGGER` apart.
-    const FIELD_GAP: usize = 30;
-    const FIELD_STAGGER: usize = 10;
+    let chain_gap = crate::tuning::count(crate::tuning::gen_lump_gap());
+    // Rally fields: links this far apart, each holding three mounds `field_stagger` apart.
+    let field_gap = crate::tuning::count(crate::tuning::gen_field_gap());
+    let field_stagger = crate::tuning::count(crate::tuning::gen_field_stagger());
     let sample_gap = |a: usize, b: usize| {
         let g = (a as i32 - b as i32).unsigned_abs() as usize;
         g.min(n - g)
@@ -975,6 +985,14 @@ pub(super) fn build_road(
     // The map spec (tuner) can cap how many of each road feature are placed.
     let spec = spec::get();
     let cap = |f: usize, usual: usize| spec.feature(f).unwrap_or(usual);
+    // The climate decides how much liquid lies about: a desert is nearly dry, an autumn wood sodden.
+    let wet = match look {
+        2 => crate::tuning::gen_wet_desert(),
+        3 => crate::tuning::gen_wet_snow(),
+        4 => crate::tuning::gen_wet_autumn(),
+        _ => crate::tuning::gen_wet_meadow(),
+    } / 100.0;
+    let damp = |n: usize| (n as f32 * wet).round() as usize;
     let (chain_cap, field_cap) = (
         cap(spec::LUMP_CHAINS, usize::MAX),
         cap(spec::FIELDS, usize::MAX),
@@ -989,9 +1007,20 @@ pub(super) fn build_road(
     let mut chains: Vec<Vec<(usize, f32)>> = vec![];
     // Parallel to `chains`: true for a rally field (mounds everywhere across the road).
     let mut fields: Vec<bool> = vec![];
+    // Parallel to `chains`: true for a cluster (a tight knot of big lumps on one spot).
+    let mut clusters: Vec<bool> = vec![];
 
     for i in order {
-        if starts.iter().any(|&s| sample_gap(i, s) <= 3 * chain_gap) || !straight_run(i, 4) {
+        // Dirt packs its chains closer together than mud or anything else, so it gets more.
+        let dirty = matches!(parts[part[i]].surface, Surface::Dirt | Surface::SnowDirt);
+        let apart = if dirty {
+            crate::tuning::gen_lump_apart_dirt()
+        } else {
+            crate::tuning::gen_lump_apart_other()
+        };
+        // (0 lets chains start right on top of each other, to make odd shapes.)
+        let spacing = (apart * chain_gap as f32).round() as usize;
+        if starts.iter().any(|&s| sample_gap(i, s) < spacing) || !straight_run(i, 4) {
             continue;
         }
         if starts.len() >= start_limit || chains.len() >= chain_cap {
@@ -1013,8 +1042,16 @@ pub(super) fn build_road(
             && straight_run(i, 8)
             && fields.iter().filter(|&&f| f).count() < field_cap;
         fields.push(is_field);
-        let gap = if is_field { FIELD_GAP } else { chain_gap };
-        let links = if is_field {
+        // Sometimes the lumps are not strung out but heaped together: a knot of big ones.
+        let is_cluster = dirty
+            && !is_field
+            && crate::tuning::chance(crate::tuning::gen_cluster_chance())
+            && straight_run(i, 6);
+        clusters.push(is_cluster);
+        let gap = if is_field { field_gap } else { chain_gap };
+        let links = if is_cluster {
+            0 // one start: the whole knot is built round it below
+        } else if is_field {
             rand::gen_range(2, 4) // 2..=3 more
         } else if muddy {
             rand::gen_range(0, 3) // 0..=2 more
@@ -1052,7 +1089,7 @@ pub(super) fn build_road(
             pool[rand::gen_range(0, pool.len())]
         };
         let chain = &chains[c];
-        let span = ((chain.len() - 1) * if fields[c] { FIELD_GAP } else { chain_gap }) as f32;
+        let span = ((chain.len() - 1) * if fields[c] { field_gap } else { chain_gap }) as f32;
         wide_span = Some((
             (chain[0].0 as f32 + span / 2.0) % n as f32,
             span / 2.0 + 6.0,
@@ -1188,19 +1225,33 @@ pub(super) fn build_road(
         for &(i0, off0) in chain {
             // A rally field packs three mounds per link, staggered along the road and spread
             // over the lanes; an ordinary link has just one.
-            let spots: &[(usize, f32)] = if fields[ci] {
-                &[
+            let spots: Vec<(usize, f32)> = if clusters[ci] {
+                // A knot: several lumps within a few samples of each other, across the whole road.
+                let count = crate::tuning::draw(
+                    crate::tuning::gen_cluster_min(),
+                    crate::tuning::gen_cluster_max(),
+                )
+                .max(2);
+                let spread = crate::tuning::gen_cluster_spread();
+                (0..count)
+                    .map(|_| {
+                        let d = (rand::gen_range(-1.0f32, 1.0) * spread).round() as isize;
+                        ((i0 + n).wrapping_add_signed(d) % n, rand::gen_range(-1.0f32, 1.0))
+                    })
+                    .collect()
+            } else if fields[ci] {
+                vec![
                     (i0, off0),
                     (
-                        (i0 + FIELD_STAGGER) % n,
+                        (i0 + field_stagger) % n,
                         -off0.signum() * rand::gen_range(0.4f32, 1.0),
                     ),
-                    ((i0 + 2 * FIELD_STAGGER) % n, rand::gen_range(-1.0f32, 1.0)),
+                    ((i0 + 2 * field_stagger) % n, rand::gen_range(-1.0f32, 1.0)),
                 ]
             } else {
-                &[(i0, off0)]
+                vec![(i0, off0)]
             };
-            for &(i, off_hint) in spots {
+            for (i, off_hint) in spots {
                 // A good spread from small to big mounds, with the odd really large one.
                 let mut r = rand::gen_range(0.0f32, 1.0);
                 if rand::gen_range(0.0f32, 1.0) < 0.15 {
@@ -1208,6 +1259,9 @@ pub(super) fn build_road(
                 }
                 if fields[ci] {
                     r *= 0.8; // a bit smaller so there are lines through them
+                }
+                if clusters[ci] {
+                    r = 0.7 + 0.3 * rand::gen_range(0.0f32, 1.0); // a knot is made of big ones
                 }
                 let height = crate::tuning::mound_h_max() * (0.2 + 0.8 * r);
                 // Half-width across the road: small ones leave room to drive round, big ones fill it.
@@ -1228,6 +1282,7 @@ pub(super) fn build_road(
     //       lumps and the start line.
     let mut puddles: Vec<Puddle> = vec![];
     let mut centres: Vec<usize> = vec![];
+    let mut tarmac_puddles = 0;
     let mut tries: Vec<usize> = (0..n).collect();
     for k in (1..n).rev() {
         tries.swap(k, rand::gen_range(0, k + 1));
@@ -1237,7 +1292,7 @@ pub(super) fn build_road(
         g.min(n - g)
     };
     for i in tries {
-        if puddles.len() >= cap(spec::PUDDLES, crate::tuning::count(crate::tuning::gen_puddles())) {
+        if puddles.len() >= cap(spec::PUDDLES, damp(crate::tuning::count(crate::tuning::gen_puddles()))) {
             break;
         }
         if part[i] == 0 || part[(i + 12) % n] == 0 || part[(i + n - 12) % n] == 0 || by_crossing(i)
@@ -1245,8 +1300,14 @@ pub(super) fn build_road(
             continue;
         }
         // Puddles gather on any unpaved stretch: dirt, mud, sand, snow, slush.
+        // On paved stretches only a few clear puddles collect, and never in the pit lane.
         if !(unpaved(i) && unpaved((i + 12) % n) && unpaved((i + n - 12) % n)) {
-            continue;
+            let paved = [i, (i + 12) % n, (i + n - 12) % n].iter().all(|&k| {
+                parts[part[k]].surface.is_paved() && parts[part[k]].style != Style::Pit
+            });
+            if !paved || tarmac_puddles >= damp(crate::tuning::count(crate::tuning::gen_puddle_tarmac())) {
+                continue;
+            }
         }
         if starts.iter().any(|&s| gap(i, s) < crate::tuning::count(crate::tuning::gen_puddle_lump_gap()))
             || centres.iter().any(|&c| gap(i, c) < crate::tuning::count(crate::tuning::gen_puddle_gap()))
@@ -1296,7 +1357,9 @@ pub(super) fn build_road(
                     Liquid::Clear
                 }
             }
-            _ => Liquid::Clear, // sand
+            // Rain on tarmac: puddles freeze on a snowy map.
+            s if s.is_paved() && look == 3 && roll < 7 => Liquid::Ice,
+            _ => Liquid::Clear, // sand, tarmac
         };
         puddles.push(Puddle {
             c: pos[i] + nrm[i] * off,
@@ -1316,6 +1379,9 @@ pub(super) fn build_road(
             }) * crate::tuning::puddle_depth())
             .min(1.0),
         });
+        if parts[part[i]].surface.is_paved() {
+            tarmac_puddles += 1;
+        }
         centres.push(i);
     }
     // Ice is a kind of puddle. Leaving the count unset keeps whatever the surface rolled; a count
@@ -1351,7 +1417,7 @@ pub(super) fn build_road(
         tries.swap(k, rand::gen_range(0, k + 1));
     }
     for i in tries {
-        if mud.len() >= cap(spec::MUD, crate::tuning::count(crate::tuning::gen_mud())) {
+        if mud.len() >= cap(spec::MUD, damp(crate::tuning::count(crate::tuning::gen_mud()))) {
             break;
         }
         if part[i] == 0 || part[(i + 14) % n] == 0 || part[(i + n - 14) % n] == 0 || by_crossing(i)
@@ -1426,9 +1492,16 @@ pub(super) fn build_road(
     let mut rolling = vec![false; n];
     {
         let margin = crate::tuning::count(crate::tuning::gen_roll_margin());
-        let clear = crate::tuning::gen_clearance();
+        let straight = crate::tuning::on(crate::tuning::gen_rule_roll_straight());
+        let on_tarmac = crate::tuning::on(crate::tuning::gen_rule_roll_tarmac());
+        // With the rule off the clearance is hugely negative, so nothing is ever "too close".
+        let clear = if crate::tuning::on(crate::tuning::gen_rule_roll_clear()) {
+            crate::tuning::gen_clearance()
+        } else {
+            f32::MIN / 4.0
+        };
         let mut sites = 0;
-        for _ in 0..if all_tar {
+        for _ in 0..if all_tar && !on_tarmac {
             0
         } else {
             1500usize.max(cap(spec::ROLLING, crate::tuning::count(crate::tuning::gen_rolling())).saturating_mul(500))
@@ -1438,7 +1511,7 @@ pub(super) fn build_road(
             }
             let i = rand::gen_range(0, n);
             let d0 = dir(i);
-            if d0.x.abs() < 0.995 {
+            if straight && d0.x.abs() < 0.995 {
                 continue;
             }
             let dirt = matches!(parts[part[i]].surface, Surface::Dirt | Surface::SnowDirt);
@@ -1456,7 +1529,7 @@ pub(super) fn build_road(
             let ok = (0..=len + 2 * margin).all(|j| {
                 let k = (i + n + j - margin) % n;
                 part[k] != 0
-                    && unpaved(k)
+                    && (on_tarmac || unpaved(k))
                     && !rolling[k]
                     && !by_crossing(k)
                     && !gap[k]
@@ -1464,7 +1537,7 @@ pub(super) fn build_road(
                     && span[k] == 0.0
                     && !no_wall[k]
                     && parts[part[k]].style != Style::Pit
-                    && dir(k).dot(d0) > 0.995
+                    && (!straight || dir(k).dot(d0) > 0.995)
                     && puddles
                         .iter()
                         .chain(mud.iter())
@@ -1545,7 +1618,6 @@ pub(super) fn build_road(
                 let k = (i + n + j - margin) % n;
                 part[k] != 0
                     && (on_tarmac || unpaved(k))
-                    && !rolling[k]
                     && !by_crossing(k)
                     && !gap[k]
                     && lift[k] == 0.0
@@ -1580,6 +1652,79 @@ pub(super) fn build_road(
                 };
                 h[k] += hill * rise;
                 crest[k] = j <= up;
+            }
+        }
+    }
+
+    //    f3) Fluids settle: water and mud run downhill. Once every height feature is in, each
+    //        puddle and mud patch slides along the road to the lowest ground within reach, so
+    //        liquid collects at the bottom of dips, hollows and the valleys between mounds. A
+    //        puddle also levels the road round it; mud keeps its carved bowl.
+    if crate::tuning::on(crate::tuning::gen_rule_fluid_settle()) {
+        let reach = crate::tuning::count(crate::tuning::gen_fluid_reach());
+        let sink_ok = |k: usize| {
+            part[k] != 0
+                && unpaved(k)
+                && !by_crossing(k)
+                && !gap[k]
+                && lift[k] == 0.0
+                && span[k] == 0.0
+                && !no_wall[k]
+                && parts[part[k]].style != Style::Pit
+        };
+        for is_mud in [false, true] {
+            let count = if is_mud { mud.len() } else { puddles.len() };
+            for f in 0..count {
+                let (c, z0) = {
+                    let u = if is_mud { &mud[f] } else { &puddles[f] };
+                    (u.c, u.z)
+                };
+                let kc = (0..n)
+                    .min_by(|&a, &b| pos[a].distance_squared(c).total_cmp(&pos[b].distance_squared(c)))
+                    .unwrap_or(0);
+                if pos[kc].distance(c) > hw[kc] + 8.0 {
+                    continue;
+                }
+                // Roll downhill, a sample at a time, until the ground stops falling.
+                let mut k = kc;
+                for _ in 0..reach {
+                    let (a, b) = ((k + n - 1) % n, (k + 1) % n);
+                    let next = if h[a] < h[b] { a } else { b };
+                    if h[next] >= h[k] - 0.05 || !sink_ok(next) {
+                        break;
+                    }
+                    k = next;
+                }
+                if k == kc {
+                    continue;
+                }
+                let off = (c - pos[kc]).dot(nrm[kc]);
+                let new_c = pos[k] + nrm[k] * off;
+                // Never settle on top of another pool or patch.
+                let me = if is_mud { puddles.len() + f } else { f };
+                let r = {
+                    let u = if is_mud { &mud[f] } else { &puddles[f] };
+                    u.rx.max(u.ry)
+                };
+                let crowded = puddles.iter().chain(mud.iter()).enumerate().any(|(g, v)| {
+                    g != me && v.c.distance(new_c) < r + v.rx.max(v.ry)
+                });
+                if crowded {
+                    continue;
+                }
+                let dz = z0 - h[kc];
+                if !is_mud {
+                    let zc = h[k];
+                    for s in -9i32..=9 {
+                        let idx = (k as i32 + s).rem_euclid(n as i32) as usize;
+                        let w = if s.abs() <= 4 { 1.0 } else { 1.0 - (s.abs() - 4) as f32 / 5.0 };
+                        h[idx] += (zc - h[idx]) * w;
+                    }
+                }
+                let u = if is_mud { &mut mud[f] } else { &mut puddles[f] };
+                u.c = new_c;
+                u.dir = vec2(nrm[k].y, -nrm[k].x);
+                u.z = h[k] + dz;
             }
         }
     }

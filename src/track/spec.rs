@@ -175,10 +175,16 @@ pub fn feature_on_track(f: usize) -> bool {
     )
 }
 
-/// How many laps of earlier traffic the road starts with (0 when the map does not ask). Noted
-/// for the tuner's counter, as the other features are.
+/// How many laps of earlier traffic the road starts with. A map that asks gets exactly that
+/// (0 = clean); otherwise every start draws its own amount, so each track looks like it has some
+/// recent history. Noted for the tuner's counter, as the other features are.
 pub fn tyre_laps() -> usize {
-    let n = get().feature(TYRE_LAPS).unwrap_or(0);
+    let n = get()
+        .feature(TYRE_LAPS)
+        .unwrap_or_else(|| {
+            crate::tuning::draw(crate::tuning::gen_history_min(), crate::tuning::gen_history_max())
+        })
+        .min(MAX_TYRE_LAPS);
     note_feature(TYRE_LAPS, n);
     n
 }

@@ -168,9 +168,26 @@ pub(super) struct Theme {
     /// A snowy map: every road surface is covered in snow or ice.
     pub(super) snowy: bool,
     pub(super) surfaces: &'static [Surface],
+    /// The land this map sits in (0 meadow, 1 racetrack, 2 desert, 3 snow, 4 autumn): picks the
+    /// scenery, lakes and so on. A racetrack in a desert, snowfield or autumn wood has the look of
+    /// that land with only its colours and kerbs nudged to suit.
+    pub(super) look: usize,
 }
 
-pub(super) const THEMES: [Theme; 5] = [
+/// Indices into `THEMES` of the racetrack in each land: meadow, desert, snow, autumn.
+pub(super) const RACETRACKS: [usize; 4] = [1, 5, 6, 7];
+
+/// The theme as the pickers know it (`spec::THEME_NAMES`): every racetrack counts as Racetrack.
+#[cfg(feature = "bench")]
+pub(super) fn base_theme(ti: usize) -> usize {
+    if RACETRACKS.contains(&ti) {
+        1
+    } else {
+        ti
+    }
+}
+
+pub(super) const THEMES: [Theme; 8] = [
     // Meadow
     Theme {
         ground: (52, 110, 48),
@@ -186,6 +203,7 @@ pub(super) const THEMES: [Theme; 5] = [
         shapes: &["sweeper", "chicane", "esses", "grand sweeper"],
         surfaces: &[Surface::Dirt, Surface::Mud],
         snowy: false,
+        look: 0,
     },
     // Racetrack
     Theme {
@@ -202,6 +220,7 @@ pub(super) const THEMES: [Theme; 5] = [
         shapes: &["sweeper", "hairpin", "grand sweeper", "horseshoe"],
         surfaces: &[Surface::Asphalt],
         snowy: false,
+        look: 1,
     },
     // Desert
     Theme {
@@ -218,6 +237,7 @@ pub(super) const THEMES: [Theme; 5] = [
         shapes: &["dogleg", "sweeper", "esses", "horseshoe"],
         surfaces: &[Surface::Sand, Surface::Dirt],
         snowy: false,
+        look: 2,
     },
     // Snow
     Theme {
@@ -234,6 +254,7 @@ pub(super) const THEMES: [Theme; 5] = [
         shapes: &["chamfer", "hairpin", "grand sweeper", "esses"],
         surfaces: &[Surface::Sand, Surface::Dirt],
         snowy: true,
+        look: 3,
     },
     // Autumn
     Theme {
@@ -250,6 +271,58 @@ pub(super) const THEMES: [Theme; 5] = [
         shapes: &["chicane", "dogleg", "horseshoe", "grand sweeper"],
         surfaces: &[Surface::Dirt, Surface::Asphalt],
         snowy: false,
+        look: 4,
+    },
+    // Racetrack in the desert
+    Theme {
+        ground: (206, 170, 105),
+        tufts: (190, 152, 92),
+        flowers: (206, 170, 105),
+        rocks: (206, 170, 105),
+        soil: (206, 170, 105),
+        verge: [104, 94, 84, 255],
+        stripe_a: (228, 80, 28),
+        stripe_b: (245, 245, 245),
+        water: (0.15, 0.55, 0.6),
+        paved: true,
+        shapes: &["sweeper", "hairpin", "grand sweeper", "horseshoe"],
+        surfaces: &[Surface::Asphalt],
+        snowy: false,
+        look: 2,
+    },
+    // Racetrack in the snow
+    Theme {
+        ground: (225, 232, 240),
+        tufts: (205, 216, 230),
+        flowers: (225, 232, 240),
+        rocks: (225, 232, 240),
+        soil: (225, 232, 240),
+        verge: [88, 92, 104, 255],
+        stripe_a: (205, 40, 70),
+        stripe_b: (245, 245, 245),
+        water: (0.35, 0.6, 0.85),
+        paved: true,
+        shapes: &["sweeper", "hairpin", "grand sweeper", "horseshoe"],
+        surfaces: &[Surface::Asphalt],
+        snowy: false,
+        look: 3,
+    },
+    // Racetrack in the autumn
+    Theme {
+        ground: (118, 92, 40),
+        tufts: (160, 100, 34),
+        flowers: (118, 92, 40),
+        rocks: (118, 92, 40),
+        soil: (118, 92, 40),
+        verge: [92, 84, 80, 255],
+        stripe_a: (205, 60, 25),
+        stripe_b: (245, 245, 245),
+        water: (0.25, 0.4, 0.5),
+        paved: true,
+        shapes: &["sweeper", "hairpin", "grand sweeper", "horseshoe"],
+        surfaces: &[Surface::Asphalt],
+        snowy: false,
+        look: 4,
     },
 ];
 

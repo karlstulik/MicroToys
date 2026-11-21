@@ -103,6 +103,8 @@ struct GenState {
     stats: Option<Stats>,
     /// Selected tab: the fixed ones, then one per slider group.
     tab: usize,
+    /// Selected sub-tab within the tab (for tabs whose groups have sub-groups).
+    sub: usize,
     /// A save waiting for the user's yes.
     confirm: Option<SaveKind>,
     /// The values as last saved to `tuning.txt` (or loaded from it at start-up), to tell which
@@ -144,6 +146,7 @@ impl Plugin for MapGenPlugin {
                 status: String::new(),
                 stats: None,
                 tab: 0,
+                sub: 0,
                 confirm: None,
                 spec_draft: None,
                 holding: false,
@@ -351,6 +354,34 @@ fn groups(rows: &[usize]) -> Vec<(&'static str, Vec<usize>)> {
     groups
 }
 
+/// One tab: its name and its sub-tabs (name and rows each; the name is empty for rows that sit
+/// directly in the tab).
+type Tab = (&'static str, Vec<(&'static str, Vec<usize>)>);
+
+/// Folds groups named `Tab/Sub` into one tab with sub-tabs; a group without a `/` is a tab of its own.
+fn tabs_of(groups: &[(&'static str, Vec<usize>)]) -> Vec<Tab> {
+    let mut tabs: Vec<Tab> = Vec::new();
+    for (name, rows) in groups {
+        let (top, sub) = name.split_once('/').unwrap_or((*name, ""));
+        match tabs.iter_mut().find(|(t, _)| *t == top) {
+            Some((_, subs)) => subs.push((sub, rows.clone())),
+            None => tabs.push((top, vec![(sub, rows.clone())])),
+        }
+    }
+    tabs
+}
+
+/// Orange / green marking for a set of rows: unsaved changes, or changed from the default and saved.
+fn mark_colour(st: &GenState, rows: impl Iterator<Item = usize> + Clone) -> Option<egui::Color32> {
+    if rows.clone().any(|i| st.draft[i].is_some() || tuning::value(i) != st.saved[i]) {
+        Some(WARN)
+    } else if rows.clone().any(tuning::changed) {
+        Some(OK)
+    } else {
+        None
+    }
+}
+
 fn panel(
     ctx: Option<Single<&mut EguiContext, With<GenCamera>>>,
     mut st: ResMut<GenState>,
@@ -384,7 +415,12 @@ fn panel(
         }
     }
     st.holding = down;
-    let groups = groups(&st.rows);
+    let mut groups = groups(&st.rows);
+    // The theme weights live on the theme cards, so they get no tab of their own.
+    if let Some(k) = groups.iter().position(|(n, _)| *n == "Themes") {
+        groups.remove(k);
+    }
+    let tabs = tabs_of(&groups);
     let rect = ctx.content_rect();
     egui::Window::new("generator")
         .title_bar(false)
@@ -421,26 +457,22 @@ fn panel(
             let names: Vec<&str> = FIXED_TABS
                 .iter()
                 .copied()
-                .chain(groups.iter().map(|(n, _)| *n))
+                .chain(tabs.iter().map(|(n, _)| *n))
                 .collect();
             st.tab = st.tab.min(names.len() - 1);
             ui.horizontal_wrapped(|ui| {
                 for (k, name) in names.iter().enumerate() {
                     let mut text = egui::RichText::new(*name);
-                    if let Some((_, rows)) = groups.get(k.wrapping_sub(FIXED_TABS.len())) {
+                    if let Some((_, subs)) = tabs.get(k.wrapping_sub(FIXED_TABS.len())) {
                         // Orange: changes not yet saved to tuning.txt. Green: changed from the
                         // default but already saved.
-                        if rows
-                            .iter()
-                            .any(|&i| st.draft[i].is_some() || tuning::value(i) != st.saved[i])
-                        {
-                            text = text.color(WARN);
-                        } else if rows.iter().any(|&i| tuning::changed(i)) {
-                            text = text.color(OK);
+                        if let Some(c) = mark_colour(&st, subs.iter().flat_map(|(_, r)| r.iter().copied())) {
+                            text = text.color(c);
                         }
                     }
                     if ui.selectable_label(st.tab == k, text).clicked() {
                         st.tab = k;
+                        st.sub = 0;
                     }
                 }
             });
@@ -456,13 +488,31 @@ fn panel(
                     1 => theme_picker(ui, &mut st, now),
                     2 => elements_tab(ui, &mut st, now),
                     k => {
-                        let (name, rows) = &groups[k - FIXED_TABS.len()];
+                        let (name, subs) = &tabs[k - FIXED_TABS.len()];
+                        // Sub-tabs, when the tab has more than one group of sliders.
+                        st.sub = st.sub.min(subs.len() - 1);
+                        if subs.len() > 1 {
+                            ui.horizontal_wrapped(|ui| {
+                                for (j, (sub, rows)) in subs.iter().enumerate() {
+                                    let label = if sub.is_empty() { "General" } else { *sub };
+                                    let mut text = egui::RichText::new(label).small();
+                                    if let Some(c) = mark_colour(&st, rows.iter().copied()) {
+                                        text = text.color(c);
+                                    }
+                                    if ui.selectable_label(st.sub == j, text).clicked() {
+                                        st.sub = j;
+                                    }
+                                }
+                            });
+                            ui.separator();
+                        }
                         // The crossing kind belongs with the other crossing settings.
                         if *name == "Crossings" {
                             crossing_picker(ui, &mut st, now);
                             ui.add_space(4.0);
                         }
-                        sliders(ui, &mut st, rows);
+                        let sub = st.sub;
+                        sliders(ui, &mut st, &subs[sub].1);
                     }
                 });
         });
@@ -648,6 +698,8 @@ const CARD_GAP: f32 = 10.0;
 const CARD_MAX_W: f32 = 300.0;
 /// Height of the text block above a theme card's picture.
 const TEXT_H: f32 = 78.0;
+/// Room under a card's picture for its chance slider.
+const WEIGHT_H: f32 = 52.0;
 
 /// Pins the theme while tuning the rest: a grid of equal cards, one per theme with a picture of
 /// it. The number of cards per row follows the window width.
@@ -675,6 +727,17 @@ fn theme_picker(ui: &mut egui::Ui, st: &mut GenState, now: f32) {
     let inner = cell.max(100.0);
     // Index 0 is "Random", then the themes.
     let all: Vec<usize> = (0..=THEME_NAMES.len()).collect();
+    // Each theme's chance row (in `THEME_NAMES` order), staged like any other slider.
+    let weight_rows: Vec<usize> = ["meadow", "racetrack", "desert", "snow", "autumn"]
+        .iter()
+        .filter_map(|n| {
+            let name = format!("gen_theme_{n}");
+            tuning::DEFS.iter().position(|d| d.name == name)
+        })
+        .collect();
+    let weight_now = |st: &GenState, r: usize| st.draft[r].unwrap_or_else(|| tuning::value(r));
+    let total: f32 = weight_rows.iter().map(|&r| weight_now(st, r)).sum::<f32>().max(0.001);
+    let mut new_weights: Vec<(usize, f32)> = vec![];
     for row in all.chunks(cols) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = CARD_GAP;
@@ -690,7 +753,9 @@ fn theme_picker(ui: &mut egui::Ui, st: &mut GenState, now: f32) {
                         "Random",
                         "A different theme every map.",
                         CardArt::Mix(st.previews.iter().flatten().map(|(t, _)| t).collect()),
-                    );
+                        None,
+                    )
+                    .0;
                     if clicked {
                         s.theme = None;
                     }
@@ -698,7 +763,30 @@ fn theme_picker(ui: &mut egui::Ui, st: &mut GenState, now: f32) {
                     let i = k - 1;
                     picked = s.theme == Some(i);
                     let (tex, blurb) = st.previews[i].as_ref().expect("painted above");
-                    clicked = theme_card(ui, inner, picked, THEME_NAMES[i], blurb, CardArt::Picture(tex));
+                    let weight = weight_rows.get(i).map(|&r| {
+                        let d = &tuning::DEFS[r];
+                        WeightArg {
+                            value: weight_now(st, r),
+                            share: weight_now(st, r) / total,
+                            min: d.min,
+                            max: d.max,
+                            default: d.default,
+                            changed: st.draft[r].is_some() || tuning::changed(r),
+                        }
+                    });
+                    let (c, w) = theme_card(
+                        ui,
+                        inner,
+                        picked,
+                        THEME_NAMES[i],
+                        blurb,
+                        CardArt::Picture(tex),
+                        weight,
+                    );
+                    clicked = c;
+                    if let (Some(v), Some(&r)) = (w, weight_rows.get(i)) {
+                        new_weights.push((r, v));
+                    }
                     if clicked {
                         s.theme = Some(i);
                     }
@@ -706,6 +794,9 @@ fn theme_picker(ui: &mut egui::Ui, st: &mut GenState, now: f32) {
             }
         });
         ui.add_space(CARD_GAP);
+    }
+    for (r, v) in new_weights {
+        put(st, r, v);
     }
     if s != before {
         stage_spec(st, s, now);
@@ -760,11 +851,12 @@ fn theme_card(
     name: &str,
     blurb: &str,
     art: CardArt,
-) -> bool {
+    weight: Option<WeightArg>,
+) -> (bool, Option<f32>) {
     const PAD: f32 = 10.0;
     const RADIUS: f32 = 8.0;
     let img = egui::vec2(width - 2.0 * PAD, ((width - 2.0 * PAD) * PICTURE_RATIO).round());
-    let size = egui::vec2(width, PAD + TEXT_H + img.y + PAD);
+    let size = egui::vec2(width, PAD + TEXT_H + img.y + WEIGHT_H + PAD);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let painter = ui.painter_at(rect);
@@ -830,6 +922,79 @@ fn theme_card(
             );
         }
     }
+    // Under the picture: how likely a random map is to get this theme.
+    let area = egui::Rect::from_min_size(
+        egui::pos2(pic.left(), pic.bottom() + 8.0),
+        egui::vec2(pic.width(), WEIGHT_H - 8.0),
+    );
+    let mut new_weight = None;
+    match weight {
+        Some(w) => {
+            painter.text(
+                area.left_top(),
+                egui::Align2::LEFT_TOP,
+                "Chance",
+                egui::FontId::proportional(13.0),
+                egui::Color32::from_gray(165),
+            );
+            painter.text(
+                area.right_top(),
+                egui::Align2::RIGHT_TOP,
+                format!("{:.0}% of maps", w.share * 100.0),
+                egui::FontId::proportional(14.0),
+                if w.changed { OK } else { text_color },
+            );
+            let hit = egui::Rect::from_min_size(
+                egui::pos2(area.left(), area.top() + 20.0),
+                egui::vec2(area.width(), 26.0),
+            );
+            let r = ui.interact(
+                hit,
+                ui.id().with(("theme-chance", name)),
+                egui::Sense::click_and_drag(),
+            );
+            let (left, span) = (hit.left() + 8.0, hit.width() - 16.0);
+            let x_of = |v: f32| left + (v - w.min) / (w.max - w.min).max(1e-6) * span;
+            if r.double_clicked() {
+                new_weight = Some(w.default);
+            } else if r.dragged() || r.clicked() {
+                if let Some(p) = r.interact_pointer_pos() {
+                    new_weight = Some(
+                        ((p.x - left) / span * (w.max - w.min) + w.min)
+                            .round()
+                            .clamp(w.min, w.max),
+                    );
+                }
+            }
+            let shown = new_weight.unwrap_or(w.value);
+            let y = hit.center().y;
+            painter.line_segment(
+                [egui::pos2(left, y), egui::pos2(left + span, y)],
+                egui::Stroke::new(4.0, egui::Color32::from_gray(70)),
+            );
+            painter.line_segment(
+                [egui::pos2(left, y), egui::pos2(x_of(shown), y)],
+                egui::Stroke::new(4.0, ACCENT),
+            );
+            painter.circle_filled(
+                egui::pos2(x_of(shown), y),
+                if r.hovered() || r.dragged() { 9.0 } else { 8.0 },
+                egui::Color32::from_gray(235),
+            );
+            r.on_hover_text(
+                "Drag to change how often random maps use this theme. Double-click to reset.",
+            );
+        }
+        None => {
+            let note = painter.layout(
+                "Each random map picks a theme by the chances on the cards.".to_string(),
+                egui::FontId::proportional(13.0),
+                egui::Color32::from_gray(150),
+                area.width(),
+            );
+            painter.galley(area.left_top(), note, text_color);
+        }
+    }
     painter.rect_stroke(
         rect,
         RADIUS,
@@ -840,7 +1005,18 @@ fn theme_card(
         },
         egui::StrokeKind::Inside,
     );
-    resp.clicked()
+    (resp.clicked() && new_weight.is_none(), new_weight)
+}
+
+/// What a theme card needs to draw its chance slider.
+struct WeightArg {
+    value: f32,
+    /// This theme's share of all the weights (0..1).
+    share: f32,
+    min: f32,
+    max: f32,
+    default: f32,
+    changed: bool,
 }
 
 /// Pins the kind of crossing (shown with the other crossing settings).

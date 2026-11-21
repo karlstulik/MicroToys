@@ -427,15 +427,33 @@ impl Layout {
         type Candidate = (Vec<(i32, i32)>, Vec<Entry>, usize, usize);
         // Debug: MICROTOYS_THEME=0..4 (meadow, racetrack, desert, snow, autumn) forces the theme.
         // The random draw still happens so a fixed MICROTOYS_SEED gives the same loop either way.
-        let drawn = rand::gen_range(0, THEMES.len());
+        let weights = [
+            tuning::gen_theme_meadow(),
+            tuning::gen_theme_racetrack(),
+            tuning::gen_theme_desert(),
+            tuning::gen_theme_snow(),
+            tuning::gen_theme_autumn(),
+        ];
+        let mut pick = rand::gen_range(0.0f32, weights.iter().sum::<f32>().max(0.001));
+        let drawn = weights
+            .iter()
+            .position(|&w| {
+                pick -= w;
+                pick < 0.0
+            })
+            .unwrap_or(0);
         let ti = std::env::var("MICROTOYS_THEME")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
-            .filter(|&i| i < THEMES.len())
+            .filter(|&i| i < spec::THEME_NAMES.len())
             .unwrap_or(drawn);
         // The map spec (tuner / MICROTOYS_MAP) can pin the theme, the crossing and element counts.
         let spec = spec::get();
-        let ti = spec.theme.filter(|&i| i < THEMES.len()).unwrap_or(ti);
+        let ti = spec.theme.filter(|&i| i < spec::THEME_NAMES.len()).unwrap_or(ti);
+        // A racetrack can lie in any land: it takes that land's colours, scenery and lakes, with
+        // only its kerbs and verge nudged to suit.
+        let land_pick = rand::gen_range(0, RACETRACKS.len());
+        let ti = if ti == 1 { RACETRACKS[land_pick] } else { ti };
         let th = &THEMES[ti];
         // A racetrack has few, long bends; other maps wander more.
         let wiggles = match spec.count(CORNER) {
@@ -601,7 +619,14 @@ impl Layout {
         // Surface sections: a few runs of the same surface around the loop.
         let m = parts.len();
         let drawn_sections = tuning::draw(tuning::gen_sections_min(), tuning::gen_sections_max());
-        let sections = if tuning::on(tuning::gen_rule_sections()) {
+        // Now and then the whole lap is plain dirt: no sand, mud or tarmac sections.
+        let pure_dirt = !th.paved
+            && th.surfaces.contains(&Surface::Dirt)
+            && spec.feature(spec::SECTIONS).is_none()
+            && tuning::chance(tuning::gen_pure_dirt());
+        let sections = if pure_dirt {
+            1
+        } else if tuning::on(tuning::gen_rule_sections()) {
             spec.feature(spec::SECTIONS)
                 .unwrap_or(drawn_sections)
                 .max(1)
@@ -609,7 +634,7 @@ impl Layout {
             1
         };
         spec::note_feature(spec::SECTIONS, sections);
-        let mut cur = th.surfaces[0];
+        let mut cur = if pure_dirt { Surface::Dirt } else { th.surfaces[0] };
         // One section means no surface changes at all.
         let cuts: Vec<usize> = if sections <= 1 {
             vec![]
@@ -699,8 +724,8 @@ impl Layout {
 
         // One smooth road laid on the land.
         let mut land = Land::new(zigzag);
-        let road = build_road(&parts, &mut land, cross, kind);
-        land.add_lakes(ti, &road);
+        let road = build_road(&parts, &mut land, cross, kind, th.look);
+        land.add_lakes(th.look, &road);
         spec::note_feature(spec::LAKES, land.lakes.len());
         Layout {
             theme: ti,
@@ -798,7 +823,7 @@ pub fn sample_layouts(n: usize, seed: u64) -> Vec<MapSample> {
             rand::srand(seed.wrapping_add(i as u64 * 7919));
             let l = Layout::random();
             MapSample {
-                theme: l.theme,
+                theme: base_theme(l.theme),
                 parts: l.parts.len(),
                 counts: l.counts.clone(),
                 features: spec::last_features(),
@@ -863,7 +888,7 @@ impl Track {
             &land,
             &road,
             &parts,
-            ti,
+            th.look,
             th,
             &pit_cells,
             &mut textured,
