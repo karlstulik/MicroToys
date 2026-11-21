@@ -46,6 +46,8 @@ Reference images grouped by artifact type. Keep this list in sync whenever a scr
 | Snow (3) | [theme-snow.png](theme-snow.png) |
 | Autumn (4) | [theme-autumn.png](theme-autumn.png) |
 
+The map generator tuner's theme cards (`cargo tune -- mapgen`, Themes tab) use shrunk, cropped copies of these in `theme-cards/` (`meadow.png`, `racetrack.png`, `desert.png`, `snow.png`, `autumn.png`, 420x368 each, embedded in `src/plugins/mapgen.rs`). Redo them when a theme's look changes.
+
 ## Road shapes
 
 | Type | Image |

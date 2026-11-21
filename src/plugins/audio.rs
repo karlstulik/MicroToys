@@ -15,7 +15,8 @@ impl Plugin for AudioPlugin {
 }
 
 fn setup(commands: Commands, game: Res<Game>, audio: ResMut<Assets<AudioSource>>) {
-    sfx::setup(commands, audio, game.cars.len());
+    // Always four engine loops: cars can be added after start-up (the feature tuner).
+    sfx::setup(commands, audio, game.cars.len().max(4));
 }
 
 /// Queued one-shots and the per-car engine loops.

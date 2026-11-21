@@ -761,6 +761,22 @@ fn bench_blend_map(
     (map, w, h, origin)
 }
 
+/// A line about a theme for the map generator tuner's cards: the road surfaces and bend shapes it
+/// uses.
+#[cfg(feature = "bench")]
+pub fn theme_blurb(theme: usize) -> String {
+    let th = &THEMES[theme.min(THEMES.len() - 1)];
+    let surfaces: Vec<String> = if th.snowy {
+        vec!["snow".into()]
+    } else {
+        th.surfaces
+            .iter()
+            .map(|s| format!("{s:?}").to_lowercase())
+            .collect()
+    };
+    format!("Roads: {}. Bends: {}.", surfaces.join(", "), th.shapes.join(", "))
+}
+
 /// What one sampled layout looked like (the map generator tuner averages these).
 #[cfg(feature = "bench")]
 pub struct MapSample {

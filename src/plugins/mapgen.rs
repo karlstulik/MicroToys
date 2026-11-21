@@ -7,7 +7,7 @@
 //! different map and "Sample maps" generates a batch of layouts and averages them, which shows what
 //! the rules produce overall rather than on one map.
 
-use super::bench::{apply_theme, card_frame, info, row, ui_camera_base, ACCENT, OK, PANEL, STAGED};
+use super::bench::{apply_theme, card_frame, info, row, ui_camera_base, ACCENT, OK, PANEL, STAGED, WARN};
 use super::Frame as FrameSet;
 use crate::bench::{self, BenchConfig};
 use crate::game::Game;
@@ -101,6 +101,28 @@ struct GenState {
     started: bool,
     status: String,
     stats: Option<Stats>,
+    /// Selected tab: the fixed ones, then one per slider group.
+    tab: usize,
+    /// A save waiting for the user's yes.
+    confirm: Option<SaveKind>,
+    /// The values as last saved to `tuning.txt` (or loaded from it at start-up), to tell which
+    /// tabs hold unsaved changes.
+    saved: Vec<f32>,
+    /// Theme, crossing or element changes waiting for Apply (when Live apply is off).
+    spec_draft: Option<spec::MapSpec>,
+    /// A mouse button was down last frame: with Live apply on, changes wait for its release.
+    holding: bool,
+    /// Theme card pictures, painted on first use.
+    previews: Vec<Option<(egui::TextureHandle, String)>>,
+}
+
+/// Where the changed values can be saved to.
+#[derive(Clone, Copy, PartialEq)]
+enum SaveKind {
+    /// `tuning.txt`, read at the next start.
+    Txt,
+    /// Rows for the `tunables!` table, copied to the clipboard.
+    Rust,
 }
 
 pub struct MapGenPlugin;
@@ -114,13 +136,19 @@ impl Plugin for MapGenPlugin {
             })
             .insert_resource(GenState {
                 rows: bench::mapgen_rows(),
-                auto: true,
+                auto: false,
                 draft: vec![None; tuning::DEFS.len()],
                 pending: None,
                 seen_rebuild: tuning::rebuild_revision(),
                 started: false,
                 status: String::new(),
                 stats: None,
+                tab: 0,
+                confirm: None,
+                spec_draft: None,
+                holding: false,
+                previews: (0..THEME_NAMES.len()).map(|_| None).collect(),
+                saved: (0..tuning::DEFS.len()).map(tuning::value).collect(),
             })
             .add_systems(Startup, open_tuner)
             .add_systems(
@@ -146,7 +174,7 @@ fn open_tuner(mut commands: Commands) {
         .spawn((
             Window {
                 title: "MicroToys map generator".into(),
-                resolution: WindowResolution::new(480, 900),
+                resolution: WindowResolution::new(580, 900),
                 ..default()
             },
             GenWindow,
@@ -168,11 +196,12 @@ fn drop_closed_camera(
     }
 }
 
-/// Puts the tuner to the right of the game window, once a few frames in.
+/// Puts the game window at the top-left and the tuner right beside it, once a few frames in,
+/// when the windows and their scale factors exist.
 fn place_windows(
     mut frames: Local<u32>,
     mut done: Local<bool>,
-    game: Query<&Window, With<PrimaryWindow>>,
+    mut game: Query<&mut Window, With<PrimaryWindow>>,
     mut tuner: Query<&mut Window, (With<GenWindow>, Without<PrimaryWindow>)>,
 ) {
     if *done {
@@ -182,9 +211,10 @@ fn place_windows(
     if *frames < 5 {
         return;
     }
-    let (Ok(g), Ok(mut t)) = (game.single(), tuner.single_mut()) else {
+    let (Ok(mut g), Ok(mut t)) = (game.single_mut(), tuner.single_mut()) else {
         return;
     };
+    g.position = WindowPosition::At(IVec2::ZERO);
     t.position = WindowPosition::At(IVec2::new(g.physical_width() as i32 + 16, 0));
     *done = true;
 }
@@ -214,7 +244,8 @@ fn gen_init(
     cfg.seed = four_digits(cfg.seed);
     game.fixed_seed = Some(cfg.seed);
     game.solo = true;
-    game.solo_cars = 1;
+    // No cars until "Add car" is pressed.
+    game.solo_cars = 0;
     game.autopilot = true;
     game.zoom_out_only = true;
     game.splash = false;
@@ -268,7 +299,7 @@ fn fresh_seed() -> u64 {
 fn put(st: &mut GenState, i: usize, v: f32) {
     let d = &tuning::DEFS[i];
     let v = v.clamp(d.min, d.max);
-    if st.auto {
+    if st.auto && !st.holding {
         tuning::set(i, v);
         st.draft[i] = None;
     } else {
@@ -276,10 +307,48 @@ fn put(st: &mut GenState, i: usize, v: f32) {
     }
 }
 
+/// Larger type than the strip bench uses: absolute sizes, so it is safe to set every frame.
+fn bigger_text(ctx: &egui::Context) {
+    use egui::TextStyle::*;
+    ctx.style_mut_of(egui::Theme::Dark, |style| {
+        for (ts, size) in [
+            (Small, 14.0),
+            (Body, 17.0),
+            (Button, 17.0),
+            (Monospace, 16.0),
+            (Heading, 24.0),
+        ] {
+            if let Some(f) = style.text_styles.get_mut(&ts) {
+                f.size = size;
+            }
+        }
+    });
+}
+
 fn small(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text.into())
         .small()
         .color(egui::Color32::from_gray(160))
+}
+
+/// Tabs that come before the slider groups.
+const FIXED_TABS: [&str; 3] = ["Overview", "Themes", "Elements"];
+
+/// The slider groups (the part of each group name after the root) with their rows, in table
+/// order. Each one is a tab.
+fn groups(rows: &[usize]) -> Vec<(&'static str, Vec<usize>)> {
+    let mut groups: Vec<(&'static str, Vec<usize>)> = Vec::new();
+    for &i in rows {
+        let g = tuning::DEFS[i]
+            .group
+            .strip_prefix(bench::MAPGEN_GROUP)
+            .map_or("General", |g| g.trim_start_matches('/'));
+        match groups.iter_mut().find(|(name, _)| *name == g) {
+            Some((_, rows)) => rows.push(i),
+            None => groups.push((g, vec![i])),
+        }
+    }
+    groups
 }
 
 fn panel(
@@ -294,8 +363,28 @@ fn panel(
     };
     let ctx = ctx.get_mut();
     apply_theme(ctx);
+    bigger_text(ctx);
     let now = time.elapsed_secs();
-    let staged = st.draft.iter().flatten().count();
+    // Live apply waits for the mouse button to come up, so a drag rebuilds the map once.
+    let down = ctx.input(|i| i.pointer.any_down());
+    if st.holding && !down && st.auto {
+        let mut any = false;
+        for (i, d) in st.draft.iter_mut().enumerate() {
+            if let Some(v) = d.take() {
+                tuning::set(i, v);
+                any = true;
+            }
+        }
+        if let Some(sp) = st.spec_draft.take() {
+            spec::set(sp);
+            any = true;
+        }
+        if any {
+            st.pending = Some(now);
+        }
+    }
+    st.holding = down;
+    let groups = groups(&st.rows);
     let rect = ctx.content_rect();
     egui::Window::new("generator")
         .title_bar(false)
@@ -314,108 +403,452 @@ fn panel(
                 ui.label(
                     egui::RichText::new("Map generator")
                         .strong()
-                        .size(16.0)
+                        .size(22.0)
                         .color(ACCENT),
                 );
                 info(
                     ui,
                     "The rules and limits the map generator follows. Each slider changes how maps are drawn; the same seed is rebuilt with the new rules so you can compare.",
                 );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    save_menu(ui, &mut st);
+                });
             });
-            ui.horizontal(|ui| {
-                ui.label(small(format!("seed {}", cfg.seed)));
-                if ui.button("New seed").clicked() {
-                    cfg.seed = fresh_seed();
-                    game.fixed_seed = Some(cfg.seed);
-                    st.pending = Some(now);
-                }
-                if ui.button("Rebuild").clicked() {
-                    st.pending = Some(now);
-                }
-            });
-            ui.add_space(4.0);
-            pickers(ui, &mut st, now);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut st.auto, "Live apply");
-                if !st.auto && staged > 0 {
-                    ui.label(egui::RichText::new(format!("{staged} staged")).small().color(STAGED));
-                }
-                ui.checkbox(&mut game.autopilot, "Autopilot");
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Apply").clicked() {
-                    for (i, d) in st.draft.iter_mut().enumerate() {
-                        if let Some(v) = d.take() {
-                            tuning::set(i, v);
+            // Controls that apply to everything stay above the tabs.
+            header(ui, &mut st, &mut cfg, &mut game, now);
+            ui.add_space(2.0);
+            // One tab per section: the fixed ones, then one per group of sliders.
+            let names: Vec<&str> = FIXED_TABS
+                .iter()
+                .copied()
+                .chain(groups.iter().map(|(n, _)| *n))
+                .collect();
+            st.tab = st.tab.min(names.len() - 1);
+            ui.horizontal_wrapped(|ui| {
+                for (k, name) in names.iter().enumerate() {
+                    let mut text = egui::RichText::new(*name);
+                    if let Some((_, rows)) = groups.get(k.wrapping_sub(FIXED_TABS.len())) {
+                        // Orange: changes not yet saved to tuning.txt. Green: changed from the
+                        // default but already saved.
+                        if rows
+                            .iter()
+                            .any(|&i| st.draft[i].is_some() || tuning::value(i) != st.saved[i])
+                        {
+                            text = text.color(WARN);
+                        } else if rows.iter().any(|&i| tuning::changed(i)) {
+                            text = text.color(OK);
                         }
                     }
-                    st.pending = Some(now);
-                }
-                if ui.button("Save tuning.txt").clicked() {
-                    st.status = match tuning::save() {
-                        Ok(()) => format!("Saved to {}", tuning::FILE),
-                        Err(e) => format!("Save failed: {e}"),
-                    };
-                }
-                if ui.button("Reset").clicked() {
-                    for i in st.rows.clone() {
-                        tuning::reset(i);
+                    if ui.selectable_label(st.tab == k, text).clicked() {
+                        st.tab = k;
                     }
-                    st.draft.fill(None);
-                    st.pending = Some(now);
-                    st.status = "Generator values back to defaults".into();
-                }
-                if ui.button("Copy as Rust").clicked() {
-                    let text = tuning::rust_text();
-                    st.status = if text.is_empty() {
-                        "Nothing changed".into()
-                    } else {
-                        ui.ctx().copy_text(text);
-                        "Copied rows for the tunables! table".into()
-                    };
                 }
             });
-            if !st.status.is_empty() {
-                ui.label(
-                    egui::RichText::new(&st.status)
-                        .italics()
-                        .small()
-                        .color(egui::Color32::from_gray(180)),
-                );
-            }
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("orange: unsaved").small().color(WARN));
+                ui.label(egui::RichText::new("green: saved").small().color(OK));
+            });
             ui.separator();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    this_map(ui);
-                    sampler(ui, &mut st, cfg.seed, now);
-                    ui.add_space(4.0);
-                    sliders(ui, &mut st);
+                .show(ui, |ui| match st.tab {
+                    0 => overview(ui, &mut st, &groups, cfg.seed, now),
+                    1 => theme_picker(ui, &mut st, now),
+                    2 => elements_tab(ui, &mut st, now),
+                    k => {
+                        let (name, rows) = &groups[k - FIXED_TABS.len()];
+                        // The crossing kind belongs with the other crossing settings.
+                        if *name == "Crossings" {
+                            crossing_picker(ui, &mut st, now);
+                            ui.add_space(4.0);
+                        }
+                        sliders(ui, &mut st, rows);
+                    }
                 });
         });
+    confirm_save(ctx, &mut st);
 }
 
-/// Theme and crossing pickers: pin what the generator is asked for while tuning the rest.
-fn pickers(ui: &mut egui::Ui, st: &mut GenState, now: f32) {
-    let mut s = spec::get();
+/// Everything that applies to the whole tuner, above the tabs: seed, cars, theme, and the
+/// buttons that act on the slider values.
+fn header(ui: &mut egui::Ui, st: &mut GenState, cfg: &mut BenchConfig, game: &mut Game, now: f32) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(small(format!("seed {}", cfg.seed)));
+        if ui.button("New seed").clicked() {
+            cfg.seed = fresh_seed();
+            game.fixed_seed = Some(cfg.seed);
+            st.pending = Some(now);
+        }
+        if ui.button("Rebuild").clicked() {
+            st.pending = Some(now);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        let full = game.cars.len() > crate::game::RIVALS.len();
+        if ui
+            .add_enabled(!full, egui::Button::new("Add car"))
+            .on_hover_text("Puts another car on the start grid. The first is the player (autopilot); the rest are rivals.")
+            .clicked()
+        {
+            game.add_solo_car();
+        }
+        if ui
+            .add_enabled(!game.cars.is_empty(), egui::Button::new("Clear cars"))
+            .on_hover_text("Takes every car off the map.")
+            .clicked()
+        {
+            game.clear_solo_cars();
+        }
+        ui.label(small(format!("{} cars", game.cars.len())));
+        ui.checkbox(&mut game.autopilot, "Autopilot")
+            .on_hover_text("The first car drives itself round the map.");
+    });
+    value_buttons(ui, st, now);
+}
+
+/// Dropdown at the top right: keep the changed values as `tuning.txt` or as Rust table rows.
+fn save_menu(ui: &mut egui::Ui, st: &mut GenState) {
+    ui.menu_button("Save ▾", |ui| {
+        if ui.button("Save to tuning.txt").clicked() {
+            st.confirm = Some(SaveKind::Txt);
+        }
+        if ui.button("Save as Rust").clicked() {
+            st.confirm = Some(SaveKind::Rust);
+        }
+    });
+}
+
+/// Asks before a save goes ahead, and does it on "Save".
+fn confirm_save(ctx: &egui::Context, st: &mut GenState) {
+    let Some(kind) = st.confirm else {
+        return;
+    };
+    let question = match kind {
+        SaveKind::Txt => format!("Overwrite {} with the changed values?", tuning::FILE),
+        SaveKind::Rust => "Copy the changed values as Rust rows to the clipboard?".to_string(),
+    };
+    let mut answer = None;
+    egui::Window::new("Confirm save")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.label(question);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    let Some(yes) = answer else {
+        return;
+    };
+    st.confirm = None;
+    if !yes {
+        return;
+    }
+    match kind {
+        SaveKind::Txt => {
+            st.status = match tuning::save() {
+                Ok(()) => {
+                    st.saved = (0..tuning::DEFS.len()).map(tuning::value).collect();
+                    format!("Saved to {}", tuning::FILE)
+                }
+                Err(e) => format!("Save failed: {e}"),
+            };
+        }
+        SaveKind::Rust => {
+            let text = tuning::rust_text();
+            st.status = if text.is_empty() {
+                "Nothing changed".into()
+            } else {
+                ctx.copy_text(text);
+                "Copied rows for the tunables! table".into()
+            };
+        }
+    }
+}
+
+/// Live apply and the buttons that act on the slider values: apply, save, reset, copy.
+fn value_buttons(ui: &mut egui::Ui, st: &mut GenState, now: f32) {
+    let staged = st.draft.iter().flatten().count() + usize::from(st.spec_draft.is_some());
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut st.auto, "Live apply");
+        if !st.auto && staged > 0 {
+            ui.label(
+                egui::RichText::new(format!("{staged} staged"))
+                    .small()
+                    .color(STAGED),
+            );
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Apply").clicked() {
+            for (i, d) in st.draft.iter_mut().enumerate() {
+                if let Some(v) = d.take() {
+                    tuning::set(i, v);
+                }
+            }
+            if let Some(sp) = st.spec_draft.take() {
+                spec::set(sp);
+            }
+            st.pending = Some(now);
+        }
+        if ui.button("Reset").clicked() {
+            for i in st.rows.clone() {
+                if st.auto {
+                    tuning::reset(i);
+                    st.draft[i] = None;
+                } else {
+                    let d = tuning::DEFS[i].default;
+                    st.draft[i] = (d != tuning::value(i)).then_some(d);
+                }
+            }
+            if st.auto {
+                st.pending = Some(now);
+            }
+            st.status = "Generator values back to defaults".into();
+        }
+    });
+    if !st.status.is_empty() {
+        ui.label(
+            egui::RichText::new(&st.status)
+                .italics()
+                .small()
+                .color(egui::Color32::from_gray(180)),
+        );
+    }
+}
+
+/// The theme, crossing and element request as the tuner shows it (staged changes included).
+fn current_spec(st: &GenState) -> spec::MapSpec {
+    st.spec_draft.clone().unwrap_or_else(spec::get)
+}
+
+/// A changed request: live, it is used at once; otherwise it waits for Apply.
+fn stage_spec(st: &mut GenState, s: spec::MapSpec, now: f32) {
+    if st.auto && !st.holding {
+        spec::set(s);
+        st.spec_draft = None;
+        st.pending = Some(now);
+    } else {
+        st.spec_draft = (s != spec::get()).then_some(s);
+    }
+}
+
+/// Narrowest a theme card gets; more cards fit per row as the window widens.
+const CARD_MIN_W: f32 = 170.0;
+/// Space between theme cards.
+const CARD_GAP: f32 = 10.0;
+/// Widest a theme card gets, frame included.
+const CARD_MAX_W: f32 = 300.0;
+/// Height of the text block above a theme card's picture.
+const TEXT_H: f32 = 78.0;
+
+/// Pins the theme while tuning the rest: a grid of equal cards, one per theme with a picture of
+/// it. The number of cards per row follows the window width.
+fn theme_picker(ui: &mut egui::Ui, st: &mut GenState, now: f32) {
+    let mut s = current_spec(st);
     let before = s.clone();
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Theme").strong());
         info(ui, spec::THEME_HELP);
     });
-    ui.horizontal_wrapped(|ui| {
-        if ui.selectable_label(s.theme.is_none(), "Random").clicked() {
-            s.theme = None;
+    ui.add_space(4.0);
+    for i in 0..THEME_NAMES.len() {
+        if st.previews[i].is_none() {
+            let image = theme_picture(i);
+            let tex = ui
+                .ctx()
+                .load_texture(format!("theme{i}"), image, egui::TextureOptions::LINEAR);
+            st.previews[i] = Some((tex, track::theme_blurb(i)));
         }
-        for (i, name) in THEME_NAMES.iter().enumerate() {
-            if ui.selectable_label(s.theme == Some(i), *name).clicked() {
-                s.theme = Some(i);
+    }
+    let avail = ui.available_width();
+    let cols = (((avail + CARD_GAP) / (CARD_MIN_W + CARD_GAP)).floor() as usize).clamp(1, 6);
+    // Every card is the same width, sharing the row.
+    let cell = (((avail - CARD_GAP * (cols - 1) as f32) / cols as f32).floor() - 1.0).min(CARD_MAX_W);
+    let inner = cell.max(100.0);
+    // Index 0 is "Random", then the themes.
+    let all: Vec<usize> = (0..=THEME_NAMES.len()).collect();
+    for row in all.chunks(cols) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = CARD_GAP;
+            for &k in row {
+                let picked;
+                let clicked;
+                if k == 0 {
+                    picked = s.theme.is_none();
+                    clicked = theme_card(
+                        ui,
+                        inner,
+                        picked,
+                        "Random",
+                        "A different theme every map.",
+                        CardArt::Mix(st.previews.iter().flatten().map(|(t, _)| t).collect()),
+                    );
+                    if clicked {
+                        s.theme = None;
+                    }
+                } else {
+                    let i = k - 1;
+                    picked = s.theme == Some(i);
+                    let (tex, blurb) = st.previews[i].as_ref().expect("painted above");
+                    clicked = theme_card(ui, inner, picked, THEME_NAMES[i], blurb, CardArt::Picture(tex));
+                    if clicked {
+                        s.theme = Some(i);
+                    }
+                }
             }
+        });
+        ui.add_space(CARD_GAP);
+    }
+    if s != before {
+        stage_spec(st, s, now);
+    }
+}
+
+/// Real screenshots of each theme in the game (see `screenshots/theme-*.png`), shrunk to card
+/// size and put in the order of `THEME_NAMES`.
+const THEME_PICTURES: [&[u8]; 5] = [
+    include_bytes!("../../screenshots/theme-cards/meadow.png"),
+    include_bytes!("../../screenshots/theme-cards/racetrack.png"),
+    include_bytes!("../../screenshots/theme-cards/desert.png"),
+    include_bytes!("../../screenshots/theme-cards/snow.png"),
+    include_bytes!("../../screenshots/theme-cards/autumn.png"),
+];
+
+/// Picture ratio (height over width) of the theme screenshots.
+const PICTURE_RATIO: f32 = 368.0 / 420.0;
+
+/// Decodes the screenshot of theme `i`; a flat grey picture if it cannot be read.
+fn theme_picture(i: usize) -> egui::ColorImage {
+    let decode = || -> Option<egui::ColorImage> {
+        let decoder = png::Decoder::new(std::io::Cursor::new(THEME_PICTURES[i]));
+        let mut reader = decoder.read_info().ok()?;
+        let mut buf = vec![0; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut buf).ok()?;
+        let size = [info.width as usize, info.height as usize];
+        let bytes = &buf[..info.buffer_size()];
+        match info.color_type {
+            png::ColorType::Rgba => Some(egui::ColorImage::from_rgba_unmultiplied(size, bytes)),
+            png::ColorType::Rgb => Some(egui::ColorImage::from_rgb(size, bytes)),
+            _ => None,
         }
-    });
+    };
+    decode().unwrap_or_else(|| egui::ColorImage::filled([8, 7], egui::Color32::from_gray(60)))
+}
+
+/// What a theme card shows under its text.
+enum CardArt<'a> {
+    /// One theme's picture.
+    Picture(&'a egui::TextureHandle),
+    /// Slices of every theme's picture side by side (the "Random" card).
+    Mix(Vec<&'a egui::TextureHandle>),
+}
+
+/// One theme card: a single button, `width` wide, with the name and a line about the theme above
+/// its picture. All cards share a size. True if clicked.
+fn theme_card(
+    ui: &mut egui::Ui,
+    width: f32,
+    selected: bool,
+    name: &str,
+    blurb: &str,
+    art: CardArt,
+) -> bool {
+    const PAD: f32 = 10.0;
+    const RADIUS: f32 = 8.0;
+    let img = egui::vec2(width - 2.0 * PAD, ((width - 2.0 * PAD) * PICTURE_RATIO).round());
+    let size = egui::vec2(width, PAD + TEXT_H + img.y + PAD);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter_at(rect);
+    let fill = if selected {
+        ACCENT.gamma_multiply(0.22)
+    } else if resp.hovered() {
+        egui::Color32::from_gray(58)
+    } else {
+        egui::Color32::from_gray(40)
+    };
+    painter.rect_filled(rect, RADIUS, fill);
+    let text_color = egui::Color32::from_gray(225);
+    let title = painter.layout_no_wrap(
+        name.to_string(),
+        egui::FontId::proportional(18.0),
+        if selected { ACCENT } else { text_color },
+    );
+    let title_h = title.size().y;
+    painter.galley(rect.min + egui::vec2(PAD, PAD), title, text_color);
+    if selected {
+        painter.text(
+            rect.right_top() + egui::vec2(-PAD, PAD + 2.0),
+            egui::Align2::RIGHT_TOP,
+            "Selected",
+            egui::FontId::proportional(12.0),
+            ACCENT,
+        );
+    }
+    let blurb = painter.layout(
+        blurb.to_string(),
+        egui::FontId::proportional(13.0),
+        egui::Color32::from_gray(165),
+        width - 2.0 * PAD,
+    );
+    painter.galley(
+        rect.min + egui::vec2(PAD, PAD + title_h + 4.0),
+        blurb,
+        text_color,
+    );
+    let pic = egui::Rect::from_min_size(rect.min + egui::vec2(PAD, PAD + TEXT_H), img);
+    match art {
+        CardArt::Picture(t) => {
+            egui::Image::new((t.id(), img))
+                .corner_radius(6.0)
+                .paint_at(ui, pic);
+        }
+        CardArt::Mix(texs) => {
+            let n = texs.len().max(1) as f32;
+            for (k, t) in texs.iter().enumerate() {
+                let (x0, x1) = (k as f32 / n, (k as f32 + 1.0) / n);
+                let slice = egui::Rect::from_min_max(
+                    egui::pos2(pic.left() + pic.width() * x0, pic.top()),
+                    egui::pos2(pic.left() + pic.width() * x1, pic.bottom()),
+                );
+                let uv = egui::Rect::from_min_max(egui::pos2(x0, 0.0), egui::pos2(x1, 1.0));
+                painter.image(t.id(), slice, uv, egui::Color32::WHITE);
+            }
+            painter.rect_stroke(
+                pic,
+                0.0,
+                egui::Stroke::new(1.0, egui::Color32::from_gray(20)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    painter.rect_stroke(
+        rect,
+        RADIUS,
+        if selected {
+            egui::Stroke::new(2.5, ACCENT)
+        } else {
+            egui::Stroke::new(1.0, egui::Color32::from_gray(75))
+        },
+        egui::StrokeKind::Inside,
+    );
+    resp.clicked()
+}
+
+/// Pins the kind of crossing (shown with the other crossing settings).
+fn crossing_picker(ui: &mut egui::Ui, st: &mut GenState, now: f32) {
+    let mut s = current_spec(st);
+    let before = s.clone();
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Crossing").strong());
+        ui.label(egui::RichText::new("Crossing kind").strong());
         info(
             ui,
             "Pins the kind of crossing instead of leaving it to the chances below.",
@@ -429,8 +862,92 @@ fn pickers(ui: &mut egui::Ui, st: &mut GenState, now: f32) {
         }
     });
     if s != before {
-        spec::set(s);
-        st.pending = Some(now);
+        stage_spec(st, s, now);
+    }
+}
+
+/// First tab: what the map on screen got, what is set and what is unsaved, and the sampler.
+fn overview(
+    ui: &mut egui::Ui,
+    st: &mut GenState,
+    groups: &[(&'static str, Vec<usize>)],
+    seed: u64,
+    now: f32,
+) {
+    this_map(ui);
+    card_frame().show(ui, |ui| {
+        ui.label(egui::RichText::new("Settings").strong());
+        let sp = current_spec(st);
+        let cross = sp.cross.label();
+        let theme = sp.theme.map_or("Random", |t| spec::THEME_NAMES[t]);
+        let pinned = sp.counts.iter().flatten().count();
+        ui.label(small(format!(
+            "Seed {seed}   Theme: {theme}   Crossing: {cross}   Pinned elements: {pinned}"
+        )));
+        ui.add_space(2.0);
+        for (name, rows) in groups {
+            let changed = rows.iter().filter(|&&i| tuning::changed(i)).count();
+            let unsaved = rows
+                .iter()
+                .filter(|&&i| st.draft[i].is_some() || tuning::value(i) != st.saved[i])
+                .count();
+            let mut line = format!("{name}: {changed} of {} changed", rows.len());
+            if unsaved > 0 {
+                line.push_str(&format!(", {unsaved} unsaved"));
+            }
+            let color = if unsaved > 0 {
+                WARN
+            } else if changed > 0 {
+                OK
+            } else {
+                egui::Color32::from_gray(160)
+            };
+            ui.label(egui::RichText::new(line).small().color(color));
+        }
+        if st.spec_draft.is_some() {
+            ui.label(
+                egui::RichText::new("Theme, crossing or element changes waiting for Apply")
+                    .small()
+                    .color(STAGED),
+            );
+        }
+    });
+    ui.add_space(4.0);
+    sampler(ui, st, seed, now);
+}
+
+/// Asks for a number of each road element (straights, corners, hairpins, ...). The generator
+/// tries many loops and keeps the closest, so a count is a best effort; "This map" in the Stats
+/// tab shows what it really got.
+fn elements_tab(ui: &mut egui::Ui, st: &mut GenState, now: f32) {
+    let names = track::element_names();
+    let mut s = current_spec(st);
+    let before = s.clone();
+    ui.label(small(
+        "Tick an element to ask for an exact count; unticked ones are left to chance. Best effort: the closest of many loops is kept.",
+    ));
+    ui.add_space(4.0);
+    let last = spec::last_counts();
+    for (e, name) in names.iter().enumerate() {
+        let mut wanted = s.count(e);
+        let mut on = wanted.is_some();
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut on, *name).changed() {
+                wanted = on.then(|| last.get(e).copied().unwrap_or(0));
+            }
+            if let Some(n) = wanted.as_mut() {
+                ui.add(egui::Slider::new(n, 0..=20));
+            }
+            info(ui, spec::element_help(name));
+        });
+        s.set_count(e, wanted);
+    }
+    ui.add_space(4.0);
+    if ui.button("Clear all").clicked() {
+        s.counts.clear();
+    }
+    if s != before {
+        stage_spec(st, s, now);
     }
 }
 
@@ -504,43 +1021,110 @@ fn sampler(ui: &mut egui::Ui, st: &mut GenState, seed: u64, now: f32) {
     });
 }
 
-/// The sliders, one collapsing section per group (the part of the group name after the root).
-fn sliders(ui: &mut egui::Ui, st: &mut GenState) {
+/// The sliders of one group (rules as checkboxes).
+fn sliders(ui: &mut egui::Ui, st: &mut GenState, rows: &[usize]) {
     let live = st.auto;
-    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
-    for &i in &st.rows {
-        let g = tuning::DEFS[i]
-            .group
-            .strip_prefix(bench::MAPGEN_GROUP)
-            .map_or("", |g| g.trim_start_matches('/'));
-        match groups.iter_mut().find(|(name, _)| *name == g) {
-            Some((_, rows)) => rows.push(i),
-            None => groups.push((g, vec![i])),
+    for (k, &i) in rows.iter().enumerate() {
+        // The "max" row of a pair is drawn together with its "min" row.
+        if rows[..k].iter().any(|&p| pair_of(p) == Some(i)) {
+            continue;
+        }
+        if let Some(hi) = pair_of(i) {
+            range_row(ui, st, i, hi);
+        } else if is_rule(i) {
+            let mut on = tuning::on(st.draft[i].unwrap_or_else(|| tuning::value(i)));
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut on, tuning::DEFS[i].label).changed() {
+                    put(st, i, if on { 1.0 } else { 0.0 });
+                }
+                info(ui, tuning::help(tuning::DEFS[i].name));
+            });
+        } else if let Some(v) = row(ui, i, &mut st.draft[i], live) {
+            put(st, i, v);
         }
     }
-    for (name, rows) in groups {
-        let changed = rows.iter().any(|&i| tuning::changed(i));
-        let mut title = egui::RichText::new(if name.is_empty() { "General" } else { name }).strong();
-        if changed {
-            title = title.color(OK);
-        }
-        egui::CollapsingHeader::new(title)
-            .default_open(false)
-            .show(ui, |ui| {
-                for i in rows {
-                    if is_rule(i) {
-                        let mut on = tuning::on(st.draft[i].unwrap_or_else(|| tuning::value(i)));
-                        ui.horizontal(|ui| {
-                            if ui.checkbox(&mut on, tuning::DEFS[i].label).changed() {
-                                put(st, i, if on { 1.0 } else { 0.0 });
-                            }
-                            info(ui, tuning::help(tuning::DEFS[i].name));
-                        });
-                    } else if let Some(v) = row(ui, i, &mut st.draft[i], live) {
-                        put(st, i, v);
+}
+
+/// For a `..._min` row, the `..._max` row that goes with it (they share one range slider).
+fn pair_of(i: usize) -> Option<usize> {
+    let stem = tuning::DEFS[i].name.strip_suffix("_min")?;
+    let hi = format!("{stem}_max");
+    tuning::DEFS.iter().position(|d| d.name == hi)
+}
+
+/// One slider with two handles for a least/most pair.
+fn range_row(ui: &mut egui::Ui, st: &mut GenState, lo_i: usize, hi_i: usize) {
+    let (dl, dh) = (&tuning::DEFS[lo_i], &tuning::DEFS[hi_i]);
+    let lo = st.draft[lo_i].unwrap_or_else(|| tuning::value(lo_i));
+    let hi = st.draft[hi_i].unwrap_or_else(|| tuning::value(hi_i));
+    let (min, max) = (dl.min.min(dh.min), dl.max.max(dh.max));
+    let staged = st.draft[lo_i].is_some() || st.draft[hi_i].is_some();
+    let changed = tuning::changed(lo_i) || tuning::changed(hi_i);
+    let (mut new_lo, mut new_hi) = (None, None);
+    card_frame().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            if staged || changed {
+                ui.label(egui::RichText::new("•").color(if staged { STAGED } else { OK }));
+            }
+            let title = dl.label.trim_end_matches(", least").trim_end_matches(" least");
+            ui.label(egui::RichText::new(title).strong().color(WARN));
+            info(
+                ui,
+                &format!("{} {}", tuning::help(dl.name), tuning::help(dh.name)),
+            );
+        });
+        ui.horizontal(|ui| {
+            if ui.small_button("R").clicked() {
+                new_lo = Some(dl.default);
+                new_hi = Some(dh.default);
+            }
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(260.0, 24.0), egui::Sense::click_and_drag());
+            let (left, width) = (rect.left() + 9.0, rect.width() - 18.0);
+            let x_of = |v: f32| left + (v - min) / (max - min).max(1e-6) * width;
+            let id = resp.id;
+            if resp.drag_started() || resp.clicked() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    let hi_nearer = (p.x - x_of(hi)).abs() < (p.x - x_of(lo)).abs()
+                        || (p.x >= x_of(hi) && lo == hi);
+                    ui.memory_mut(|m| m.data.insert_temp(id, hi_nearer));
+                }
+            }
+            if resp.dragged() || resp.clicked() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    let v = ((p.x - left) / width * (max - min) + min)
+                        .round()
+                        .clamp(min, max);
+                    let hi_handle = ui.memory(|m| m.data.get_temp::<bool>(id)).unwrap_or(false);
+                    if hi_handle {
+                        new_hi = Some(v.max(lo));
+                    } else {
+                        new_lo = Some(v.min(hi));
                     }
                 }
-            });
+            }
+            let y = rect.center().y;
+            let p = ui.painter();
+            p.line_segment(
+                [egui::pos2(left, y), egui::pos2(left + width, y)],
+                egui::Stroke::new(4.0, egui::Color32::from_gray(70)),
+            );
+            p.line_segment(
+                [egui::pos2(x_of(lo), y), egui::pos2(x_of(hi), y)],
+                egui::Stroke::new(4.0, ACCENT),
+            );
+            for v in [lo, hi] {
+                p.circle_filled(egui::pos2(x_of(v), y), 8.0, egui::Color32::from_gray(230));
+            }
+            ui.monospace(format!("{} – {}", lo.round(), hi.round()));
+        });
+    });
+    ui.add_space(4.0);
+    if let Some(v) = new_lo {
+        put(st, lo_i, v);
+    }
+    if let Some(v) = new_hi {
+        put(st, hi_i, v);
     }
 }
 

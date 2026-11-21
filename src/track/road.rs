@@ -964,7 +964,7 @@ pub(super) fn build_road(
         order.swap(k, rand::gen_range(0, k + 1));
     }
     // A chain: lumps this many samples apart, each one's lip landing before the next slope.
-    const CHAIN_GAP: usize = 14;
+    let chain_gap = crate::tuning::count(crate::tuning::gen_lump_gap()).max(1);
     // Rally fields: links this far apart, each holding three mounds `FIELD_STAGGER` apart.
     const FIELD_GAP: usize = 30;
     const FIELD_STAGGER: usize = 10;
@@ -991,7 +991,7 @@ pub(super) fn build_road(
     let mut fields: Vec<bool> = vec![];
 
     for i in order {
-        if starts.iter().any(|&s| sample_gap(i, s) <= 3 * CHAIN_GAP) || !straight_run(i, 4) {
+        if starts.iter().any(|&s| sample_gap(i, s) <= 3 * chain_gap) || !straight_run(i, 4) {
             continue;
         }
         if starts.len() >= start_limit || chains.len() >= chain_cap {
@@ -999,7 +999,7 @@ pub(super) fn build_road(
         }
         // Mud roads get slightly fewer mounds than dirt, in shorter chains.
         let muddy = parts[part[i]].surface == Surface::Mud;
-        if muddy && rand::gen_range(0.0f32, 1.0) < 0.35 {
+        if muddy && crate::tuning::chance(crate::tuning::gen_mud_lump_skip()) {
             continue;
         }
         starts.push(i);
@@ -1009,17 +1009,17 @@ pub(super) fn build_road(
         // Some dirt stretches are a proper rally field: a long run of mounds across the whole
         // width of the road, not just down its middle.
         let is_field = !muddy
-            && rand::gen_range(0.0f32, 1.0) < 0.6
+            && crate::tuning::chance(crate::tuning::gen_field_chance())
             && straight_run(i, 8)
             && fields.iter().filter(|&&f| f).count() < field_cap;
         fields.push(is_field);
-        let gap = if is_field { FIELD_GAP } else { CHAIN_GAP };
+        let gap = if is_field { FIELD_GAP } else { chain_gap };
         let links = if is_field {
             rand::gen_range(2, 4) // 2..=3 more
         } else if muddy {
             rand::gen_range(0, 3) // 0..=2 more
         } else {
-            rand::gen_range(1, 4) // 1..=3 more lumps after the first
+            crate::tuning::draw(crate::tuning::gen_lump_links_min(), crate::tuning::gen_lump_links_max()) // more lumps after the first
         };
         for j in 1..=links {
             let k = (i + j * gap) % n;
@@ -1052,7 +1052,7 @@ pub(super) fn build_road(
             pool[rand::gen_range(0, pool.len())]
         };
         let chain = &chains[c];
-        let span = ((chain.len() - 1) * if fields[c] { FIELD_GAP } else { CHAIN_GAP }) as f32;
+        let span = ((chain.len() - 1) * if fields[c] { FIELD_GAP } else { chain_gap }) as f32;
         wide_span = Some((
             (chain[0].0 as f32 + span / 2.0) % n as f32,
             span / 2.0 + 6.0,
@@ -1248,7 +1248,9 @@ pub(super) fn build_road(
         if !(unpaved(i) && unpaved((i + 12) % n) && unpaved((i + n - 12) % n)) {
             continue;
         }
-        if starts.iter().any(|&s| gap(i, s) < 24) || centres.iter().any(|&c| gap(i, c) < 28) {
+        if starts.iter().any(|&s| gap(i, s) < crate::tuning::count(crate::tuning::gen_puddle_lump_gap()))
+            || centres.iter().any(|&c| gap(i, c) < crate::tuning::count(crate::tuning::gen_puddle_gap()))
+        {
             continue;
         }
         let ry = (rand::gen_range(14.0f32, 20.0) * crate::tuning::puddle_size()).min(hw[i] * 0.5);
@@ -1307,7 +1309,7 @@ pub(super) fn build_road(
             firm: 0.0,
             kind,
             // Most puddles are just a film (no real depth); only a few are deep, and not very.
-            depth: ((if rand::gen_range(0, 10) < 7 {
+            depth: ((if !crate::tuning::chance(crate::tuning::gen_puddle_deep()) {
                 rand::gen_range(0.0f32, 0.08)
             } else {
                 0.15 + 0.6 * rand::gen_range(0.0f32, 1.0).powi(2)
@@ -1359,9 +1361,9 @@ pub(super) fn build_road(
         if !(loose(i) && loose((i + 14) % n) && loose((i + n - 14) % n)) {
             continue;
         }
-        if starts.iter().any(|&s| gap(i, s) < 28)
+        if starts.iter().any(|&s| gap(i, s) < crate::tuning::count(crate::tuning::gen_mud_lump_gap()))
             || centres.iter().any(|&c| gap(i, c) < 24)
-            || mud.iter().any(|m| m.c.distance(pos[i]) < 90.0)
+            || mud.iter().any(|m| m.c.distance(pos[i]) < crate::tuning::gen_mud_gap())
         {
             continue;
         }
@@ -1423,7 +1425,8 @@ pub(super) fn build_road(
     //        only, clear of crossings, puddles, mud and lumps; eased in and out at the ends.
     let mut rolling = vec![false; n];
     {
-        const MARGIN: usize = 6;
+        let margin = crate::tuning::count(crate::tuning::gen_roll_margin());
+        let clear = crate::tuning::gen_clearance();
         let mut sites = 0;
         for _ in 0..if all_tar {
             0
@@ -1439,19 +1442,19 @@ pub(super) fn build_road(
                 continue;
             }
             let dirt = matches!(parts[part[i]].surface, Surface::Dirt | Surface::SnowDirt);
-            if !dirt && rand::gen_range(0.0f32, 1.0) < 0.5 {
+            if !dirt && crate::tuning::chance(crate::tuning::gen_roll_skip()) {
                 continue;
             }
-            let mounds = rand::gen_range(3, 7);
+            let mounds = crate::tuning::draw(crate::tuning::gen_roll_mounds_min(), crate::tuning::gen_roll_mounds_max()).max(1);
             let wave = ((rand::gen_range(14usize, 25) as f32 * crate::tuning::rolling_length())
                 .round() as usize)
                 .max(4); // samples per mound (112..200 px)
-            let amp = rand::gen_range(6.0f32, 15.0)
-                * if dirt { 1.3 } else { 1.0 }
+            let amp = crate::tuning::between(crate::tuning::gen_roll_amp_min(), crate::tuning::gen_roll_amp_max())
+                * if dirt { crate::tuning::gen_roll_dirt_scale() / 100.0 } else { 1.0 }
                 * crate::tuning::rolling_height();
             let len = mounds * wave;
-            let ok = (0..=len + 2 * MARGIN).all(|j| {
-                let k = (i + n + j - MARGIN) % n;
+            let ok = (0..=len + 2 * margin).all(|j| {
+                let k = (i + n + j - margin) % n;
                 part[k] != 0
                     && unpaved(k)
                     && !rolling[k]
@@ -1465,10 +1468,10 @@ pub(super) fn build_road(
                     && puddles
                         .iter()
                         .chain(mud.iter())
-                        .all(|u| pos[k].distance(u.c) > u.rx.max(u.ry) + 24.0)
+                        .all(|u| pos[k].distance(u.c) > u.rx.max(u.ry) + clear)
                     && lumps
                         .iter()
-                        .all(|l| pos[k].distance(l.c) > l.len + l.hw + 24.0)
+                        .all(|l| pos[k].distance(l.c) > l.len + l.hw + clear)
             });
             if !ok {
                 continue;
@@ -1483,8 +1486,8 @@ pub(super) fn build_road(
                 h[k] += amp * window * mound;
             }
             // Keep a margin so other features do not butt up against the ends.
-            for j in 0..=len + 2 * MARGIN {
-                rolling[(i + n + j - MARGIN) % n] = true;
+            for j in 0..=len + 2 * margin {
+                rolling[(i + n + j - margin) % n] = true;
             }
         }
     }
@@ -1494,10 +1497,20 @@ pub(super) fn build_road(
     //        leave the ground at the lip. Kept clear of crossings, puddles, mud and lumps.
     let mut crest = vec![false; n];
     {
-        const MARGIN: usize = 6;
+        let margin = crate::tuning::count(crate::tuning::gen_ramp_runway());
+        let min_gap = crate::tuning::count(crate::tuning::gen_ramp_gap());
+        let horizontal = crate::tuning::on(crate::tuning::gen_rule_ramps_horizontal());
+        let on_tarmac = crate::tuning::on(crate::tuning::gen_rule_ramps_tarmac());
+        // With the rule off the clearance is hugely negative, so nothing is ever "too close".
+        let clear = if crate::tuning::on(crate::tuning::gen_rule_ramps_clear()) {
+            crate::tuning::gen_clearance()
+        } else {
+            f32::MIN / 4.0
+        };
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         let mut sites: Vec<usize> = vec![];
         // Never on a tarmac circuit, and never on a paved stretch of a mixed one.
-        for _ in 0..if all_tar {
+        for _ in 0..if all_tar && !on_tarmac {
             0
         } else {
             2000usize.max(cap(spec::RAMPS, crate::tuning::count(crate::tuning::gen_ramps())).saturating_mul(285))
@@ -1508,30 +1521,30 @@ pub(super) fn build_road(
             let i = rand::gen_range(0, n);
             let d0 = dir(i);
             // Horizontal straights only (running across the screen, so seen from the side).
-            if d0.x.abs() < 0.995 || sites.iter().any(|&s| sample_gap(i, s) < 90) {
+            if (horizontal && d0.x.abs() < 0.995) || sites.iter().any(|&s| sample_gap(i, s) < min_gap) {
                 continue;
             }
             // Small kickers to big ones: the bigger, the longer the climb (96..208 px, 12..40 high).
             // Dirt roads get them most: more of them, and mostly big.
             let dirt = matches!(parts[part[i]].surface, Surface::Dirt | Surface::SnowDirt);
-            if !dirt && rand::gen_range(0.0f32, 1.0) < 0.6 {
+            if !dirt && crate::tuning::chance(crate::tuning::gen_ramp_skip()) {
                 continue;
             }
             let size = rand::gen_range(0.0f32, 1.0);
             let (size, scale) = if dirt {
-                (size.sqrt(), 1.35)
+                (size.sqrt(), crate::tuning::gen_ramp_dirt_scale() / 100.0)
             } else {
                 (size, 1.0)
             };
-            let up = ((12.0 + size * 14.0) * scale).round() as usize;
-            let down = ((6.0 + size * 4.0) * scale).round() as usize;
-            let hill = (12.0 + size * 28.0) * scale * crate::tuning::crest_height();
+            let up = (lerp(crate::tuning::gen_ramp_climb_min(), crate::tuning::gen_ramp_climb_max(), size) * scale).round() as usize;
+            let down = (lerp(crate::tuning::gen_ramp_drop_min(), crate::tuning::gen_ramp_drop_max(), size) * scale).round() as usize;
+            let hill = lerp(crate::tuning::gen_ramp_height_min(), crate::tuning::gen_ramp_height_max(), size) * scale * crate::tuning::crest_height();
             // A level, rounded-off top between the climb and the drop (64..160 px).
-            let top = ((8.0 + size * 12.0) * scale).round() as usize;
-            let ok = (0..=up + top + down + 2 * MARGIN).all(|j| {
-                let k = (i + n + j - MARGIN) % n;
+            let top = (lerp(crate::tuning::gen_ramp_top_min(), crate::tuning::gen_ramp_top_max(), size) * scale).round() as usize;
+            let ok = (0..=up + top + down + 2 * margin).all(|j| {
+                let k = (i + n + j - margin) % n;
                 part[k] != 0
-                    && unpaved(k)
+                    && (on_tarmac || unpaved(k))
                     && !rolling[k]
                     && !by_crossing(k)
                     && !gap[k]
@@ -1543,10 +1556,10 @@ pub(super) fn build_road(
                     && puddles
                         .iter()
                         .chain(mud.iter())
-                        .all(|u| pos[k].distance(u.c) > u.rx.max(u.ry) + 24.0)
+                        .all(|u| pos[k].distance(u.c) > u.rx.max(u.ry) + clear)
                     && lumps
                         .iter()
-                        .all(|l| pos[k].distance(l.c) > l.len + l.hw + 24.0)
+                        .all(|l| pos[k].distance(l.c) > l.len + l.hw + clear)
             });
             if !ok {
                 continue;

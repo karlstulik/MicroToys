@@ -122,15 +122,15 @@ tunables! {
     rock_size, "Loose rock size", "Loose rocks", 1.0, 0.4, 3.0, true;
     boulder_size, "Boulder size", "Boulders", 1.0, 0.5, 2.0, true;
     patch_size, "Patch size", "Patches", 1.0, 0.4, 2.5, true;
-    gen_rule_crossings, "Maps may cross themselves", "Map generator/Rules", 1.0, 0.0, 1.0, true;
-    gen_rule_shapes, "Big road shapes", "Map generator/Rules", 1.0, 0.0, 1.0, true;
-    gen_rule_zigzag, "Zigzag climbs", "Map generator/Rules", 1.0, 0.0, 1.0, true;
-    gen_rule_min_length, "Skip short loops", "Map generator/Rules", 1.0, 0.0, 1.0, true;
-    gen_rule_sections, "Surface changes", "Map generator/Rules", 1.0, 0.0, 1.0, true;
-    gen_rule_sand_limit, "Keep sand sections short", "Map generator/Rules", 1.0, 0.0, 1.0, true;
-    gen_rule_snow, "Snowy surfaces on snow maps", "Map generator/Rules", 1.0, 0.0, 1.0, true;
-    gen_rule_paved_start, "Start and finish are tarmac", "Map generator/Rules", 1.0, 0.0, 1.0, true;
-    gen_rule_crossing_dirt, "Crossing ground is dirt", "Map generator/Rules", 1.0, 0.0, 1.0, true;
+    gen_rule_crossings, "Maps may cross themselves", "Map generator/Crossings", 1.0, 0.0, 1.0, true;
+    gen_rule_shapes, "Big road shapes", "Map generator/Loop", 1.0, 0.0, 1.0, true;
+    gen_rule_zigzag, "Zigzag climbs", "Map generator/Loop", 1.0, 0.0, 1.0, true;
+    gen_rule_min_length, "Skip short loops", "Map generator/Loop", 1.0, 0.0, 1.0, true;
+    gen_rule_sections, "Surface changes", "Map generator/Surfaces", 1.0, 0.0, 1.0, true;
+    gen_rule_sand_limit, "Keep sand sections short", "Map generator/Surfaces", 1.0, 0.0, 1.0, true;
+    gen_rule_snow, "Snowy surfaces on snow maps", "Map generator/Surfaces", 1.0, 0.0, 1.0, true;
+    gen_rule_paved_start, "Start and finish are tarmac", "Map generator/Surfaces", 1.0, 0.0, 1.0, true;
+    gen_rule_crossing_dirt, "Crossing ground is dirt", "Map generator/Crossings", 1.0, 0.0, 1.0, true;
     gen_fig8_paved, "Figure-8 chance, tarmac (%)", "Map generator/Crossings", 50.0, 0.0, 100.0, true;
     gen_fig8_other, "Figure-8 chance, other themes (%)", "Map generator/Crossings", 20.0, 0.0, 100.0, true;
     gen_cross_jump, "Jump share of crossings (%)", "Map generator/Crossings", 30.0, 0.0, 100.0, true;
@@ -174,6 +174,39 @@ tunables! {
     gen_ramps, "Road ramp limit", "Map generator/Road", 7.0, 0.0, 30.0, true;
     gen_stones, "Stone limit", "Map generator/Road", 80.0, 0.0, 300.0, true;
     gen_lump_starts, "Dirt lump chain start limit", "Map generator/Road", 40.0, 0.0, 60.0, true;
+    gen_rule_ramps_horizontal, "Ramps only on straights across the screen", "Map generator/Ramps", 1.0, 0.0, 1.0, true;
+    gen_rule_ramps_tarmac, "Ramps allowed on tarmac", "Map generator/Ramps", 0.0, 0.0, 1.0, true;
+    gen_rule_ramps_clear, "Keep ramps clear of puddles, mud and lumps", "Map generator/Ramps", 1.0, 0.0, 1.0, true;
+    gen_ramp_gap, "Space between ramps (samples)", "Map generator/Ramps", 90.0, 10.0, 300.0, true;
+    gen_ramp_runway, "Level runway either side (samples)", "Map generator/Ramps", 6.0, 0.0, 20.0, true;
+    gen_ramp_skip, "Chance a non-dirt ramp is dropped (%)", "Map generator/Ramps", 60.0, 0.0, 100.0, true;
+    gen_ramp_dirt_scale, "Dirt ramp size (%)", "Map generator/Ramps", 135.0, 50.0, 250.0, true;
+    gen_ramp_climb_min, "Climb length, least (samples)", "Map generator/Ramps", 12.0, 4.0, 60.0, true;
+    gen_ramp_climb_max, "Climb length, most (samples)", "Map generator/Ramps", 26.0, 4.0, 60.0, true;
+    gen_ramp_height_min, "Height, least (px)", "Map generator/Ramps", 12.0, 2.0, 100.0, true;
+    gen_ramp_height_max, "Height, most (px)", "Map generator/Ramps", 40.0, 2.0, 100.0, true;
+    gen_ramp_top_min, "Level top, least (samples)", "Map generator/Ramps", 8.0, 0.0, 40.0, true;
+    gen_ramp_top_max, "Level top, most (samples)", "Map generator/Ramps", 20.0, 0.0, 40.0, true;
+    gen_ramp_drop_min, "Drop length, least (samples)", "Map generator/Ramps", 6.0, 2.0, 30.0, true;
+    gen_ramp_drop_max, "Drop length, most (samples)", "Map generator/Ramps", 10.0, 2.0, 30.0, true;
+    gen_clearance, "Clearance round puddles, mud, lumps (px)", "Map generator/Ramps", 24.0, 0.0, 100.0, true;
+    gen_roll_mounds_min, "Rolling mounds, least", "Map generator/Humps", 3.0, 1.0, 12.0, true;
+    gen_roll_mounds_max, "Rolling mounds, most", "Map generator/Humps", 6.0, 1.0, 12.0, true;
+    gen_roll_amp_min, "Rolling mound height, least (px)", "Map generator/Humps", 6.0, 1.0, 40.0, true;
+    gen_roll_amp_max, "Rolling mound height, most (px)", "Map generator/Humps", 15.0, 1.0, 40.0, true;
+    gen_roll_skip, "Chance a non-dirt rolling stretch is dropped (%)", "Map generator/Humps", 50.0, 0.0, 100.0, true;
+    gen_roll_dirt_scale, "Dirt rolling height (%)", "Map generator/Humps", 130.0, 50.0, 250.0, true;
+    gen_roll_margin, "Rolling stretch margin (samples)", "Map generator/Humps", 6.0, 0.0, 20.0, true;
+    gen_lump_gap, "Lump chain spacing (samples)", "Map generator/Humps", 14.0, 6.0, 40.0, true;
+    gen_lump_links_min, "Lumps after the first, least", "Map generator/Humps", 1.0, 0.0, 6.0, true;
+    gen_lump_links_max, "Lumps after the first, most", "Map generator/Humps", 3.0, 0.0, 6.0, true;
+    gen_mud_lump_skip, "Chance a mud-road lump is dropped (%)", "Map generator/Humps", 35.0, 0.0, 100.0, true;
+    gen_field_chance, "Rally field chance (%)", "Map generator/Humps", 60.0, 0.0, 100.0, true;
+    gen_puddle_gap, "Space between puddles (samples)", "Map generator/Pools", 28.0, 4.0, 100.0, true;
+    gen_puddle_lump_gap, "Puddle distance from lumps (samples)", "Map generator/Pools", 24.0, 0.0, 80.0, true;
+    gen_puddle_deep, "Deep puddle chance (%)", "Map generator/Pools", 30.0, 0.0, 100.0, true;
+    gen_mud_gap, "Space between mud patches (px)", "Map generator/Pools", 90.0, 20.0, 400.0, true;
+    gen_mud_lump_gap, "Mud distance from lumps (samples)", "Map generator/Pools", 28.0, 0.0, 80.0, true;
     air_g, "Gravity in the air", "Car", 420.0, 100.0, 1200.0, false;
     fall_mult, "Extra gravity falling", "Car", 1.9, 1.0, 4.0, false;
     tyre_grip, "Tyre grip", "Car", 700.0, 200.0, 1600.0, false;
@@ -299,6 +332,39 @@ pub fn help(name: &str) -> &'static str {
         "gen_ramps" => "Most gradual-climb road ramps (crests).",
         "gen_stones" => "Most stones lying on the road.",
         "gen_lump_starts" => "Most places a dirt lump chain may start from.",
+        "gen_rule_ramps_horizontal" => "On: road ramps only go on straights that run left or right, so they are seen from the side. Off: any straight direction.",
+        "gen_rule_ramps_tarmac" => "On: road ramps may also go on paved stretches and tarmac maps. Off: loose surfaces only.",
+        "gen_rule_ramps_clear" => "On: a ramp is only placed with free space round it. Off: ramps may sit on top of puddles, mud and lumps.",
+        "gen_ramp_gap" => "Least distance, in road samples (about 1 px each), between two road ramps.",
+        "gen_ramp_runway" => "Plain straight road needed before and after a ramp, with nothing else on it.",
+        "gen_ramp_skip" => "Chance (%) that a ramp candidate on a surface other than dirt is thrown away, so dirt gets most ramps.",
+        "gen_ramp_dirt_scale" => "Size of ramps on dirt, as a percentage of the usual size. Dirt ramps are also always big-leaning.",
+        "gen_ramp_climb_min" => "Shortest rising slope of a road ramp, for the smallest kicker.",
+        "gen_ramp_climb_max" => "Longest rising slope of a road ramp, for the biggest one.",
+        "gen_ramp_height_min" => "Height of the smallest road ramp (times Crest jump height).",
+        "gen_ramp_height_max" => "Height of the biggest road ramp (times Crest jump height).",
+        "gen_ramp_top_min" => "Shortest flat top between the climb and the drop.",
+        "gen_ramp_top_max" => "Longest flat top between the climb and the drop.",
+        "gen_ramp_drop_min" => "Shortest abrupt drop after the top of a ramp.",
+        "gen_ramp_drop_max" => "Longest drop after the top of a ramp.",
+        "gen_clearance" => "How far ramps and rolling stretches keep from puddles, mud patches and dirt lumps.",
+        "gen_roll_mounds_min" => "Fewest rounded mounds in a rolling stretch.",
+        "gen_roll_mounds_max" => "Most rounded mounds in a rolling stretch.",
+        "gen_roll_amp_min" => "Lowest mound height in a rolling stretch (times Rolling height).",
+        "gen_roll_amp_max" => "Highest mound height in a rolling stretch (times Rolling height).",
+        "gen_roll_skip" => "Chance (%) that a rolling stretch candidate on a surface other than dirt is thrown away.",
+        "gen_roll_dirt_scale" => "Height of rolling stretches on dirt, as a percentage of the usual.",
+        "gen_roll_margin" => "Plain road kept clear before and after a rolling stretch.",
+        "gen_lump_gap" => "Distance between the lumps of a chain. Also keeps chain starts apart (three times this).",
+        "gen_lump_links_min" => "Fewest extra lumps after the first in a dirt chain.",
+        "gen_lump_links_max" => "Most extra lumps after the first in a dirt chain.",
+        "gen_mud_lump_skip" => "Chance (%) that a lump chain start on a mud road is thrown away, so mud gets fewer lumps than dirt.",
+        "gen_field_chance" => "Chance (%) that a dirt lump chain is a rally field, with mounds across the whole road width.",
+        "gen_puddle_gap" => "Least distance between two puddles.",
+        "gen_puddle_lump_gap" => "Least distance between a puddle and a lump chain.",
+        "gen_puddle_deep" => "Chance (%) that a puddle is deep rather than a thin film.",
+        "gen_mud_gap" => "Least distance between two mud patches.",
+        "gen_mud_lump_gap" => "Least distance between a mud patch and a lump chain.",
         _ => "",
     }
 }
@@ -318,6 +384,12 @@ pub fn draw(lo: f32, hi: f32) -> usize {
     let (a, b) = (count(lo), count(hi));
     let (a, b) = (a.min(b), a.max(b));
     crate::gfx::rng::gen_range(a, b + 1)
+}
+
+/// Random number between two slider values (swapped if the wrong way round).
+pub fn between(lo: f32, hi: f32) -> f32 {
+    let (a, b) = (lo.min(hi), lo.max(hi));
+    a + (b - a) * crate::gfx::rng::gen_range(0.0f32, 1.0)
 }
 
 /// True with a chance of `pct` percent.

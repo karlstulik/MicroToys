@@ -783,12 +783,7 @@ pub(super) fn row(ui: &mut egui::Ui, i: usize, draft: &mut Option<f32>, live: bo
         });
         ui.horizontal(|ui| {
             if ui.small_button("R").clicked() {
-                tuning::reset(i);
-                if live {
-                    new = Some(tuning::value(i));
-                } else {
-                    *draft = None;
-                }
+                new = Some(d.default);
             }
             if ui.button("−").clicked() {
                 new = Some(v - step);

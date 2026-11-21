@@ -1269,33 +1269,8 @@ impl Game {
         } else {
             RIVALS.len()
         };
-        for (i, &(_, _, personality)) in RIVALS.iter().enumerate().take(rivals) {
-            // Every rival drives a stock car, exactly as the player's starts out: only how well
-            // they drive changes. In a career that follows the cup; quick play follows the chosen
-            // difficulty and still toughens up a little each race.
-            let skill = match (self.mode, self.career.active) {
-                // The menu demo shows everyone driving as well as they can.
-                _ if self.menu.is_some() => 1.0,
-                (Mode::Career, Some(cup)) => career::rival_skill(cup, self.career.race, i),
-                _ => {
-                    let base = [0.0, 0.5, 0.9][self.difficulty.min(2)];
-                    (base + 0.03 * self.race_no as f32 + 0.03 * i as f32).min(1.0)
-                }
-            };
-            let paint = rival_paints[i];
-            let mut rival = Car::new(slot(i), angle, PAINTS[paint].1, false);
-            rival.stripe = RIVAL_STRIPES[i];
-            rival.stripe_color = PAINTS[contrast_paint(paint)].1;
-            rival.logo = RIVAL_LOGOS[i];
-            rival.logo_color = rival.stripe_color;
-            // The menu demo has no ramming: the madman drives a tidy race like everyone else.
-            rival.personality = if self.menu.is_some() && personality == Personality::Madman {
-                Personality::Hurricane
-            } else {
-                personality
-            };
-            rival.skill = skill;
-            rival.kind = other_kinds[i % other_kinds.len()];
+        for i in 0..rivals {
+            let rival = self.rival_car(i, angle, slot(i), rival_paints[i], &other_kinds);
             self.cars.push(rival);
         }
         self.next_place = 1;
@@ -1305,6 +1280,77 @@ impl Game {
         } else {
             State::Countdown(3.0)
         };
+    }
+
+    /// Rival `i` of the grid: its look, personality and skill (stock car, as the player's starts).
+    fn rival_car(&self, i: usize, angle: f32, pos: Vec2, paint: usize, other_kinds: &[usize]) -> Car {
+        let personality = RIVALS[i].2;
+        // Every rival drives a stock car, exactly as the player's starts out: only how well
+        // they drive changes. In a career that follows the cup; quick play follows the chosen
+        // difficulty and still toughens up a little each race.
+        let skill = match (self.mode, self.career.active) {
+            // The menu demo shows everyone driving as well as they can.
+            _ if self.menu.is_some() => 1.0,
+            (Mode::Career, Some(cup)) => career::rival_skill(cup, self.career.race, i),
+            _ => {
+                let base = [0.0, 0.5, 0.9][self.difficulty.min(2)];
+                (base + 0.03 * self.race_no as f32 + 0.03 * i as f32).min(1.0)
+            }
+        };
+                let mut rival = Car::new(pos, angle, PAINTS[paint].1, false);
+        rival.stripe = RIVAL_STRIPES[i];
+        rival.stripe_color = PAINTS[contrast_paint(paint)].1;
+        rival.logo = RIVAL_LOGOS[i];
+        rival.logo_color = rival.stripe_color;
+        // The menu demo has no ramming: the madman drives a tidy race like everyone else.
+        rival.personality = if self.menu.is_some() && personality == Personality::Madman {
+            Personality::Hurricane
+        } else {
+            personality
+        };
+        rival.skill = skill;
+        rival.kind = other_kinds[i % other_kinds.len()];
+        rival
+    }
+
+    /// Feature tuner: takes every car off the map (and out of the rebuilt maps to come).
+    #[cfg(feature = "bench")]
+    pub fn clear_solo_cars(&mut self) {
+        self.cars.clear();
+        self.solo_cars = 0;
+        self.next_place = 1;
+    }
+
+    /// Feature tuner: puts one more car on the start grid (the first is the player, driven by the
+    /// autopilot; the rest are rivals). The count is kept in `solo_cars`, so a rebuilt map starts
+    /// with the same cars. Does nothing when the grid is full.
+    #[cfg(feature = "bench")]
+    pub fn add_solo_car(&mut self) {
+        let i = self.cars.len();
+        if i > RIVALS.len() || self.track.points.len() < 2 {
+            return;
+        }
+        let p0 = self.track.points[0];
+        let dir = (self.track.points[1] - p0).normalize();
+        let nrm = Vec2::new(-dir.y, dir.x);
+        let angle = dir.y.atan2(dir.x);
+        let slot = |k: usize| {
+            p0 - dir * (20.0 + 28.0 * (k / 2) as f32)
+                + nrm * if k.is_multiple_of(2) { -16.0 } else { 16.0 }
+        };
+        let car = if i == 0 {
+            let mut player = Car::new(slot(3), angle, self.livery.color(), true);
+            self.livery.apply(&mut player);
+            player
+        } else {
+            let other_kinds: Vec<usize> = (0..car::KINDS)
+                .filter(|&k| k != self.livery.kind)
+                .collect();
+            let paints = rival_paints(self.livery.paint);
+            self.rival_car(i - 1, angle, slot(i - 1), paints[i - 1], &other_kinds)
+        };
+        self.cars.push(car);
+        self.solo_cars = self.cars.len();
     }
 
     /// Returns true when the game should quit.
