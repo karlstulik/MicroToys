@@ -678,7 +678,12 @@ impl Layout {
 
 /// The bench window painted in world pixels, with mixed surfaces faded into each other.
 #[cfg(feature = "bench")]
-fn bench_blend_map(x0: f32, x1: f32, surfaces: &[Surface]) -> (textures::Pixels, u32, u32, Vec2) {
+fn bench_blend_map(
+    road: &Road,
+    x0: f32,
+    x1: f32,
+    surfaces: &[Surface],
+) -> (textures::Pixels, u32, u32, Vec2) {
     use crate::bench::{BENCH_LANE_Y, BENCH_MAP_H, BENCH_MAP_PAD};
     let origin = vec2(x0 - BENCH_MAP_PAD, BENCH_LANE_Y - BENCH_MAP_H * 0.5);
     let w = ((x1 - x0) + BENCH_MAP_PAD * 2.0).ceil().max(1.0) as u32;
@@ -704,7 +709,15 @@ fn bench_blend_map(x0: f32, x1: f32, surfaces: &[Surface]) -> (textures::Pixels,
             let py = wy.rem_euclid(textures::PAT as f32) as usize % textures::PAT;
             let ca = pats[a.index()][py * textures::PAT + px];
             let cb = pats[b.index()][py * textures::PAT + px];
-            map.push(textures::mix_px(ca, cb, t));
+            let mut c = textures::mix_px(ca, cb, t);
+            // Mud patches, painted as on a circuit (the bowls take their colour from here).
+            let p = vec2(wx + 0.5, wy + 0.5);
+            let signed = p.y - BENCH_LANE_Y;
+            if signed.abs() < ROAD_HALF + 2.0 {
+                let noise = textures::hash01(x as usize / 2, y as usize / 2);
+                c = textures::paint_mud(road, p, signed, ROAD_HALF, noise, c);
+            }
+            map.push(c);
         }
     }
     (map, w, h, origin)
@@ -812,7 +825,7 @@ impl Track {
         }
         // One picture of this window. Mixed surfaces are already faded together in the pixels,
         // and each tile is seeded on its own so the pattern does not change as the window slides.
-        let (map, mw, mh, origin) = bench_blend_map(x0, x1, surfaces);
+        let (map, mw, mh, origin) = bench_blend_map(&road, x0, x1, surfaces);
         let (textured, plain, water, wear, barrier) =
             with_baked_uv(origin, vec2(mw as f32, mh as f32), || {
                 let (mut textured, mut plain, mut water) =

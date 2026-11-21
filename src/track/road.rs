@@ -1363,41 +1363,7 @@ pub(super) fn build_road(
         {
             continue;
         }
-        let ry = (hw[i] * rand::gen_range(0.6f32, 0.95) * crate::tuning::mud_size())
-            .max(16.0)
-            .min(hw[i] - 4.0);
-        let reach = (hw[i] - 3.0 - ry).max(0.0);
-        let off = (rand::gen_range(-0.3f32, 0.3) * hw[i]).clamp(-reach, reach);
-        let tangent = vec2(nrm[i].y, -nrm[i].x);
-        let mut rx = rand::gen_range(52.0, 110.0) * crate::tuning::mud_size();
-        let hump = rand::gen_range(12.0, 22.0) * crate::tuning::mud_hump();
-        let waves = if rand::gen_range(0, 2) == 0 {
-            0.0
-        } else {
-            rand::gen_range(2, 5) as f32
-        };
-        if waves > 0.0 {
-            rx *= 1.35;
-        }
-        // About a third of the patches are only a shallow film or hard-baked mud: low and flat.
-        let firm = if rand::gen_range(0, 10) < 7 {
-            rand::gen_range(0.6f32, 1.0)
-        } else {
-            0.0
-        };
-        let hump = hump * (1.0 - 0.65 * firm);
-        mud.push(Puddle {
-            c: pos[i] + nrm[i] * off,
-            dir: tangent,
-            rx,
-            ry,
-            z: h[i],
-            hump,
-            waves,
-            kind: Liquid::Mud,
-            depth: rand::gen_range(0.1f32, 1.0) * (1.0 - firm),
-            firm,
-        });
+        mud.push(mud_patch(pos[i], nrm[i], hw[i], h[i]));
     }
 
     //    f) The jump at a crossing: ramps up to the trench either side, and the trench floor
@@ -1781,5 +1747,46 @@ pub(super) fn build_road(
         mud,
         lumps,
         stones,
+    }
+}
+
+/// One patch of mud on the road centred near `at` (offset a little across it along `nrm`), on a
+/// road `hw` wide at height `z`. Shared by the circuit generator and the feature bench so both
+/// grow the same patches.
+pub(super) fn mud_patch(at: Vec2, nrm: Vec2, hw: f32, z: f32) -> Puddle {
+    let ry = (hw * rand::gen_range(0.6f32, 0.95) * crate::tuning::mud_size())
+        .max(16.0)
+        .min(hw - 4.0);
+    let reach = (hw - 3.0 - ry).max(0.0);
+    let off = (rand::gen_range(-0.3f32, 0.3) * hw).clamp(-reach, reach);
+    let tangent = vec2(nrm.y, -nrm.x);
+    let mut rx = rand::gen_range(52.0, 110.0) * crate::tuning::mud_size();
+    let hump = rand::gen_range(12.0, 22.0) * crate::tuning::mud_hump();
+    let waves = if rand::gen_range(0, 2) == 0 {
+        0.0
+    } else {
+        rand::gen_range(2, 5) as f32
+    };
+    if waves > 0.0 {
+        rx *= 1.35;
+    }
+    // About a third of the patches are only a shallow film or hard-baked mud: low and flat.
+    let firm = if rand::gen_range(0, 10) < 7 {
+        rand::gen_range(0.6f32, 1.0)
+    } else {
+        0.0
+    };
+    let hump = hump * (1.0 - 0.65 * firm);
+    Puddle {
+        c: at + nrm * off,
+        dir: tangent,
+        rx,
+        ry,
+        z,
+        hump,
+        waves,
+        kind: Liquid::Mud,
+        depth: rand::gen_range(0.1f32, 1.0) * (1.0 - firm),
+        firm,
     }
 }

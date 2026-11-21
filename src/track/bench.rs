@@ -101,7 +101,7 @@ fn stamp_features(road: &mut Road, feature: usize, x0: f32, x_end: f32, seed: u6
     }
     let span = match feature {
         PUDDLES | ICE => 118.0,
-        MUD => 176.0,
+        MUD => 300.0,
         STONES => 54.0,
         FIELDS => 220.0,
         LUMP_CHAINS => 148.0,
@@ -170,7 +170,13 @@ fn stamp_features(road: &mut Road, feature: usize, x0: f32, x_end: f32, seed: u6
             match feature {
                 PUDDLES => road.puddles.push(puddle_at(centre, dir)),
                 ICE => road.puddles.push(ice_at(centre, dir)),
-                MUD => road.mud.push(mud_patch_at(centre, dir)),
+                // Same patches as on a circuit: lying along the road, offset across it there.
+                MUD => road.mud.push(road::mud_patch(
+                    vec2(centre.x, BENCH_LANE_Y),
+                    vec2(0.0, -1.0),
+                    ROAD_HALF,
+                    0.0,
+                )),
                 STONES => road.stones.push(stone_at(centre)),
                 LUMP_CHAINS | FIELDS => road.lumps.push(lump_at(centre, dir, scale)),
                 _ => {}
@@ -210,37 +216,6 @@ fn puddle_at(c: Vec2, dir: Vec2) -> Puddle {
         firm: 0.0,
         kind,
         depth,
-    }
-}
-
-fn mud_patch_at(c: Vec2, dir: Vec2) -> Puddle {
-    let size = crate::tuning::mud_size();
-    let ry = (rand::gen_range(14.0f32, 40.0) * size).clamp(10.0, ROAD_HALF * 0.9);
-    let mut rx = rand::gen_range(32.0, 110.0) * size;
-    let waves = if rand::gen_range(0, 3) == 0 {
-        0.0
-    } else {
-        rand::gen_range(2, 5) as f32
-    };
-    if waves > 0.0 {
-        rx *= 1.25;
-    }
-    let firm = if rand::gen_range(0, 10) < 6 {
-        rand::gen_range(0.4f32, 1.0)
-    } else {
-        0.0
-    };
-    Puddle {
-        c,
-        dir,
-        rx,
-        ry,
-        z: 0.0,
-        hump: rand::gen_range(0.2f32, 1.1) * crate::tuning::mud_hump() * (1.0 - 0.6 * firm),
-        waves,
-        firm,
-        kind: Liquid::Mud,
-        depth: rand::gen_range(0.15f32, 1.0) * (1.0 - firm),
     }
 }
 

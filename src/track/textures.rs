@@ -578,41 +578,7 @@ pub(super) fn paint_map(
                         }
                         _ => {}
                     }
-                    // Thick mud patches: wet soupy centres, baked rims, tyre ruts and clods.
-                    let mudy = road.mud_at(p);
-                    if mudy > 0.0 {
-                        let firm = road.mud_firm_at(p);
-                        let liq = road.mud_liquidity(p);
-                        let n_fine = value_noise(p / 11.0, 41);
-                        let n_coarse = value_noise(p / 28.0, 52);
-                        let wet = (1.0 - firm) * (0.25 + 0.75 * liq);
-                        let mut mud_col = if wet > 0.55 {
-                            mix_px(rgb((38, 24, 14), 4), rgb((58, 38, 22), 5), n_fine)
-                        } else if firm > 0.5 {
-                            if value_noise(p / 7.0, 63) > 0.72 {
-                                rgb((118, 88, 58), 4)
-                            } else {
-                                rgb((168, 132, 92), 7)
-                            }
-                        } else {
-                            rgb((82, 54, 34), 6)
-                        };
-                        if n_coarse > 0.78 {
-                            mud_col = mix_px(mud_col, rgb((48, 32, 22), 3), 0.55);
-                        } else if n_coarse < 0.22 {
-                            mud_col = mix_px(mud_col, rgb((108, 82, 56), 4), 0.35);
-                        }
-                        let rut = (-signed.abs() + hwl * 0.32).abs();
-                        if rut < 5.5 && noise > 0.25 {
-                            mud_col = scale_px(mud_col, 0.82 + 0.08 * n_fine);
-                        }
-                        if wet > 0.35 {
-                            let sheen = (value_noise(p / 6.0, 71) - 0.5).max(0.0) * 2.0 * wet;
-                            mud_col = mix_px(mud_col, [72, 52, 36, 255], sheen * 0.45);
-                        }
-                        let edge_soft = mudy * (0.88 + 0.12 * value_noise(p / 16.0, 88));
-                        c = mix_px(c, mud_col, edge_soft);
-                    }
+                    c = paint_mud(road, p, signed, hwl, noise, c);
                     // Wet ring around puddles: dark centre, murky pools, bright meniscus at rim.
                     let wet = road.wetness(p);
                     if wet > 0.0 {
@@ -692,4 +658,53 @@ pub(super) fn paint_map(
         }
     }
     data
+}
+
+/// Paints the mud patches over road pixel `c` at world point `p`: wet soupy centres, baked rims,
+/// tyre ruts and clods. `signed` is the distance across the road from its centre line, `hwl` the
+/// road's half width there and `noise` a 0..1 per-pixel hash. Shared by the circuit picture and
+/// the feature bench so mud looks the same in both.
+pub(super) fn paint_mud(
+    road: &Road,
+    p: Vec2,
+    signed: f32,
+    hwl: f32,
+    noise: f32,
+    c: [u8; 4],
+) -> [u8; 4] {
+    let mudy = road.mud_at(p);
+    if mudy <= 0.0 {
+        return c;
+    }
+    let firm = road.mud_firm_at(p);
+    let liq = road.mud_liquidity(p);
+    let n_fine = value_noise(p / 11.0, 41);
+    let n_coarse = value_noise(p / 28.0, 52);
+    let wet = (1.0 - firm) * (0.25 + 0.75 * liq);
+    let mut mud_col = if wet > 0.55 {
+        mix_px(rgb((38, 24, 14), 4), rgb((58, 38, 22), 5), n_fine)
+    } else if firm > 0.5 {
+        if value_noise(p / 7.0, 63) > 0.72 {
+            rgb((118, 88, 58), 4)
+        } else {
+            rgb((168, 132, 92), 7)
+        }
+    } else {
+        rgb((82, 54, 34), 6)
+    };
+    if n_coarse > 0.78 {
+        mud_col = mix_px(mud_col, rgb((48, 32, 22), 3), 0.55);
+    } else if n_coarse < 0.22 {
+        mud_col = mix_px(mud_col, rgb((108, 82, 56), 4), 0.35);
+    }
+    let rut = (-signed.abs() + hwl * 0.32).abs();
+    if rut < 5.5 && noise > 0.25 {
+        mud_col = scale_px(mud_col, 0.82 + 0.08 * n_fine);
+    }
+    if wet > 0.35 {
+        let sheen = (value_noise(p / 6.0, 71) - 0.5).max(0.0) * 2.0 * wet;
+        mud_col = mix_px(mud_col, [72, 52, 36, 255], sheen * 0.45);
+    }
+    let edge_soft = mudy * (0.88 + 0.12 * value_noise(p / 16.0, 88));
+    mix_px(c, mud_col, edge_soft)
 }
