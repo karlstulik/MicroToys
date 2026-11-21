@@ -126,10 +126,18 @@ tunables! {
     gen_rule_shapes, "Big road shapes", "Map generator/Loop", 1.0, 0.0, 1.0, true;
     gen_rule_zigzag, "Zigzag climbs", "Map generator/Loop", 1.0, 0.0, 1.0, true;
     gen_rule_min_length, "Skip short loops", "Map generator/Loop", 1.0, 0.0, 1.0, true;
-    gen_rule_sections, "Surface changes", "Map generator/Surfaces", 1.0, 0.0, 1.0, true;
-    gen_rule_sand_limit, "Keep sand sections short", "Map generator/Surfaces", 1.0, 0.0, 1.0, true;
-    gen_rule_snow, "Snowy surfaces on snow maps", "Map generator/Surfaces", 1.0, 0.0, 1.0, true;
-    gen_rule_paved_start, "Start and finish are tarmac", "Map generator/Surfaces", 1.0, 0.0, 1.0, true;
+    gen_rule_sections, "Surface changes", "Map generator/Surfaces/Sections", 1.0, 0.0, 1.0, true;
+    gen_theme_meadow, "Meadow (dirt) weight", "Map generator/Themes", 30.0, 0.0, 100.0, true;
+    gen_theme_racetrack, "Racetrack weight", "Map generator/Themes", 30.0, 0.0, 100.0, true;
+    gen_theme_desert, "Desert weight", "Map generator/Themes", 14.0, 0.0, 100.0, true;
+    gen_theme_snow, "Snow weight", "Map generator/Themes", 13.0, 0.0, 100.0, true;
+    gen_theme_autumn, "Autumn weight", "Map generator/Themes", 13.0, 0.0, 100.0, true;
+    gen_history_min, "Earlier traffic at the start, least (laps)", "Map generator/Surfaces/Traffic", 0.0, 0.0, 8.0, true;
+    gen_history_max, "Earlier traffic at the start, most (laps)", "Map generator/Surfaces/Traffic", 6.0, 0.0, 8.0, true;
+    gen_pure_dirt, "Pure dirt track chance (%)", "Map generator/Surfaces/Sections", 15.0, 0.0, 100.0, true;
+    gen_rule_sand_limit, "Keep sand sections short", "Map generator/Surfaces/Sections", 1.0, 0.0, 1.0, true;
+    gen_rule_snow, "Snowy surfaces on snow maps", "Map generator/Surfaces/Sections", 1.0, 0.0, 1.0, true;
+    gen_rule_paved_start, "Start and finish are tarmac", "Map generator/Surfaces/Sections", 1.0, 0.0, 1.0, true;
     gen_rule_crossing_dirt, "Crossing ground is dirt", "Map generator/Crossings", 1.0, 0.0, 1.0, true;
     gen_fig8_paved, "Figure-8 chance, tarmac (%)", "Map generator/Crossings", 50.0, 0.0, 100.0, true;
     gen_fig8_other, "Figure-8 chance, other themes (%)", "Map generator/Crossings", 20.0, 0.0, 100.0, true;
@@ -144,69 +152,89 @@ tunables! {
     gen_shape_chance, "Chance a big shape is used (%)", "Map generator/Loop", 80.0, 0.0, 100.0, true;
     gen_zigzag_chance, "Zigzag climb chance (%)", "Map generator/Loop", 30.0, 0.0, 100.0, true;
     gen_zigzag_bonus, "Hairpin score on a zigzag", "Map generator/Loop", 6.0, 1.0, 12.0, true;
-    gen_sections_min, "Surface sections, least", "Map generator/Surfaces", 3.0, 1.0, 12.0, true;
-    gen_sections_max, "Surface sections, most", "Map generator/Surfaces", 5.0, 1.0, 12.0, true;
-    gen_snow_switch, "Snow patch change (%)", "Map generator/Surfaces", 40.0, 0.0, 100.0, true;
-    gen_snow_clear, "Snow-free share (%)", "Map generator/Surfaces", 25.0, 0.0, 100.0, true;
-    gen_snow_dust, "Dusting-only share (%)", "Map generator/Surfaces", 30.0, 0.0, 100.0, true;
-    gen_hills_min, "Hills, least", "Map generator/Land", 8.0, 0.0, 30.0, true;
-    gen_hills_max, "Hills, most", "Map generator/Land", 12.0, 0.0, 30.0, true;
-    gen_dips_min, "Hollows, least", "Map generator/Land", 3.0, 0.0, 15.0, true;
-    gen_dips_max, "Hollows, most", "Map generator/Land", 5.0, 0.0, 15.0, true;
-    gen_lakes_green_min, "Lakes in meadow and autumn, least", "Map generator/Land", 2.0, 0.0, 10.0, true;
-    gen_lakes_green_max, "Lakes in meadow and autumn, most", "Map generator/Land", 3.0, 0.0, 10.0, true;
-    gen_lakes_snow_min, "Lakes in snow, least", "Map generator/Land", 1.0, 0.0, 10.0, true;
-    gen_lakes_snow_max, "Lakes in snow, most", "Map generator/Land", 2.0, 0.0, 10.0, true;
-    gen_lakes_dry_max, "Lakes on racetrack and desert, most", "Map generator/Land", 1.0, 0.0, 10.0, true;
-    gen_woods_min, "Woods, least", "Map generator/Scenery", 6.0, 0.0, 30.0, true;
-    gen_woods_max, "Woods, most", "Map generator/Scenery", 10.0, 0.0, 30.0, true;
-    gen_patches_min, "Grass and bush patches, least", "Map generator/Scenery", 9.0, 0.0, 40.0, true;
-    gen_patches_max, "Grass and bush patches, most", "Map generator/Scenery", 14.0, 0.0, 40.0, true;
-    gen_lone_trees, "Lone tree chance (%)", "Map generator/Scenery", 4.0, 0.0, 30.0, true;
-    gen_rock_tries, "Loose rock tries", "Map generator/Scenery", 170.0, 0.0, 800.0, true;
-    gen_peaks, "Peak boulders", "Map generator/Scenery", 3.0, 0.0, 10.0, true;
-    gen_clumps, "Boulder clumps", "Map generator/Scenery", 3.0, 0.0, 10.0, true;
-    gen_rings, "Boulder rings", "Map generator/Scenery", 2.0, 0.0, 10.0, true;
-    gen_singles, "Single boulders", "Map generator/Scenery", 16.0, 0.0, 60.0, true;
-    gen_puddles, "Puddle limit", "Map generator/Road", 10.0, 0.0, 60.0, true;
-    gen_mud, "Mud patch limit", "Map generator/Road", 10.0, 0.0, 40.0, true;
-    gen_rolling, "Rolling stretch limit", "Map generator/Road", 3.0, 0.0, 10.0, true;
-    gen_ramps, "Road ramp limit", "Map generator/Road", 7.0, 0.0, 30.0, true;
-    gen_stones, "Stone limit", "Map generator/Road", 80.0, 0.0, 300.0, true;
-    gen_lump_starts, "Dirt lump chain start limit", "Map generator/Road", 40.0, 0.0, 60.0, true;
-    gen_rule_ramps_horizontal, "Ramps only on straights across the screen", "Map generator/Ramps", 1.0, 0.0, 1.0, true;
-    gen_rule_ramps_tarmac, "Ramps allowed on tarmac", "Map generator/Ramps", 0.0, 0.0, 1.0, true;
-    gen_rule_ramps_clear, "Keep ramps clear of puddles, mud and lumps", "Map generator/Ramps", 1.0, 0.0, 1.0, true;
-    gen_ramp_gap, "Space between ramps (samples)", "Map generator/Ramps", 90.0, 10.0, 300.0, true;
-    gen_ramp_runway, "Level runway either side (samples)", "Map generator/Ramps", 6.0, 0.0, 20.0, true;
-    gen_ramp_skip, "Chance a non-dirt ramp is dropped (%)", "Map generator/Ramps", 60.0, 0.0, 100.0, true;
-    gen_ramp_dirt_scale, "Dirt ramp size (%)", "Map generator/Ramps", 135.0, 50.0, 250.0, true;
-    gen_ramp_climb_min, "Climb length, least (samples)", "Map generator/Ramps", 12.0, 4.0, 60.0, true;
-    gen_ramp_climb_max, "Climb length, most (samples)", "Map generator/Ramps", 26.0, 4.0, 60.0, true;
-    gen_ramp_height_min, "Height, least (px)", "Map generator/Ramps", 12.0, 2.0, 100.0, true;
-    gen_ramp_height_max, "Height, most (px)", "Map generator/Ramps", 40.0, 2.0, 100.0, true;
-    gen_ramp_top_min, "Level top, least (samples)", "Map generator/Ramps", 8.0, 0.0, 40.0, true;
-    gen_ramp_top_max, "Level top, most (samples)", "Map generator/Ramps", 20.0, 0.0, 40.0, true;
-    gen_ramp_drop_min, "Drop length, least (samples)", "Map generator/Ramps", 6.0, 2.0, 30.0, true;
-    gen_ramp_drop_max, "Drop length, most (samples)", "Map generator/Ramps", 10.0, 2.0, 30.0, true;
-    gen_clearance, "Clearance round puddles, mud, lumps (px)", "Map generator/Ramps", 24.0, 0.0, 100.0, true;
-    gen_roll_mounds_min, "Rolling mounds, least", "Map generator/Humps", 3.0, 1.0, 12.0, true;
-    gen_roll_mounds_max, "Rolling mounds, most", "Map generator/Humps", 6.0, 1.0, 12.0, true;
-    gen_roll_amp_min, "Rolling mound height, least (px)", "Map generator/Humps", 6.0, 1.0, 40.0, true;
-    gen_roll_amp_max, "Rolling mound height, most (px)", "Map generator/Humps", 15.0, 1.0, 40.0, true;
-    gen_roll_skip, "Chance a non-dirt rolling stretch is dropped (%)", "Map generator/Humps", 50.0, 0.0, 100.0, true;
-    gen_roll_dirt_scale, "Dirt rolling height (%)", "Map generator/Humps", 130.0, 50.0, 250.0, true;
-    gen_roll_margin, "Rolling stretch margin (samples)", "Map generator/Humps", 6.0, 0.0, 20.0, true;
-    gen_lump_gap, "Lump chain spacing (samples)", "Map generator/Humps", 14.0, 6.0, 40.0, true;
-    gen_lump_links_min, "Lumps after the first, least", "Map generator/Humps", 1.0, 0.0, 6.0, true;
-    gen_lump_links_max, "Lumps after the first, most", "Map generator/Humps", 3.0, 0.0, 6.0, true;
-    gen_mud_lump_skip, "Chance a mud-road lump is dropped (%)", "Map generator/Humps", 35.0, 0.0, 100.0, true;
-    gen_field_chance, "Rally field chance (%)", "Map generator/Humps", 60.0, 0.0, 100.0, true;
-    gen_puddle_gap, "Space between puddles (samples)", "Map generator/Pools", 28.0, 4.0, 100.0, true;
-    gen_puddle_lump_gap, "Puddle distance from lumps (samples)", "Map generator/Pools", 24.0, 0.0, 80.0, true;
-    gen_puddle_deep, "Deep puddle chance (%)", "Map generator/Pools", 30.0, 0.0, 100.0, true;
-    gen_mud_gap, "Space between mud patches (px)", "Map generator/Pools", 90.0, 20.0, 400.0, true;
-    gen_mud_lump_gap, "Mud distance from lumps (samples)", "Map generator/Pools", 28.0, 0.0, 80.0, true;
+    gen_sections_min, "Surface sections, least", "Map generator/Surfaces/Sections", 3.0, 1.0, 12.0, true;
+    gen_sections_max, "Surface sections, most", "Map generator/Surfaces/Sections", 5.0, 1.0, 12.0, true;
+    gen_snow_switch, "Snow patch change (%)", "Map generator/Surfaces/Sections", 40.0, 0.0, 100.0, true;
+    gen_snow_clear, "Snow-free share (%)", "Map generator/Surfaces/Sections", 25.0, 0.0, 100.0, true;
+    gen_snow_dust, "Dusting-only share (%)", "Map generator/Surfaces/Sections", 30.0, 0.0, 100.0, true;
+    gen_hills_min, "Hills, least", "Map generator/Land/Terrain", 8.0, 0.0, 30.0, true;
+    gen_hills_max, "Hills, most", "Map generator/Land/Terrain", 12.0, 0.0, 30.0, true;
+    gen_dips_min, "Hollows, least", "Map generator/Land/Terrain", 3.0, 0.0, 15.0, true;
+    gen_dips_max, "Hollows, most", "Map generator/Land/Terrain", 5.0, 0.0, 15.0, true;
+    gen_lakes_green_min, "Lakes in meadow and autumn, least", "Map generator/Land/Terrain", 2.0, 0.0, 10.0, true;
+    gen_lakes_green_max, "Lakes in meadow and autumn, most", "Map generator/Land/Terrain", 3.0, 0.0, 10.0, true;
+    gen_lakes_snow_min, "Lakes in snow, least", "Map generator/Land/Terrain", 1.0, 0.0, 10.0, true;
+    gen_lakes_snow_max, "Lakes in snow, most", "Map generator/Land/Terrain", 2.0, 0.0, 10.0, true;
+    gen_lakes_dry_max, "Lakes on racetrack and desert, most", "Map generator/Land/Terrain", 1.0, 0.0, 10.0, true;
+    gen_woods_min, "Woods, least", "Map generator/Land/Scenery", 6.0, 0.0, 30.0, true;
+    gen_woods_max, "Woods, most", "Map generator/Land/Scenery", 10.0, 0.0, 30.0, true;
+    gen_patches_min, "Grass and bush patches, least", "Map generator/Land/Scenery", 9.0, 0.0, 40.0, true;
+    gen_patches_max, "Grass and bush patches, most", "Map generator/Land/Scenery", 14.0, 0.0, 40.0, true;
+    gen_lone_trees, "Lone tree chance (%)", "Map generator/Land/Scenery", 4.0, 0.0, 30.0, true;
+    gen_rock_tries, "Loose rock tries", "Map generator/Land/Scenery", 170.0, 0.0, 800.0, true;
+    gen_peaks, "Peak boulders", "Map generator/Land/Scenery", 3.0, 0.0, 10.0, true;
+    gen_clumps, "Boulder clumps", "Map generator/Land/Scenery", 3.0, 0.0, 10.0, true;
+    gen_rings, "Boulder rings", "Map generator/Land/Scenery", 2.0, 0.0, 10.0, true;
+    gen_singles, "Single boulders", "Map generator/Land/Scenery", 16.0, 0.0, 60.0, true;
+    gen_puddles, "Puddle limit", "Map generator/Fluids/Climate", 10.0, 0.0, 60.0, true;
+    gen_mud, "Mud patch limit", "Map generator/Fluids/Climate", 10.0, 0.0, 40.0, true;
+    gen_rolling, "Rolling stretch limit", "Map generator/Jumps/Rolling", 3.0, 0.0, 10.0, true;
+    gen_ramps, "Road ramp limit", "Map generator/Jumps/Ramps", 7.0, 0.0, 30.0, true;
+    gen_stones, "Stone limit", "Map generator/Land/Terrain", 80.0, 0.0, 300.0, true;
+    gen_lump_starts, "Dirt lump chain start limit", "Map generator/Jumps/Mounds", 60.0, 0.0, 100.0, true;
+    gen_rule_ramps_horizontal, "Ramps only on straights across the screen", "Map generator/Jumps/Ramps", 1.0, 0.0, 1.0, true;
+    gen_rule_ramps_tarmac, "Ramps allowed on tarmac", "Map generator/Jumps/Ramps", 0.0, 0.0, 1.0, true;
+    gen_rule_ramps_clear, "Keep ramps clear of puddles, mud and lumps", "Map generator/Jumps/Ramps", 1.0, 0.0, 1.0, true;
+    gen_rule_fluid_settle, "Fluids settle in the lowest ground", "Map generator/Fluids/Climate", 1.0, 0.0, 1.0, true;
+    gen_fluid_reach, "Fluid settling reach (samples)", "Map generator/Fluids/Climate", 14.0, 0.0, 40.0, true;
+    gen_rule_roll_straight, "Rolling only on straights across the screen", "Map generator/Jumps/Rolling", 0.0, 0.0, 1.0, true;
+    gen_rule_roll_tarmac, "Rolling allowed on tarmac", "Map generator/Jumps/Rolling", 1.0, 0.0, 1.0, true;
+    gen_rule_roll_clear, "Keep rolling clear of puddles, mud and lumps", "Map generator/Jumps/Rolling", 0.0, 0.0, 1.0, true;
+    gen_ramp_gap, "Space between ramps (samples)", "Map generator/Jumps/Ramps", 90.0, 10.0, 300.0, true;
+    gen_ramp_runway, "Level runway either side (samples)", "Map generator/Jumps/Ramps", 6.0, 0.0, 20.0, true;
+    gen_ramp_skip, "Chance a non-dirt ramp is dropped (%)", "Map generator/Jumps/Ramps", 60.0, 0.0, 100.0, true;
+    gen_ramp_dirt_scale, "Dirt ramp size (%)", "Map generator/Jumps/Ramps", 135.0, 50.0, 250.0, true;
+    gen_ramp_climb_min, "Climb length, least (samples)", "Map generator/Jumps/Ramps", 12.0, 4.0, 60.0, true;
+    gen_ramp_climb_max, "Climb length, most (samples)", "Map generator/Jumps/Ramps", 26.0, 4.0, 60.0, true;
+    gen_ramp_height_min, "Height, least (px)", "Map generator/Jumps/Ramps", 12.0, 2.0, 100.0, true;
+    gen_ramp_height_max, "Height, most (px)", "Map generator/Jumps/Ramps", 40.0, 2.0, 100.0, true;
+    gen_ramp_top_min, "Level top, least (samples)", "Map generator/Jumps/Ramps", 8.0, 0.0, 40.0, true;
+    gen_ramp_top_max, "Level top, most (samples)", "Map generator/Jumps/Ramps", 20.0, 0.0, 40.0, true;
+    gen_ramp_drop_min, "Drop length, least (samples)", "Map generator/Jumps/Ramps", 6.0, 2.0, 30.0, true;
+    gen_ramp_drop_max, "Drop length, most (samples)", "Map generator/Jumps/Ramps", 10.0, 2.0, 30.0, true;
+    gen_clearance, "Clearance round puddles, mud, lumps (px)", "Map generator/Jumps/Ramps", 24.0, 0.0, 100.0, true;
+    gen_roll_mounds_min, "Rolling mounds, least", "Map generator/Jumps/Rolling", 3.0, 1.0, 12.0, true;
+    gen_roll_mounds_max, "Rolling mounds, most", "Map generator/Jumps/Rolling", 6.0, 1.0, 12.0, true;
+    gen_roll_amp_min, "Rolling mound height, least (px)", "Map generator/Jumps/Rolling", 6.0, 1.0, 40.0, true;
+    gen_roll_amp_max, "Rolling mound height, most (px)", "Map generator/Jumps/Rolling", 15.0, 1.0, 40.0, true;
+    gen_roll_skip, "Chance a non-dirt rolling stretch is dropped (%)", "Map generator/Jumps/Rolling", 50.0, 0.0, 100.0, true;
+    gen_roll_dirt_scale, "Dirt rolling height (%)", "Map generator/Jumps/Rolling", 130.0, 50.0, 250.0, true;
+    gen_roll_margin, "Rolling stretch margin (samples)", "Map generator/Jumps/Rolling", 6.0, 0.0, 20.0, true;
+    gen_lump_straight, "Lump road straightness (1 = dead straight)", "Map generator/Jumps/Mounds", 0.96, 0.8, 1.0, true;
+    gen_lump_stride, "Lump straight length (samples per step)", "Map generator/Jumps/Mounds", 2.0, 1.0, 4.0, true;
+    gen_lump_apart_dirt, "Chain start spacing on dirt (x lump spacing)", "Map generator/Jumps/Mounds", 2.0, 0.0, 4.0, true;
+    gen_lump_apart_other, "Chain start spacing elsewhere (x lump spacing)", "Map generator/Jumps/Mounds", 3.0, 0.0, 4.0, true;
+    gen_field_gap, "Rally field link spacing (samples)", "Map generator/Jumps/Mounds", 30.0, 0.0, 60.0, true;
+    gen_field_stagger, "Rally field mound stagger (samples)", "Map generator/Jumps/Mounds", 10.0, 0.0, 30.0, true;
+    gen_cluster_chance, "Big lump cluster chance (%)", "Map generator/Jumps/Mounds", 15.0, 0.0, 100.0, true;
+    gen_cluster_min, "Big lumps in a cluster, least", "Map generator/Jumps/Mounds", 3.0, 2.0, 10.0, true;
+    gen_cluster_max, "Big lumps in a cluster, most", "Map generator/Jumps/Mounds", 6.0, 2.0, 10.0, true;
+    gen_cluster_spread, "Cluster spread (samples)", "Map generator/Jumps/Mounds", 6.0, 0.0, 20.0, true;
+    gen_lump_gap, "Lump chain spacing (samples)", "Map generator/Jumps/Mounds", 14.0, 0.0, 40.0, true;
+    gen_lump_links_min, "Lumps after the first, least", "Map generator/Jumps/Mounds", 1.0, 0.0, 6.0, true;
+    gen_lump_links_max, "Lumps after the first, most", "Map generator/Jumps/Mounds", 4.0, 0.0, 6.0, true;
+    gen_mud_lump_skip, "Chance a mud-road lump is dropped (%)", "Map generator/Jumps/Mounds", 35.0, 0.0, 100.0, true;
+    gen_field_chance, "Rally field chance (%)", "Map generator/Jumps/Mounds", 75.0, 0.0, 100.0, true;
+    gen_puddle_gap, "Space between puddles (samples)", "Map generator/Fluids/Pools", 28.0, 4.0, 100.0, true;
+    gen_puddle_lump_gap, "Puddle distance from lumps (samples)", "Map generator/Fluids/Pools", 24.0, 0.0, 80.0, true;
+    gen_puddle_deep, "Deep puddle chance (%)", "Map generator/Fluids/Pools", 30.0, 0.0, 100.0, true;
+    gen_wet_meadow, "Meadow and racetrack wetness (%)", "Map generator/Fluids/Climate", 170.0, 0.0, 300.0, true;
+    gen_wet_desert, "Desert wetness (%)", "Map generator/Fluids/Climate", 20.0, 0.0, 300.0, true;
+    gen_wet_snow, "Snow wetness (%)", "Map generator/Fluids/Climate", 170.0, 0.0, 300.0, true;
+    gen_wet_autumn, "Autumn wetness (%)", "Map generator/Fluids/Climate", 120.0, 0.0, 300.0, true;
+    gen_puddle_tarmac, "Most clear puddles on tarmac", "Map generator/Fluids/Pools", 2.0, 0.0, 6.0, true;
+    gen_mud_gap, "Space between mud patches (px)", "Map generator/Fluids/Pools", 90.0, 20.0, 400.0, true;
+    gen_mud_lump_gap, "Mud distance from lumps (samples)", "Map generator/Fluids/Pools", 28.0, 0.0, 80.0, true;
     air_g, "Gravity in the air", "Car", 420.0, 100.0, 1200.0, false;
     fall_mult, "Extra gravity falling", "Car", 1.9, 1.0, 4.0, false;
     tyre_grip, "Tyre grip", "Car", 700.0, 200.0, 1600.0, false;
@@ -284,6 +312,14 @@ pub fn help(name: &str) -> &'static str {
         "gen_rule_shapes" => "Off: no hairpins, sweepers, esses and the like; the road is plain straights and single corners (long straights stay).",
         "gen_rule_zigzag" => "Off: no map is a zigzag climb, even if asked for.",
         "gen_rule_min_length" => "Off: the shortest loop is as good as any; the minimum loop length is ignored.",
+        "gen_theme_meadow" => "How likely a random map is a meadow (relative to the other weights).",
+        "gen_theme_racetrack" => "How likely a random map is a racetrack, in any land (relative to the other weights).",
+        "gen_theme_desert" => "How likely a random map is a desert (relative to the other weights).",
+        "gen_theme_snow" => "How likely a random map is snowy (relative to the other weights).",
+        "gen_theme_autumn" => "How likely a random map is autumn (relative to the other weights).",
+        "gen_history_min" => "Fewest laps of earlier traffic whose tyre tracks the road starts with (0 = can be clean).",
+        "gen_history_max" => "Most laps of earlier traffic whose tyre tracks the road starts with, when the map does not fix the amount.",
+        "gen_pure_dirt" => "Chance (%) that a map on loose ground is dirt all the way round (start line still tarmac).",
         "gen_rule_sections" => "Off: the whole lap is one surface.",
         "gen_rule_sand_limit" => "Off: sand may run for several shapes in a row (brutal).",
         "gen_rule_snow" => "Off: snow maps use the ordinary surfaces.",
@@ -334,7 +370,12 @@ pub fn help(name: &str) -> &'static str {
         "gen_lump_starts" => "Most places a dirt lump chain may start from.",
         "gen_rule_ramps_horizontal" => "On: road ramps only go on straights that run left or right, so they are seen from the side. Off: any straight direction.",
         "gen_rule_ramps_tarmac" => "On: road ramps may also go on paved stretches and tarmac maps. Off: loose surfaces only.",
-        "gen_rule_ramps_clear" => "On: a ramp is only placed with free space round it. Off: ramps may sit on top of puddles, mud and lumps.",
+        "gen_rule_fluid_settle" => "On: puddles and mud run downhill and collect at the bottom of dips, hollows and the valleys between mounds. Off: they stay where they were placed.",
+        "gen_fluid_reach" => "How far (in road samples, 8 px each) a puddle or mud patch may slide downhill to find the lowest ground.",
+        "gen_rule_roll_straight" =>"On: rolling stretches only go on straights that run left or right. Off: anywhere, corners included.",
+        "gen_rule_roll_tarmac" => "On: rolling stretches may also go on paved stretches and tarmac maps. Off: loose surfaces only.",
+        "gen_rule_roll_clear" => "On: a rolling stretch is only placed with free space round it. Off: it may run over puddles, mud, lumps and ramps (puddles and mud then settle in the nearest valley).",
+        "gen_rule_ramps_clear" =>"On: a ramp is only placed with free space round it. Off: ramps may sit on top of puddles, mud and lumps.",
         "gen_ramp_gap" => "Least distance, in road samples (about 1 px each), between two road ramps.",
         "gen_ramp_runway" => "Plain straight road needed before and after a ramp, with nothing else on it.",
         "gen_ramp_skip" => "Chance (%) that a ramp candidate on a surface other than dirt is thrown away, so dirt gets most ramps.",
@@ -355,14 +396,29 @@ pub fn help(name: &str) -> &'static str {
         "gen_roll_skip" => "Chance (%) that a rolling stretch candidate on a surface other than dirt is thrown away.",
         "gen_roll_dirt_scale" => "Height of rolling stretches on dirt, as a percentage of the usual.",
         "gen_roll_margin" => "Plain road kept clear before and after a rolling stretch.",
-        "gen_lump_gap" => "Distance between the lumps of a chain. Also keeps chain starts apart (three times this).",
+        "gen_lump_straight" => "How straight the road must be for a lump chain or rally field to go on it: 1 is dead straight, lower lets gentle bends through.",
+        "gen_lump_stride" => "How far along the road the straightness is checked: 3 was the old, strict value; lower accepts shorter straights.",
+        "gen_lump_apart_dirt" => "Least distance between two lump chain starts on dirt, as a multiple of the lump spacing. 0 lets chains sit right on top of each other.",
+        "gen_lump_apart_other" => "Same for mud and other loose ground.",
+        "gen_field_gap" => "Distance between the links of a rally field (samples). Small values pile the mounds into one another.",
+        "gen_field_stagger" => "How far apart the three mounds of a rally field link sit along the road (samples). 0 stacks them.",
+        "gen_cluster_chance" => "Chance (%) that a dirt lump start is a cluster: a knot of big lumps heaped together instead of a chain.",
+        "gen_cluster_min" => "Fewest lumps in a cluster.",
+        "gen_cluster_max" => "Most lumps in a cluster.",
+        "gen_cluster_spread" => "How far along the road (samples either side) a cluster's lumps are scattered; small packs them tighter.",
+        "gen_lump_gap" => "Distance between the lumps of a chain. Also scales how far apart chain starts must be. 0 stacks the lumps of a chain on one spot.",
         "gen_lump_links_min" => "Fewest extra lumps after the first in a dirt chain.",
         "gen_lump_links_max" => "Most extra lumps after the first in a dirt chain.",
         "gen_mud_lump_skip" => "Chance (%) that a lump chain start on a mud road is thrown away, so mud gets fewer lumps than dirt.",
         "gen_field_chance" => "Chance (%) that a dirt lump chain is a rally field, with mounds across the whole road width.",
         "gen_puddle_gap" => "Least distance between two puddles.",
         "gen_puddle_lump_gap" => "Least distance between a puddle and a lump chain.",
-        "gen_puddle_deep" => "Chance (%) that a puddle is deep rather than a thin film.",
+        "gen_wet_meadow" => "Scales the puddle and mud limits (and clear puddles on tarmac) on meadow and green racetrack maps.",
+        "gen_wet_desert" => "Scales the puddle and mud limits (and clear puddles on tarmac) on desert maps: low means nearly dry.",
+        "gen_wet_snow" => "Scales the puddle and mud limits on snow maps; puddles on snowy tarmac freeze.",
+        "gen_wet_autumn" => "Scales the puddle and mud limits on autumn maps: high means sodden.",
+        "gen_puddle_tarmac" => "Most clear puddles allowed on paved stretches and the racetrack (0 = none).",
+        "gen_puddle_deep" =>"Chance (%) that a puddle is deep rather than a thin film.",
         "gen_mud_gap" => "Least distance between two mud patches.",
         "gen_mud_lump_gap" => "Least distance between a mud patch and a lump chain.",
         _ => "",
