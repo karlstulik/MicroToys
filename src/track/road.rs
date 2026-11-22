@@ -873,25 +873,51 @@ pub(super) fn build_road(
     //     hidden behind its own near barrier. Wherever a step along the road moves backwards
     //     (or forwards) it may not drop (or climb); sideways steps are free. The two ends of a
     //     step that breaks this are pulled level, repeatedly, until none are left.
-    for _ in 0..400 {
-        let mut worst = 0.0f32;
-        for i in 0..n {
-            let j = (i + 1) % n;
-            let d = pos[j] - pos[i];
-            let back = -d.y / d.length().max(1e-4); // >0 heading to the back, <0 to the front
-            if back.abs() < 0.2 {
-                continue;
+    let level_back = |h: &mut Vec<f32>| {
+        for _ in 0..400 {
+            let mut worst = 0.0f32;
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let d = pos[j] - pos[i];
+                let back = -d.y / d.length().max(1e-4); // >0 heading to the back, <0 to the front
+                if back.abs() < 0.2 {
+                    continue;
+                }
+                let rise = h[j] - h[i];
+                if rise * back < 0.0 {
+                    h[i] += rise * 0.5;
+                    h[j] -= rise * 0.5;
+                    worst = worst.max(rise.abs());
+                }
             }
-            let rise = h[j] - h[i];
-            if rise * back < 0.0 {
-                h[i] += rise * 0.5;
-                h[j] -= rise * 0.5;
-                worst = worst.max(rise.abs());
+            if worst < 0.01 {
+                break;
             }
         }
-        if worst < 0.01 {
-            break;
+    };
+    level_back(&mut h);
+    // Levelling leaves sharp kinks (steep dips) where a corner turns from heading backwards to
+    // sideways. Spread them over a long stretch of road: smooth, then re-level, a few times, so
+    // the road eases into and out of every dip. The crossing roads stay pinned.
+    let mut pinned_x = vec![false; n];
+    if let Some(x) = cross {
+        for &i in &over {
+            pinned_x[i] = (pos[i].x - x.x).abs() < flat_to + 16.0;
         }
+        for &i in &under {
+            pinned_x[i] = true;
+        }
+    }
+    for _ in 0..4 {
+        for _ in 0..40 {
+            let old = h.clone();
+            for i in 0..n {
+                if !pinned_x[i] {
+                    h[i] = 0.5 * old[i] + 0.25 * (old[(i + n - 1) % n] + old[(i + 1) % n]);
+                }
+            }
+        }
+        level_back(&mut h);
     }
 
     // 5c. Keep the road on screen: a stretch near the back of the map must not be lifted so high

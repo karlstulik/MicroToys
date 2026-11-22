@@ -1082,7 +1082,11 @@ impl Car {
         // Hills: climbing slows the car, rolling downhill speeds it up.
         let heading = facing;
         let slope = track.slope_at(self.pos, heading).clamp(-0.5, 0.5);
-        if !self.air && slope > 0.0 && !track.on_ramp(self.pos, seg) {
+        // Jump ramps, dirt lumps and rolling mounds never rob the car of speed.
+        let launch = track.on_ramp(self.pos, seg)
+            || track.on_lump(self.pos)
+            || track.on_rolling(self.pos, seg);
+        if !self.air && slope > 0.0 && !launch {
             // A steep climb makes the engine labour: less pull and a lower top speed, softened
             // by good traction and engine upgrades.
             let strain = (slope * 1.6 * (1.0 - 0.1 * trac).max(0.6)).min(0.45);
@@ -1112,8 +1116,8 @@ impl Car {
             // Gravity along the slope (computed above): climbing slows the car, downhill speeds it.
             // A car crawling up a climb (say after a knock) can always pull away in first gear,
             // even on soft ground, rather than sitting stuck on the slope.
-            let hill = if slope > 0.0 && track.on_ramp(self.pos, seg) {
-                // A jump ramp must not rob the car of the speed it needs to clear the gap.
+            let hill = if slope > 0.0 && launch {
+                // A jump ramp or mound must not rob the car of the speed it needs to clear it.
                 0.0
             } else if slope > 0.0 {
                 (1.0 - 0.3 * trac).max(0.4) * (self.speed.max(0.0) / 40.0).min(1.0)
