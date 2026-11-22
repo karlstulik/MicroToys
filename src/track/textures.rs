@@ -460,6 +460,10 @@ pub(super) fn paint_map(
         bw[s][seg] + (bw[s][i2] - bw[s][seg]) * t
     };
 
+    let open_edge_at = |p: Vec2, seg: usize, t: f32| {
+        let s = usize::from((p - road.pos[seg]).dot(road.lerp_nrm(seg, t)) > 0.0);
+        road.open_edge[seg][s]
+    };
     let mut data = vec![[0u8, 0, 0, 255]; w * hgt];
     let soil = |gx: usize, gy: usize| {
         rgb(th.soil, 0).map(|v| v.saturating_sub((hash01(gx, gy) * 18.0) as u8))
@@ -675,6 +679,10 @@ pub(super) fn paint_map(
                 c
             } else if d < hwl + BARRIER && d < hwl + verge_w(p, seg, t) + 1.0 {
                 th.verge
+            } else if d < hwl + BARRIER && open_edge_at(p, seg, t) {
+                // Where a pointy inner barrier was left out, the ground is dirt road.
+                let s = soil(gx, gy);
+                [s[0], s[1], s[2], 255]
             } else {
                 // Pit lane (with garages) beside a pit straight.
                 let (tx, ty) = (

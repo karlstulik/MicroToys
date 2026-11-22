@@ -192,7 +192,7 @@ tunables! {
     gen_rings, "Boulder rings", "Map generator/Land/Scenery", 2.0, 0.0, 10.0, true;
     gen_singles, "Single boulders", "Map generator/Land/Scenery", 16.0, 0.0, 60.0, true;
     gen_puddles, "Puddle limit", "Map generator/Fluids/Climate", 10.0, 0.0, 60.0, true;
-    gen_mud, "Mud patch limit", "Map generator/Fluids/Climate", 10.0, 0.0, 40.0, true;
+    gen_mud, "Mud patch limit", "Map generator/Fluids/Climate", 5.0, 0.0, 40.0, true;
     gen_rolling, "Rolling stretch limit", "Map generator/Jumps/Rolling", 3.0, 0.0, 10.0, true;
     gen_ramps, "Road ramp limit", "Map generator/Jumps/Ramps", 7.0, 0.0, 30.0, true;
     gen_stones, "Stone limit", "Map generator/Land/Terrain", 80.0, 0.0, 300.0, true;

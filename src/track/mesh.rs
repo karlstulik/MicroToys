@@ -85,6 +85,37 @@ pub(super) fn lighting(normal: Vec3) -> f32 {
 /// two stretches run close together (they meet in the middle instead), and stops the inner
 /// barrier of a tight bend from folding over itself past the bend's centre.
 pub(super) fn barrier_widths(road: &Road) -> [Vec<f32>; 2] {
+    let mut out = raw_barrier_widths(road);
+    for (s, w) in out.iter_mut().enumerate() {
+        for (i, v) in w.iter_mut().enumerate() {
+            if road.open_edge[i][s] {
+                *v = 0.0; // a pointy inner corner on loose ground: dirt instead of a barrier
+            }
+        }
+    }
+    out
+}
+
+/// Where the inner barrier of a bend on a loose surface is squeezed to a point (`[left, right]`
+/// per sample). There the barrier is dropped and the ground is dirt road instead. Racetracks
+/// (paved stretches) keep their barriers.
+pub(super) fn pointy_edges(road: &Road) -> Vec<[bool; 2]> {
+    let n = road.n();
+    let raw = raw_barrier_widths(road);
+    let mut out = vec![[false; 2]; n];
+    for s in 0..2 {
+        let hit: Vec<bool> = (0..n)
+            .map(|i| !road.surface[i].is_paved() && raw[s][i] < BARRIER * 0.6)
+            .collect();
+        for i in 0..n {
+            // A little spread, so the cut-off has no stubs left at its ends.
+            out[i][s] = (0..5).any(|k| hit[(i + n + k - 2) % n]);
+        }
+    }
+    out
+}
+
+fn raw_barrier_widths(road: &Road) -> [Vec<f32>; 2] {
     let n = road.n();
     let mut out = [vec![BARRIER; n], vec![BARRIER; n]];
     let mut cand = vec![];
@@ -942,7 +973,13 @@ pub(super) fn build_barrier_mesh(
         for (s, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let (wi, wj) = (widths[s][i], widths[s][j]);
             let open = road.pit_side[i] == side || road.pit_side[j] == side;
-            if wi.max(wj) < 1.5 || road.no_wall[i] || road.no_wall[j] || open {
+            if wi.max(wj) < 1.5
+                || road.no_wall[i]
+                || road.no_wall[j]
+                || road.open_wall[i]
+                || road.open_wall[j]
+                || open
+            {
                 continue; // squeezed out between two stretches, or in the way of a jump
             }
             let (we, wf) = (wear[s][i], wear[s][j]);

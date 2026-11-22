@@ -91,7 +91,7 @@ pub fn project3(p: Vec2, h: f32) -> Vec2 {
 }
 
 /// Road half-width and barrier thickness inside a piece (pixels).
-const ROAD_HALF: f32 = 50.0;
+const ROAD_HALF: f32 = 58.0;
 const BARRIER: f32 = 12.0;
 
 /// Directions are numbered clockwise on screen: 0 = East, 1 = South, 2 = West, 3 = North.
@@ -1126,6 +1126,12 @@ impl Track {
                     (p, None)
                 };
             }
+        }
+        if self.road.open_wall[i] {
+            return (p, None); // no barrier on this stretch
+        }
+        if self.road.open_edge[i][usize::from((p - q).dot(self.road.lerp_nrm(i, t)) > 0.0)] {
+            return (p, None); // dirt in place of a pointy inner barrier
         }
         let wall = wall * self.road.hw_at(i, t) / ROAD_HALF; // the lane narrows with the road
         if d > wall {

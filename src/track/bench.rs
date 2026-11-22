@@ -81,6 +81,8 @@ pub(super) fn build_bench_straight(x0: f32, x1: f32, y: f32, surfaces: &[Surface
         span: zf(0.0),
         bridge: false,
         no_wall: zb(),
+        open_wall: zb(),
+        open_edge: vec![[false; 2]; n],
         pit_side: zf(0.0),
         cross: None,
         cross_near: vec![],

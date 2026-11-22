@@ -310,6 +310,11 @@ pub(super) struct Road {
     pub(super) bridge: bool,
     /// Samples whose barriers are left out because a jump ramp or the other road is in the way.
     pub(super) no_wall: Vec<bool>,
+    /// Stretches on loose ground where the barrier is left out altogether (no wall to see or hit).
+    pub(super) open_wall: Vec<bool>,
+    /// Per sample, `[left, right]`: the inner barrier of a bend squeezed to a point, left out and
+    /// replaced by dirt (loose surfaces only).
+    pub(super) open_edge: Vec<[bool; 2]>,
     /// Beside a pit straight: which side (+1 = the +normal side, -1 = the other, 0 = neither) has
     /// no barrier and opens onto the pit lane.
     pub(super) pit_side: Vec<f32>,
@@ -1900,7 +1905,33 @@ pub(super) fn build_road(
         spec::ICE,
         puddles.iter().filter(|u| u.kind == Liquid::Ice).count(),
     );
-    Road {
+    // Open stretches: here and there on loose surfaces the barrier is left out, so the road just
+    // runs into the land. Never on paved stretches (racetracks keep their walls), at crossings or
+    // beside the pit lane. Added last so nothing above has to care.
+    let mut open_wall = vec![false; n];
+    if n > 200 {
+        for _ in 0..rand::gen_range(2, 5) {
+            let len = rand::gen_range(30usize, 70);
+            let start = rand::gen_range(0, n);
+            let ok = (0..len + 16).all(|k| {
+                let i = (start + k) % n;
+                unpaved(i)
+                    && !no_wall[i]
+                    && !gap[i]
+                    && span[i] == 0.0
+                    && lift[i] == 0.0
+                    && pit_side[i] == 0.0
+            });
+            if ok {
+                for k in 0..len {
+                    open_wall[(start + k) % n] = true;
+                }
+            }
+        }
+    }
+    let mut road = Road {
+        open_edge: vec![[false; 2]; n],
+        open_wall,
         cross,
         cross_near,
         pit_side,
@@ -1927,7 +1958,9 @@ pub(super) fn build_road(
         mud,
         lumps,
         stones,
-    }
+    };
+    road.open_edge = super::mesh::pointy_edges(&road);
+    road
 }
 
 /// One patch of mud on the road centred near `at` (offset a little across it along `nrm`), on a
@@ -1940,7 +1973,8 @@ pub(super) fn mud_patch(at: Vec2, nrm: Vec2, hw: f32, z: f32) -> Puddle {
     let reach = (hw - 3.0 - ry).max(0.0);
     let off = (rand::gen_range(-0.3f32, 0.3) * hw).clamp(-reach, reach);
     let tangent = vec2(nrm.y, -nrm.x);
-    let mut rx = rand::gen_range(52.0, 110.0) * crate::tuning::mud_size();
+    // Short along the road: deep mud is a small section, not a long slog.
+    let mut rx = rand::gen_range(30.0, 60.0) * crate::tuning::mud_size();
     let hump = rand::gen_range(12.0, 22.0) * crate::tuning::mud_hump();
     let waves = if rand::gen_range(0, 2) == 0 {
         0.0
@@ -1948,10 +1982,10 @@ pub(super) fn mud_patch(at: Vec2, nrm: Vec2, hw: f32, z: f32) -> Puddle {
         rand::gen_range(2, 5) as f32
     };
     if waves > 0.0 {
-        rx *= 1.35;
+        rx *= 1.2;
     }
-    // About a third of the patches are only a shallow film or hard-baked mud: low and flat.
-    let firm = if rand::gen_range(0, 10) < 7 {
+    // Most patches are only a shallow film or hard-baked mud: low and flat.
+    let firm = if rand::gen_range(0, 10) < 8 {
         rand::gen_range(0.6f32, 1.0)
     } else {
         0.0
