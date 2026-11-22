@@ -281,7 +281,17 @@ pub struct Game {
     /// How long the shop's test car has been (nearly) stopped, to put it back on the road.
     pub test_stuck: f32,
     /// Shop selection: the part slots, then the dials, then the Race button (`TUNE_ROWS`).
+    /// Derived from `shop_cat`, `shop_row` and `shop_dial` after every shop input.
     pub shop_sel: usize,
+    /// The part slot shown on the shop's carousel.
+    pub shop_cat: usize,
+    /// The shop's parent tab: 0 Upgrades (carousel and options), 1 Tuning (the dials).
+    pub shop_tab: usize,
+    /// Where the cursor is: 0 the tab bar, 1 the carousel, 2 the options, 3 the dials, 4 the Race
+    /// button. Tab 0 walks rows 0, 1, 2, 4; tab 1 walks 0, 3, 4.
+    pub shop_row: usize,
+    /// The dial the cursor is on in the tuning section.
+    pub shop_dial: usize,
     /// Seconds left of the "part just bought" animation in the shop's showroom, and which slot.
     pub shop_flash: f32,
     pub shop_last: usize,
@@ -497,6 +507,10 @@ impl Game {
             captured: None,
             display_dirty: false,
             shop_sel: 0,
+            shop_cat: 0,
+            shop_tab: 0,
+            shop_row: 0,
+            shop_dial: 0,
             track_ready: false,
             fixed_seed: None,
             solo: false,
@@ -1599,6 +1613,10 @@ impl Game {
     pub fn open_shop(&mut self) {
         self.state = State::Shop;
         self.shop_sel = 0;
+        self.shop_cat = 0;
+        self.shop_tab = 0;
+        self.shop_row = 0;
+        self.shop_dial = 0;
         self.tune_view = self.tune.fitted.map(|f| f as usize);
         self.track = Track::generate_varied(4);
         self.track_ready = true;
@@ -1687,83 +1705,124 @@ impl Game {
         }
     }
 
-    /// Shop input. The cursor sits on a part chip, a dial or the Race button. Arrows move it
-    /// (Left/Right turn a dial), Enter fits the part under it or buys it, and the mouse does the
-    /// same by hovering and clicking.
+    /// Shop input. A parent selector picks Upgrades (a carousel of part slots with its options
+    /// below) or Tuning (the dials); the Race button is below both. Left/Right turn the selector or
+    /// carousel (or move between options / turn a dial), Up/Down change row, Enter fits the part
+    /// under the cursor or buys it, and the mouse does the same by hovering and clicking.
     fn update_shop(&mut self, keys: &ButtonInput<KeyCode>) {
         let pressed = |k| keys.just_pressed(k);
-        let sel = self.shop_sel;
         let mut act = pressed(KeyCode::Enter) || pressed(KeyCode::Space);
         let mut go = false;
         let dir = pressed(KeyCode::ArrowRight) as i32 - pressed(KeyCode::ArrowLeft) as i32;
-        if sel < SLOTS {
-            // Chips run left to right across the panel, then on into the next panel.
-            let view = self.tune_view[sel] as i32 + dir;
-            if (0..OPTIONS as i32).contains(&view) {
-                self.tune_view[sel] = view as usize;
-            } else if dir > 0 && sel.is_multiple_of(2) && sel + 1 < SLOTS {
-                self.shop_sel = sel + 1;
-                self.tune_view[sel + 1] = 0;
-            } else if dir < 0 && sel % 2 == 1 {
-                self.shop_sel = sel - 1;
-                self.tune_view[sel - 1] = OPTIONS - 1;
+        let (up, down) = (pressed(KeyCode::ArrowUp), pressed(KeyCode::ArrowDown));
+        let cat = self.shop_cat;
+        let mut step = down as i32 - up as i32;
+        match self.shop_row {
+            0 => {
+                self.shop_tab = (self.shop_tab as i32 + dir).rem_euclid(TABS.len() as i32) as usize;
+                if act {
+                    step = 1;
+                }
             }
-        } else if sel < TUNE_ROWS {
-            self.tune.turn_dial(sel - SLOTS, dir);
+            1 => {
+                if dir != 0 {
+                    self.set_shop_cat(cat_at(cat, dir));
+                }
+                if act {
+                    step = 1;
+                }
+            }
+            2 => {
+                let view = self.tune_view[cat] as i32 + dir;
+                self.tune_view[cat] = view.clamp(0, OPTIONS as i32 - 1) as usize;
+            }
+            3 => {
+                self.tune.turn_dial(self.shop_dial, dir);
+                if up && self.shop_dial > 0 {
+                    self.shop_dial -= 1;
+                    step = 0;
+                } else if down && self.shop_dial + 1 < DIALS {
+                    self.shop_dial += 1;
+                    step = 0;
+                }
+            }
+            _ => {}
         }
-        if pressed(KeyCode::ArrowDown) {
-            self.shop_sel = if sel + 2 < SLOTS {
-                sel + 2
-            } else if sel < SLOTS {
-                SLOTS
-            } else {
-                (sel + 1).min(TUNE_ROWS)
-            };
+        if self.shop_row < 2 || self.shop_row == 3 {
+            act = false;
         }
-        if pressed(KeyCode::ArrowUp) {
-            self.shop_sel = if sel > SLOTS {
-                sel - 1
-            } else if sel == SLOTS {
-                SLOTS - 2
-            } else if sel >= 2 {
-                sel - 2
-            } else {
-                sel
-            };
+        if step != 0 {
+            let rows: &[usize] = if self.shop_tab == 0 { &[0, 1, 2, 4] } else { &[0, 3, 4] };
+            let pos = rows.iter().position(|&r| r == self.shop_row).unwrap_or(0);
+            let to = (pos as i32 + step).clamp(0, rows.len() as i32 - 1) as usize;
+            self.shop_row = rows[to];
+            if self.shop_row == 3 {
+                self.shop_dial = if step > 0 { 0 } else { DIALS - 1 };
+            }
         }
-        if let Some(hit) = self.pointer().and_then(shop_hit) {
+        if let Some(hit) = self.pointer().and_then(|p| shop_hit(p, self.shop_tab)) {
             match hit {
-                ShopHit::Chip(s, o) => {
-                    self.shop_sel = s;
-                    self.tune_view[s] = o;
+                ShopHit::Tab(t) => {
+                    self.shop_row = 0;
+                    if self.click {
+                        self.shop_tab = t;
+                    }
+                    act = false;
+                }
+                ShopHit::Cat(off) => {
+                    self.shop_row = 1;
+                    if self.click && off != 0 {
+                        self.set_shop_cat(cat_at(self.shop_cat, off));
+                    }
+                    act = false;
+                }
+                ShopHit::Option(o) => {
+                    self.shop_row = 2;
+                    self.tune_view[self.shop_cat] = o;
                     // A click fits or buys straight away.
                     act |= self.click;
                 }
                 ShopHit::Dial(d, v) => {
-                    self.shop_sel = SLOTS + d;
+                    self.shop_row = 3;
+                    self.shop_dial = d;
                     if let Some(v) = v.filter(|_| self.click) {
                         self.tune.dial[d] = v;
                     }
                     act = false;
                 }
                 ShopHit::Race => {
-                    self.shop_sel = TUNE_ROWS;
+                    self.shop_row = 4;
                     go = self.click;
                 }
             }
         }
-        if act && self.shop_sel < SLOTS {
-            let (s, o) = (self.shop_sel, self.tune_view[self.shop_sel]);
+        if act && self.shop_row == 2 {
+            let (s, o) = (self.shop_cat, self.tune_view[self.shop_cat]);
             self.use_part(s, o);
-        } else if act && self.shop_sel == TUNE_ROWS {
+        } else if act && self.shop_row == 4 {
             go = true;
         }
+        if self.shop_row != 2 {
+            // Only the options row tries a part on; elsewhere the car shows what is fitted.
+            self.tune_view[self.shop_cat] = self.tune.fitted[self.shop_cat] as usize;
+        }
+        self.shop_sel = match (self.shop_row, self.shop_tab) {
+            (4, _) => TUNE_ROWS,
+            (3, _) | (0, 1) => SLOTS + self.shop_dial,
+            _ => self.shop_cat,
+        };
         if go {
             self.race_no += 1;
             self.shop_sel = 0;
             self.save_career();
             self.start_race();
         }
+    }
+
+    /// Turn the shop's carousel to slot `cat`; the options show what is fitted there.
+    fn set_shop_cat(&mut self, cat: usize) {
+        self.shop_cat = cat;
+        self.tune_view[cat] = self.tune.fitted[cat] as usize;
     }
 
     /// Garage input: Up/Down pick a row, Left/Right (or clicking either half of a row) change it,

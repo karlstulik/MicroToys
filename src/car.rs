@@ -43,8 +43,9 @@ impl Look {
 pub const SLOTS: usize = 6;
 /// Options per slot: 0 is the stock part, 1 and 2 are bought extras.
 pub const OPTIONS: usize = 3;
-/// Number of tuning dials (gearing, downforce, steering).
-pub const DIALS: usize = 3;
+/// Number of tuning dials (gearing, downforce, steering, tyre pressure, ride height, brake bias,
+/// differential).
+pub const DIALS: usize = 7;
 /// Dial positions run 0..=`DIAL_MAX`; `DIAL_MID` is the neutral setting.
 pub const DIAL_MAX: u32 = 6;
 pub const DIAL_MID: u32 = 3;
@@ -147,11 +148,23 @@ pub const SLOT_COLORS: [Color; SLOTS] = [
 ];
 
 /// Names and the two ends of each tuning dial.
-pub const DIAL_NAMES: [&str; DIALS] = ["Gearing", "Downforce", "Steering"];
+pub const DIAL_NAMES: [&str; DIALS] = [
+    "Gearing",
+    "Downforce",
+    "Steering",
+    "Tyre pressure",
+    "Ride height",
+    "Brake bias",
+    "Differential",
+];
 pub const DIAL_ENDS: [(&str, &str); DIALS] = [
     ("Acceleration", "Top speed"),
     ("Low drag", "Grip"),
     ("Stable", "Sharp"),
+    ("Low pressure", "High pressure"),
+    ("Low", "High"),
+    ("Front", "Rear"),
+    ("Open", "Locked"),
 ];
 
 /// How the car's performance is scaled by its parts and dials (1.0 / 0.0 when stock).
@@ -369,6 +382,21 @@ impl Tune {
         m.top *= 1.0 - 0.02 * d(1);
         m.turn *= 1.0 + 0.06 * d(2);
         m.grip *= 1.0 - 0.04 * d(2);
+        // Tyre pressure: soft tyres bite on loose ground, hard ones are quicker and sharper.
+        m.traction -= 0.8 * d(3);
+        m.top *= 1.0 + 0.015 * d(3);
+        m.grip *= 1.0 + 0.02 * d(3);
+        // Ride height: low is slippery-fast on the road, high rides out verges, mud and water.
+        m.susp += 0.8 * d(4);
+        m.top *= 1.0 - 0.02 * d(4);
+        m.grip *= 1.0 - 0.025 * d(4);
+        // Brake bias: a rear bias helps the car rotate into corners but costs stability.
+        m.turn *= 1.0 + 0.03 * d(5);
+        m.grip *= 1.0 - 0.025 * d(5);
+        // Differential: locked gets the power down on slippery ground but pushes wide.
+        m.traction += 0.8 * d(6);
+        m.accel *= 1.0 + 0.02 * d(6);
+        m.turn *= 1.0 - 0.03 * d(6);
         m
     }
 
@@ -919,12 +947,19 @@ impl Car {
         self.bob_pitch_v += dir.dot(f) * hit * 0.006;
     }
 
+    /// Gear (1..=5) the gearbox would be in: same five-gear model as the engine sound.
+    pub fn gear(&self) -> u32 {
+        let f = (self.speed / self.top_speed()).clamp(0.0, 1.5);
+        ((f * 5.0).min(4.999) as u32 + 1).min(5)
+    }
+
     /// Seconds of nitro one full "charge" holds.
     fn nitro_per_charge(&self) -> f32 {
         1.5 + 0.25 * self.mods.boost
     }
 
-    /// Nitro left, in charges (for the HUD).
+    /// Nitro left, in charges (used by the tests; the HUD shows a bar).
+    #[cfg(test)]
     pub fn nitro_charges(&self) -> f32 {
         self.nitro_fuel / self.nitro_per_charge()
     }
@@ -2859,9 +2894,12 @@ mod tests {
         t.turn_dial(0, -9);
         t.turn_dial(2, 2);
         assert_eq!(Tune::from_array(t.to_array()), t);
-        assert_eq!(t.dial, [0, DIAL_MID, DIAL_MID + 2]);
+        assert_eq!(
+            t.dial,
+            [0, DIAL_MID, DIAL_MID + 2, DIAL_MID, DIAL_MID, DIAL_MID, DIAL_MID]
+        );
         // Garbage: unowned parts are never fitted and dials stay in range.
-        let bad = Tune::from_array([2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 99, 99, 99]);
+        let bad = Tune::from_array([2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 99, 99, 99, 99, 99, 99, 99]);
         assert_eq!(bad.fitted, [0; SLOTS]);
         assert_eq!(bad.dial, [DIAL_MAX; DIALS]);
         assert!(bad.is_owned(0, 0));
@@ -2905,6 +2943,23 @@ mod tests {
         let mut c = car_at(Vec2::ZERO, 0.0);
         cage.apply(&mut c);
         assert!(c.armor_level() > 0.0 && c.armor_level() <= 6.0);
+    }
+
+    #[test]
+    fn new_dials_trade_off() {
+        let at = |dial: usize, steps: i32| {
+            let mut t = Tune::default();
+            t.turn_dial(dial, steps);
+            t.mods()
+        };
+        // Low tyre pressure: more traction on loose ground, less top speed.
+        assert!(at(3, -2).traction > 0.0 && at(3, -2).top < 1.0);
+        // High ride height: rides out rough ground, loses top speed.
+        assert!(at(4, 2).susp > 0.0 && at(4, 2).top < 1.0);
+        // Rear brake bias turns in sharper but grips less.
+        assert!(at(5, 2).turn > 1.0 && at(5, 2).grip < 1.0);
+        // Locked differential: traction up, turning down.
+        assert!(at(6, 2).traction > 0.0 && at(6, 2).turn < 1.0);
     }
 
     #[test]

@@ -24,35 +24,75 @@ pub fn in_centered_rect(p: Vec2, y: f32, w: f32, h: f32) -> bool {
     let x = (SCREEN_W - w) / 2.0;
     p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h
 }
-/// Shop rows for the keyboard: the part slots, then the dials; the Race button comes after them
-/// (row `TUNE_ROWS`).
-pub const TUNE_ROWS: usize = crate::car::SLOTS + crate::car::DIALS;
+/// Shop categories on the carousel: one per part slot. The tuning dials are the other tab.
+pub const CATS: usize = crate::car::SLOTS;
+/// The shop's parent selector: "Upgrades" (carousel and options) and "Tuning" (the dials).
+pub const TABS: [&str; 2] = ["UPGRADES", "TUNING"];
+/// Tab card size and the gap between tabs; the row of tabs starts at `TAB_Y`.
+pub const TAB_SIZE: (f32, f32) = (260.0, 48.0);
+pub const TAB_GAP: f32 = 14.0;
+pub const TAB_Y: f32 = 228.0;
+/// The parent card under the tabs that holds the chosen tab's content: top and height.
+pub const PANEL_Y: f32 = 288.0;
+pub const PANEL_H: f32 = 346.0;
 
-/// Shop layout. The part slots are panels in two columns (width, height, column gap, row gap),
-/// each holding one chip per option; the dials are sliders below them.
-pub const PANEL: (f32, f32, f32, f32) = (492.0, 100.0, 16.0, 10.0);
-pub const PANEL_Y: f32 = 232.0;
-/// Chip size and gap inside a panel; the chips start this far below the panel's top.
-pub const CHIP: (f32, f32, f32) = (152.0, 62.0, 8.0);
-pub const CHIP_TOP: f32 = 30.0;
-/// First dial row's top, the pitch between rows and a row's height.
-pub const DIAL_Y: (f32, f32, f32) = (570.0, 50.0, 40.0);
-/// The slider track runs from `DIAL_X.0` for `DIAL_X.1` pixels.
-pub const DIAL_X: (f32, f32) = (330.0, 364.0);
-pub const RACE_BTN_Y: f32 = 730.0;
-
-/// Top-left corner of the panel of slot `s`.
-pub fn panel_pos(s: usize) -> Vec2 {
-    let x0 = (SCREEN_W - (2.0 * PANEL.0 + PANEL.2)) / 2.0;
-    Vec2::new(
-        x0 + (s % 2) as f32 * (PANEL.0 + PANEL.2),
-        PANEL_Y + (s / 2) as f32 * (PANEL.1 + PANEL.3),
+/// Rectangle (x, y, w, h) of tab `t`.
+pub fn tab_rect(t: usize) -> (f32, f32, f32, f32) {
+    let total = TABS.len() as f32 * TAB_SIZE.0 + (TABS.len() - 1) as f32 * TAB_GAP;
+    (
+        (SCREEN_W - total) / 2.0 + t as f32 * (TAB_SIZE.0 + TAB_GAP),
+        TAB_Y,
+        TAB_SIZE.0,
+        TAB_SIZE.1,
     )
 }
+/// Shop rows for the keyboard: the part slots, then the dials; the Race button comes after them
+/// (row `TUNE_ROWS`). `Game::shop_sel` names what the cursor is on in these terms.
+pub const TUNE_ROWS: usize = crate::car::SLOTS + crate::car::DIALS;
 
-/// Top-left corner of the chip for option `o` of slot `s`.
-pub fn chip_pos(s: usize, o: usize) -> Vec2 {
-    panel_pos(s) + Vec2::new(10.0 + o as f32 * (CHIP.0 + CHIP.2), CHIP_TOP)
+/// Carousel: top, the middle card's size and the side cards' size, and the gap between cards.
+pub const CAROUSEL_Y: f32 = 304.0;
+pub const CAR_MID: (f32, f32) = (340.0, 92.0);
+pub const CAR_SIDE: (f32, f32) = (210.0, 66.0);
+pub const CAR_GAP: f32 = 16.0;
+/// Top of the dots under the carousel.
+pub const DOTS_Y: f32 = 408.0;
+/// The option cards below the carousel: top and height (width and gap are in `OPTION_CARD`).
+pub const CONTENT_Y: f32 = 430.0;
+pub const CONTENT_H: f32 = 190.0;
+/// Option card: width and gap.
+pub const OPTION_CARD: (f32, f32) = (316.0, 14.0);
+/// First dial row's top, the pitch between rows and a row's height.
+pub const DIAL_Y: (f32, f32, f32) = (304.0, 44.0, 36.0);
+/// The slider track runs from `DIAL_X.0` for `DIAL_X.1` pixels.
+pub const DIAL_X: (f32, f32) = (330.0, 364.0);
+pub const RACE_BTN_Y: f32 = 700.0;
+/// Rectangle (x, y, w, h) of the carousel card `off` places from the middle one (-1, 0, 1).
+pub fn carousel_rect(off: i32) -> (f32, f32, f32, f32) {
+    let cy = CAROUSEL_Y + CAR_MID.1 / 2.0;
+    if off == 0 {
+        return ((SCREEN_W - CAR_MID.0) / 2.0, CAROUSEL_Y, CAR_MID.0, CAR_MID.1);
+    }
+    let x = if off < 0 {
+        (SCREEN_W - CAR_MID.0) / 2.0 - CAR_GAP - CAR_SIDE.0
+    } else {
+        (SCREEN_W + CAR_MID.0) / 2.0 + CAR_GAP
+    };
+    (x, cy - CAR_SIDE.1 / 2.0, CAR_SIDE.0, CAR_SIDE.1)
+}
+
+/// The category `off` places along the carousel from `cat`, wrapping round.
+pub fn cat_at(cat: usize, off: i32) -> usize {
+    (cat as i32 + off).rem_euclid(CATS as i32) as usize
+}
+
+/// Top-left corner of option card `o`.
+pub fn option_pos(o: usize) -> Vec2 {
+    let total = crate::car::OPTIONS as f32 * OPTION_CARD.0 + (crate::car::OPTIONS - 1) as f32 * OPTION_CARD.1;
+    Vec2::new(
+        (SCREEN_W - total) / 2.0 + o as f32 * (OPTION_CARD.0 + OPTION_CARD.1),
+        CONTENT_Y,
+    )
 }
 
 /// Top of dial row `d`.
@@ -68,32 +108,50 @@ pub fn dial_notch_x(v: u32) -> f32 {
 /// What the pointer is over in the shop.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ShopHit {
-    /// Option `.1` of slot `.0`.
-    Chip(usize, usize),
+    /// Tab `.0` of the parent selector.
+    Tab(usize),
+    /// The carousel card this many places from the middle (-1, 0 or 1).
+    Cat(i32),
+    /// Option card `.0` of the shown part category.
+    Option(usize),
     /// Dial `.0`; the value is set when the pointer is on the track, at that notch.
     Dial(usize, Option<u32>),
     Race,
 }
 
-pub fn shop_hit(p: Vec2) -> Option<ShopHit> {
-    for s in 0..crate::car::SLOTS {
-        for o in 0..crate::car::OPTIONS {
-            let c = chip_pos(s, o);
-            if p.x >= c.x && p.x <= c.x + CHIP.0 && p.y >= c.y && p.y <= c.y + CHIP.1 {
-                return Some(ShopHit::Chip(s, o));
-            }
+/// What the pointer is over in the shop when tab `tab` is shown.
+pub fn shop_hit(p: Vec2, tab: usize) -> Option<ShopHit> {
+    for t in 0..TABS.len() {
+        let (x, y, w, h) = tab_rect(t);
+        if p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h {
+            return Some(ShopHit::Tab(t));
         }
     }
-    for d in 0..crate::car::DIALS {
-        let y = dial_y(d);
-        if p.y >= y && p.y <= y + DIAL_Y.2 && p.x >= 40.0 && p.x <= SCREEN_W - 40.0 {
-            let t = (p.x - (DIAL_X.0 - 14.0)) / (DIAL_X.1 + 28.0);
-            let v = ((p.x - DIAL_X.0) / DIAL_X.1 * crate::car::DIAL_MAX as f32).round();
-            let on_track = (0.0..=1.0).contains(&t);
-            return Some(ShopHit::Dial(
-                d,
-                on_track.then(|| v.clamp(0.0, crate::car::DIAL_MAX as f32) as u32),
-            ));
+    if tab == 0 {
+        for off in -1..=1 {
+            let (x, y, w, h) = carousel_rect(off);
+            if p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h {
+                return Some(ShopHit::Cat(off));
+            }
+        }
+        for o in 0..crate::car::OPTIONS {
+            let c = option_pos(o);
+            if p.x >= c.x && p.x <= c.x + OPTION_CARD.0 && p.y >= c.y && p.y <= c.y + CONTENT_H {
+                return Some(ShopHit::Option(o));
+            }
+        }
+    } else {
+        for d in 0..crate::car::DIALS {
+            let y = dial_y(d);
+            if p.y >= y && p.y <= y + DIAL_Y.2 && p.x >= 40.0 && p.x <= SCREEN_W - 40.0 {
+                let t = (p.x - (DIAL_X.0 - 14.0)) / (DIAL_X.1 + 28.0);
+                let v = ((p.x - DIAL_X.0) / DIAL_X.1 * crate::car::DIAL_MAX as f32).round();
+                let on_track = (0.0..=1.0).contains(&t);
+                return Some(ShopHit::Dial(
+                    d,
+                    on_track.then(|| v.clamp(0.0, crate::car::DIAL_MAX as f32) as u32),
+                ));
+            }
         }
     }
     in_centered_rect(p, RACE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some(ShopHit::Race)
@@ -289,6 +347,18 @@ pub enum Hud {
         align: i32,
         lines: Vec<(String, f32, Color)>,
     },
+    /// One bottom-right unit that follows the window edge: a round speedometer (needle at `speed`
+    /// 0..1, red from `red` on) with the `gear` in it, the nitro tank bar (`nitro` 0..1) and the
+    /// lines of text stacked under it. `half` pins it to the right edge of the left half of the
+    /// window instead (split screen, player 2).
+    Gauges {
+        speed: f32,
+        red: f32,
+        gear: u32,
+        nitro: f32,
+        lines: Vec<String>,
+        half: bool,
+    },
     /// The showroom picture of the player's car, centred horizontally, top at `y`, with an optional
     /// caption along its bottom.
     Preview {
@@ -305,42 +375,66 @@ mod tests {
 
     #[test]
     fn every_shop_item_hits_itself() {
-        use crate::car::{DIALS, DIAL_MAX, OPTIONS, SLOTS};
-        for s in 0..SLOTS {
-            for o in 0..OPTIONS {
-                let c = chip_pos(s, o) + Vec2::new(CHIP.0, CHIP.1) / 2.0;
-                assert_eq!(shop_hit(c), Some(ShopHit::Chip(s, o)));
+        use crate::car::{DIALS, DIAL_MAX, OPTIONS};
+        for t in 0..TABS.len() {
+            let (x, y, w, h) = tab_rect(t);
+            for shown in 0..TABS.len() {
+                assert_eq!(
+                    shop_hit(Vec2::new(x + w / 2.0, y + h / 2.0), shown),
+                    Some(ShopHit::Tab(t))
+                );
             }
+        }
+        for off in -1..=1 {
+            let (x, y, w, h) = carousel_rect(off);
+            assert_eq!(
+                shop_hit(Vec2::new(x + w / 2.0, y + h / 2.0), 0),
+                Some(ShopHit::Cat(off))
+            );
+        }
+        for o in 0..OPTIONS {
+            let c = option_pos(o) + Vec2::new(OPTION_CARD.0, CONTENT_H) / 2.0;
+            assert_eq!(shop_hit(c, 0), Some(ShopHit::Option(o)));
+            assert_eq!(shop_hit(c, 1), None, "hidden on the tuning tab");
         }
         for d in 0..DIALS {
             let y = dial_y(d) + DIAL_Y.2 / 2.0;
             for v in 0..=DIAL_MAX {
                 assert_eq!(
-                    shop_hit(Vec2::new(dial_notch_x(v), y)),
+                    shop_hit(Vec2::new(dial_notch_x(v), y), 1),
                     Some(ShopHit::Dial(d, Some(v)))
                 );
             }
-            assert_eq!(shop_hit(Vec2::new(100.0, y)), Some(ShopHit::Dial(d, None)));
+            assert_eq!(shop_hit(Vec2::new(100.0, y), 1), Some(ShopHit::Dial(d, None)));
         }
         let go = Vec2::new(SCREEN_W / 2.0, RACE_BTN_Y + 10.0);
-        assert_eq!(shop_hit(go), Some(ShopHit::Race));
-        assert_eq!(shop_hit(Vec2::new(2.0, 2.0)), None);
+        assert_eq!(shop_hit(go, 0), Some(ShopHit::Race));
+        assert_eq!(shop_hit(Vec2::new(2.0, 2.0), 0), None);
     }
 
     #[test]
     fn shop_fits_on_screen_without_overlap() {
-        use crate::car::{DIALS, OPTIONS, SLOTS};
-        let last = chip_pos(SLOTS - 1, OPTIONS - 1);
-        assert!(last.x + CHIP.0 <= SCREEN_W && last.y + CHIP.1 < dial_y(0));
-        assert!(
-            chip_pos(0, OPTIONS - 1).x + CHIP.0 < panel_pos(1).x + 2.0,
-            "chips stay inside their panel"
-        );
-        assert!(dial_y(DIALS - 1) + DIAL_Y.2 < RACE_BTN_Y);
+        use crate::car::{DIALS, OPTIONS};
+        let last = option_pos(OPTIONS - 1);
+        assert!(option_pos(0).x >= 0.0 && last.x + OPTION_CARD.0 <= SCREEN_W);
+        assert!(PREVIEW.0 + PREVIEW.2 < TAB_Y && TAB_Y + TAB_SIZE.1 < PANEL_Y);
+        let (_, y, _, h) = carousel_rect(0);
+        assert!(y > PANEL_Y && y + h < DOTS_Y && DOTS_Y + 12.0 < CONTENT_Y);
+        assert!(CONTENT_Y + CONTENT_H < PANEL_Y + PANEL_H);
+        assert!(dial_y(0) > PANEL_Y);
+        assert!(dial_y(DIALS - 1) + DIAL_Y.2 < PANEL_Y + PANEL_H);
+        assert!(PANEL_Y + PANEL_H < RACE_BTN_Y);
+        assert!(carousel_rect(-1).0 > 0.0 && carousel_rect(1).0 + CAR_SIDE.0 < SCREEN_W);
         assert!(
             RACE_BTN_Y + RACE_BTN.1 + 40.0 < 896.0,
             "hint under the button fits"
         );
+    }
+
+    #[test]
+    fn carousel_wraps() {
+        assert_eq!(cat_at(0, -1), CATS - 1);
+        assert_eq!(cat_at(CATS - 1, 1), 0);
     }
 
     #[test]

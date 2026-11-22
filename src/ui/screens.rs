@@ -659,8 +659,22 @@ impl Game {
             None
         };
         let split = self.mode == Mode::Split;
+        let mut info = [String::new(), String::new()];
+        // (lap, place) per player, shown under the gauges.
+        let mut stat = [(1u32, 1u32); 2];
         if matches!(self.state, State::Shop) {
-            // The shop draws its own cash display.
+            // Cash, top right (only here, not during races).
+            out.push(Hud::Rect {
+                x: SCREEN_W - 260.0,
+                y: 6.0,
+                w: 250.0,
+                h: 40.0,
+                fill: Color::new(0.0, 0.0, 0.0, 0.0),
+                border: None,
+                radius: 0.0,
+                align: 1,
+                lines: vec![(format!("Cash ${}", self.money), 28.0, YELLOW)],
+            });
         } else if self.solo {
             // Test drive: just the speed, no laps, places or cash.
             out.push(t(
@@ -675,41 +689,13 @@ impl Game {
                 for i in 0..2 {
                     let car = &self.cars[i];
                     let place = order.iter().position(|&c| c == i).map_or(1, |p| p + 1);
-                    out.push(t(
-                        format!(
-                            "P{}  Lap {}/{}  Pos {}/4  Nitro {}",
-                            i + 1,
-                            (car.lap + 1).min(LAPS),
-                            LAPS,
-                            place,
-                            car.nitro_charges().ceil() as u32
-                        ),
-                        10.0 + (1 - i) as f32 * SCREEN_W / 2.0 + if i == 0 { 8.0 } else { 0.0 },
-                        24.0,
-                        24.0,
-                        WHITE,
-                    ));
+                    info[i] = format!("P{}", i + 1);
+                    stat[i] = ((car.lap + 1).min(LAPS) as u32, place as u32);
                 }
             }
         } else if let Some(cup) = career_cup {
             let race = (self.career.race + 1).min(CUPS[cup].races);
-            out.push(t(
-                format!(
-                    "{} {}/{}  Lap {}/{}  Pos {}/4  Nitro {}  ${}",
-                    CUPS[cup].name,
-                    race,
-                    CUPS[cup].races,
-                    (player.lap + 1).min(LAPS),
-                    LAPS,
-                    pos,
-                    player.nitro_charges().ceil() as u32,
-                    self.money
-                ),
-                10.0,
-                24.0,
-                28.0,
-                WHITE,
-            ));
+            info[0] = format!("{} {}/{}", CUPS[cup].name, race, CUPS[cup].races);
         } else if self.mode == Mode::Career {
             out.push(t(
                 format!("Career  ${}", self.money),
@@ -723,36 +709,38 @@ impl Game {
                 self.state,
                 State::Race | State::Countdown(_) | State::Results
             ) {
-                out.push(t(
-                    format!(
-                        "Online  Lap {}/{}  Pos {}/4  Nitro {}",
-                        (player.lap + 1).min(LAPS),
-                        LAPS,
-                        pos,
-                        player.nitro_charges().ceil() as u32
-                    ),
-                    10.0,
-                    24.0,
-                    28.0,
-                    WHITE,
-                ));
+                info[0] = "Online".to_string();
             }
         } else {
+            info[0] = format!("Race {}", self.race_no + 1);
+        }
+        if !split {
+            stat[0] = ((player.lap + 1).min(LAPS) as u32, pos as u32);
+        }
+
+        // Race info and gauges (speedometer, nitro tank) sit at the bottom corner of each
+        // player's view; outside a race the info line stays at the top.
+        let racing = !self.solo && matches!(self.state, State::Race | State::Countdown(_));
+        for i in 0..2 {
+            if info[i].is_empty() {
+                continue;
+            }
+            let x = if split {
+                10.0 + (1 - i) as f32 * SCREEN_W / 2.0 + if i == 0 { 8.0 } else { 0.0 }
+            } else {
+                10.0
+            };
             out.push(t(
-                format!(
-                    "Race {}  Lap {}/{}  Pos {}/4  Nitro {}  ${}",
-                    self.race_no + 1,
-                    (player.lap + 1).min(LAPS),
-                    LAPS,
-                    pos,
-                    player.nitro_charges().ceil() as u32,
-                    self.money
-                ),
-                10.0,
+                std::mem::take(&mut info[i]),
+                x,
                 24.0,
-                28.0,
+                if split { 24.0 } else { 28.0 },
                 WHITE,
             ));
+            if racing {
+                // The minimap fills the bottom-left corner; the gauges sit at the right edge.
+                gauges(&mut out, &self.cars[i], split && i == 1, stat[i]);
+            }
         }
 
         match &self.state {
@@ -1036,10 +1024,113 @@ fn label(x: f32, y: f32, w: f32, h: f32, align: i32, s: &str, size: f32, col: Co
     }
 }
 
+/// A small picture of part slot `slot` in a square of side `sz` at `x`,`y`, built from rounded
+/// boxes (there are no image assets): engine block, tyre, spring, wing, car body, nitro bottle.
+fn slot_icon(out: &mut Vec<Hud>, slot: usize, x: f32, y: f32, sz: f32, col: Color) {
+    let dark = shade(col, 0.45);
+    let light = Color::new(
+        (col.r + 0.45).min(1.0),
+        (col.g + 0.45).min(1.0),
+        (col.b + 0.45).min(1.0),
+        1.0,
+    );
+    let mut r = |ux: f32, uy: f32, uw: f32, uh: f32, c: Color, rad: f32| {
+        out.push(boxed(x + ux * sz, y + uy * sz, uw * sz, uh * sz, c, None, rad * sz));
+    };
+    match slot {
+        0 => {
+            // Engine: block, three pistons, a pulley and an exhaust.
+            r(0.15, 0.40, 0.70, 0.45, col, 0.08);
+            for i in 0..3 {
+                r(0.22 + i as f32 * 0.21, 0.16, 0.14, 0.28, light, 0.04);
+            }
+            r(0.02, 0.52, 0.16, 0.22, dark, 0.08);
+            r(0.84, 0.52, 0.14, 0.12, dark, 0.04);
+        }
+        1 => {
+            // Tyre: rubber, rim and hub.
+            r(0.04, 0.04, 0.92, 0.92, dark, 0.46);
+            r(0.22, 0.22, 0.56, 0.56, col, 0.28);
+            r(0.40, 0.40, 0.20, 0.20, light, 0.10);
+        }
+        2 => {
+            // Suspension: a spring between two plates.
+            r(0.18, 0.06, 0.64, 0.10, light, 0.04);
+            r(0.18, 0.84, 0.64, 0.10, light, 0.04);
+            for i in 0..5 {
+                r(0.24 + (i % 2) as f32 * 0.12, 0.20 + i as f32 * 0.125, 0.40, 0.07, col, 0.035);
+            }
+        }
+        3 => {
+            // Aero: a wing on its stand with end plates.
+            r(0.04, 0.16, 0.92, 0.18, col, 0.06);
+            r(0.04, 0.06, 0.08, 0.40, light, 0.03);
+            r(0.88, 0.06, 0.08, 0.40, light, 0.03);
+            r(0.46, 0.34, 0.08, 0.30, dark, 0.02);
+            r(0.26, 0.64, 0.48, 0.24, dark, 0.10);
+        }
+        4 => {
+            // Body: side view of a car.
+            r(0.05, 0.46, 0.90, 0.28, col, 0.12);
+            r(0.28, 0.22, 0.44, 0.30, light, 0.10);
+            r(0.14, 0.62, 0.22, 0.22, dark, 0.11);
+            r(0.64, 0.62, 0.22, 0.22, dark, 0.11);
+        }
+        _ => {
+            // Nitro: a bottle with a flame trailing from it.
+            let flame = Color::new(1.0, 0.65, 0.2, 1.0);
+            r(0.30, 0.28, 0.34, 0.64, col, 0.10);
+            r(0.40, 0.10, 0.14, 0.20, light, 0.04);
+            r(0.36, 0.04, 0.22, 0.08, dark, 0.03);
+            r(0.66, 0.50, 0.30, 0.12, flame, 0.06);
+            r(0.66, 0.70, 0.22, 0.09, flame, 0.04);
+        }
+    }
+}
+
+/// Race gauges: a round speedometer (scale runs to 1.6x top speed so nitro does not pin it, red
+/// past 1.2x) with the gear in it, the nitro tank bar under it, then lap and position.
+fn gauges(out: &mut Vec<Hud>, car: &Car, half: bool, (lap, place): (u32, u32)) {
+    let cap = car.nitro_capacity();
+    out.push(Hud::Gauges {
+        speed: (car.speed / (1.6 * car.top_speed())).clamp(0.0, 1.0),
+        red: 0.75,
+        gear: car.gear(),
+        nitro: if cap > 0.0 { car.nitro_fuel / cap } else { 0.0 },
+        lines: vec![format!("Lap {}/{}", lap, LAPS), format!("Pos {}/4", place)],
+        half,
+    });
+}
+
+/// A small picture for the Tuning tab: three sliders with their knobs.
+
+fn tuning_icon(out: &mut Vec<Hud>, x: f32, y: f32, sz: f32, col: Color) {
+    for (i, knob) in [0.3_f32, 0.7, 0.45].into_iter().enumerate() {
+        let ty = y + (0.12 + i as f32 * 0.32) * sz;
+        out.push(boxed(x, ty + 0.05 * sz, sz, 0.1 * sz, shade(col, 0.5), None, 0.05 * sz));
+        out.push(boxed(x + (knob - 0.12) * sz, ty - 0.02 * sz, 0.24 * sz, 0.24 * sz, col, None, 0.12 * sz));
+    }
+}
+
+/// Break `s` into lines of at most `n` characters, at spaces.
+fn wrap(s: &str, n: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in s.split_whitespace() {
+        match lines.last_mut() {
+            Some(l) if l.len() + 1 + word.len() <= n => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
 impl Game {
     /// The shop: the car on its turntable between a bar chart of its stats and a description of
-    /// what the cursor is on, a panel of option chips for every part slot, a slider for each
-    /// tuning dial, and the Race button.
+    /// what the cursor is on, a carousel of categories with the options (or the
+    /// tuning sliders) of the chosen one below it, and the Race button.
     fn shop_hud(&self, out: &mut Vec<Hud>) {
         let green = Color::new(0.45, 0.95, 0.5, 1.0);
         let red = Color::new(0.95, 0.4, 0.35, 1.0);
@@ -1112,7 +1203,7 @@ impl Game {
         }
 
         // What the cursor is on.
-        let mut lines = vec![(format!("Cash  ${}", self.money), 22.0, YELLOW)];
+        let mut lines = vec![];
         let accent = if sel < SLOTS { SLOT_COLORS[sel] } else { grey };
         if sel < SLOTS {
             let o = self.tune_view[sel];
@@ -1162,33 +1253,107 @@ impl Game {
             lines,
         });
 
-        // One panel per slot, with a chip for each option.
-        for slot in 0..SLOTS {
-            let p = panel_pos(slot);
-            let col = SLOT_COLORS[slot];
-            let here = sel == slot;
-            let border = if here {
+        // The parent selector: Upgrades (carousel and options) or Tuning (dials), over one card
+        // that holds the chosen tab's content.
+        let orange = Color::new(1.0, 0.65, 0.2, 1.0);
+        let ups = self.shop_tab == 0;
+        let tab_cols = [YELLOW, orange];
+        for t in 0..TABS.len() {
+            let (x, y, w, h) = tab_rect(t);
+            let col = tab_cols[t];
+            let on = t == self.shop_tab;
+            let border = if on && self.shop_row == 0 {
+                (WHITE, 4.0)
+            } else if on {
                 (shade(col, 0.9), 3.0)
             } else {
                 (grey, 2.0)
             };
-            out.push(boxed(p.x, p.y, PANEL.0, PANEL.1, panel, Some(border), 12.0));
-            out.push(label(
-                p.x + 6.0,
-                p.y + 3.0,
-                300.0,
-                26.0,
-                -1,
-                &SLOT_NAMES[slot].to_uppercase(),
-                20.0,
-                col,
-            ));
+            out.push(Hud::Rect {
+                x,
+                y,
+                w,
+                h,
+                fill: if on { shade(col, 0.28) } else { panel },
+                border: Some(border),
+                radius: 12.0,
+                align: 0,
+                lines: vec![(TABS[t].to_string(), 24.0, if on { col } else { shade(col, 0.55) })],
+            });
+            let ic = if on { col } else { shade(col, 0.55) };
+            if t == 0 {
+                slot_icon(out, 0, x + 16.0, y + (h - 32.0) / 2.0, 32.0, ic);
+            } else {
+                tuning_icon(out, x + 16.0, y + (h - 32.0) / 2.0, 32.0, ic);
+            }
+        }
+        let tcol = tab_cols[self.shop_tab];
+        out.push(boxed(
+            12.0,
+            PANEL_Y,
+            SCREEN_W - 24.0,
+            PANEL_H,
+            Color::new(0.04, 0.05, 0.08, 0.96),
+            Some((shade(tcol, 0.7), 2.0)),
+            14.0,
+        ));
+
+        // The carousel: the category under the cursor in the middle, its neighbours dimmed.
+        let cat = self.shop_cat;
+        for off in (-1..=1).filter(|_| ups) {
+            let (x, y, w, h) = carousel_rect(off);
+            let c = cat_at(cat, off);
+            let col = SLOT_COLORS[c];
+            let mid = off == 0;
+            let lines = if mid {
+                let sub = format!("Fitted: {}", PARTS[c][self.tune.fitted[c] as usize].name);
+                vec![
+                    (SLOT_NAMES[c].to_uppercase(), 34.0, col),
+                    (sub, 16.0, LIGHTGRAY),
+                ]
+            } else {
+                vec![(SLOT_NAMES[c].to_string(), 22.0, shade(col, 0.6))]
+            };
+            let border = if mid && self.shop_row == 1 {
+                (WHITE, 4.0)
+            } else if mid {
+                (shade(col, 0.9), 3.0)
+            } else {
+                (grey, 2.0)
+            };
+            out.push(Hud::Rect {
+                x,
+                y,
+                w,
+                h,
+                fill: if mid { shade(col, 0.2) } else { panel },
+                border: Some(border),
+                radius: 14.0,
+                align: if mid { 0 } else { 1 },
+                lines,
+            });
+            if mid {
+                slot_icon(out, c, x + 18.0, y + (h - 52.0) / 2.0, 52.0, col);
+            } else {
+                slot_icon(out, c, x + 14.0, y + (h - 38.0) / 2.0, 38.0, shade(col, 0.6));
+            }
+        }
+        for c in (0..CATS).filter(|_| ups) {
+            let (d, gap) = (10.0, 22.0);
+            let x = (SCREEN_W - gap * (CATS - 1) as f32) / 2.0 + gap * c as f32 - d / 2.0;
+            let col = if c == cat { SLOT_COLORS[c] } else { grey };
+            out.push(boxed(x, DOTS_Y, d, d, col, None, d / 2.0));
+        }
+
+        if ups {
+            // One card per option of the shown part slot.
+            let col = SLOT_COLORS[cat];
             for o in 0..OPTIONS {
-                let c = chip_pos(slot, o);
-                let part = &PARTS[slot][o];
-                let fitted = self.tune.fitted[slot] as usize == o;
-                let owned = self.tune.is_owned(slot, o);
-                let cursor = here && self.tune_view[slot] == o;
+                let c = option_pos(o);
+                let part = &PARTS[cat][o];
+                let fitted = self.tune.fitted[cat] as usize == o;
+                let owned = self.tune.is_owned(cat, o);
+                let cursor = self.shop_row == 2 && self.tune_view[cat] == o;
                 let fill = if fitted {
                     shade(col, 0.32)
                 } else if owned {
@@ -1212,125 +1377,135 @@ impl Game {
                 } else {
                     (format!("${}", part.price), red)
                 };
+                let mut lines = vec![
+                    (String::new(), 40.0, WHITE),
+                    (
+                        part.name.to_string(),
+                        24.0,
+                        if owned { WHITE } else { LIGHTGRAY },
+                    ),
+                    (status, 19.0, scol),
+                ];
+                for l in wrap(part.hint, 34) {
+                    lines.push((l, 15.0, LIGHTGRAY));
+                }
                 out.push(Hud::Rect {
                     x: c.x,
                     y: c.y,
-                    w: CHIP.0,
-                    h: CHIP.1,
+                    w: OPTION_CARD.0,
+                    h: CONTENT_H,
                     fill,
                     border: Some(border),
-                    radius: 10.0,
+                    radius: 14.0,
                     align: 0,
-                    lines: vec![
-                        (
-                            part.name.to_string(),
-                            18.0,
-                            if owned { WHITE } else { LIGHTGRAY },
-                        ),
-                        (status, 16.0, scol),
-                    ],
+                    lines,
                 });
+                slot_icon(out, cat, c.x + (OPTION_CARD.0 - 54.0) / 2.0, c.y + 14.0, 54.0, col);
+                // Tier pips: how far up the range this option is.
+                for k in 0..OPTIONS {
+                    let on = k <= o;
+                    out.push(boxed(
+                        c.x + OPTION_CARD.0 - 18.0 - 14.0 * (OPTIONS - 1 - k) as f32,
+                        c.y + 12.0,
+                        10.0,
+                        10.0,
+                        if on { col } else { grey },
+                        None,
+                        3.0,
+                    ));
+                }
             }
         }
-
-        // Sliders for the tuning dials.
-        let orange = Color::new(1.0, 0.65, 0.2, 1.0);
-        out.push(boxed(
-            12.0,
-            DIAL_Y.0 - 10.0,
-            SCREEN_W - 24.0,
-            DIAL_Y.1 * DIALS as f32 + 10.0,
-            panel,
-            Some((grey, 2.0)),
-            12.0,
-        ));
-        for d in 0..DIALS {
-            let y = dial_y(d);
-            let here = sel == SLOTS + d;
-            let v = self.tune.dial[d];
-            if here {
-                out.push(boxed(
-                    16.0,
-                    y - 2.0,
-                    SCREEN_W - 32.0,
-                    DIAL_Y.2 + 4.0,
-                    Color::new(1.0, 1.0, 1.0, 0.07),
-                    Some((WHITE, 2.0)),
-                    10.0,
-                ));
-            }
-            let (lo, hi) = DIAL_ENDS[d];
-            let ty = y + (DIAL_Y.2 - 8.0) / 2.0;
-            out.push(label(
-                28.0,
-                y,
-                200.0,
-                DIAL_Y.2,
-                -1,
-                DIAL_NAMES[d],
-                24.0,
-                if here { WHITE } else { LIGHTGRAY },
-            ));
-            out.push(label(
-                DIAL_X.0 - 156.0,
-                y,
-                140.0,
-                DIAL_Y.2,
-                1,
-                lo,
-                17.0,
-                LIGHTGRAY,
-            ));
-            out.push(label(
-                DIAL_X.0 + DIAL_X.1 + 16.0,
-                y,
-                160.0,
-                DIAL_Y.2,
-                -1,
-                hi,
-                17.0,
-                LIGHTGRAY,
-            ));
-            out.push(boxed(
-                DIAL_X.0,
-                ty,
-                DIAL_X.1,
-                8.0,
-                Color::new(0.2, 0.21, 0.27, 1.0),
-                None,
-                4.0,
-            ));
-            // The track fills from the neutral middle out to the knob.
-            let (a, b) = (v.min(DIAL_MID), v.max(DIAL_MID));
-            if a != b {
-                let (xa, xb) = (dial_notch_x(a), dial_notch_x(b));
-                out.push(boxed(xa, ty, xb - xa, 8.0, orange, None, 4.0));
-            }
-            for n in 0..=DIAL_MAX {
-                out.push(boxed(
-                    dial_notch_x(n) - 2.0,
-                    y + (DIAL_Y.2 - 18.0) / 2.0,
-                    4.0,
-                    18.0,
-                    if n == DIAL_MID { LIGHTGRAY } else { grey },
-                    None,
-                    2.0,
-                ));
-            }
-            let kx = dial_notch_x(v);
-            out.push(boxed(
-                kx - 13.0,
-                y + (DIAL_Y.2 - 26.0) / 2.0,
-                26.0,
-                26.0,
+        if !ups {
+            // Sliders for the tuning dials.
+            for d in 0..DIALS {
+                let y = dial_y(d);
+                let here = self.shop_row == 3 && self.shop_dial == d;
+                let v = self.tune.dial[d];
                 if here {
-                    WHITE
-                } else {
-                    Color::new(0.85, 0.87, 0.92, 1.0)
-                },
-                Some((orange, 3.0)),
-                13.0,
-            ));
+                    out.push(boxed(
+                        16.0,
+                        y - 2.0,
+                        SCREEN_W - 32.0,
+                        DIAL_Y.2 + 4.0,
+                        Color::new(1.0, 1.0, 1.0, 0.07),
+                        Some((WHITE, 2.0)),
+                        10.0,
+                    ));
+                }
+                let (lo, hi) = DIAL_ENDS[d];
+                let ty = y + (DIAL_Y.2 - 8.0) / 2.0;
+                out.push(label(
+                    28.0,
+                    y,
+                    250.0,
+                    DIAL_Y.2,
+                    -1,
+                    DIAL_NAMES[d],
+                    22.0,
+                    if here { WHITE } else { LIGHTGRAY },
+                ));
+                out.push(label(
+                    DIAL_X.0 - 156.0,
+                    y,
+                    140.0,
+                    DIAL_Y.2,
+                    1,
+                    lo,
+                    17.0,
+                    LIGHTGRAY,
+                ));
+                out.push(label(
+                    DIAL_X.0 + DIAL_X.1 + 16.0,
+                    y,
+                    160.0,
+                    DIAL_Y.2,
+                    -1,
+                    hi,
+                    17.0,
+                    LIGHTGRAY,
+                ));
+                out.push(boxed(
+                    DIAL_X.0,
+                    ty,
+                    DIAL_X.1,
+                    8.0,
+                    Color::new(0.2, 0.21, 0.27, 1.0),
+                    None,
+                    4.0,
+                ));
+                // The track fills from the neutral middle out to the knob.
+                let (a, b) = (v.min(DIAL_MID), v.max(DIAL_MID));
+                if a != b {
+                    let (xa, xb) = (dial_notch_x(a), dial_notch_x(b));
+                    out.push(boxed(xa, ty, xb - xa, 8.0, orange, None, 4.0));
+                }
+                for n in 0..=DIAL_MAX {
+                    out.push(boxed(
+                        dial_notch_x(n) - 2.0,
+                        y + (DIAL_Y.2 - 18.0) / 2.0,
+                        4.0,
+                        18.0,
+                        if n == DIAL_MID { LIGHTGRAY } else { grey },
+                        None,
+                        2.0,
+                    ));
+                }
+                let kx = dial_notch_x(v);
+                out.push(boxed(
+                    kx - 13.0,
+                    y + (DIAL_Y.2 - 26.0) / 2.0,
+                    26.0,
+                    26.0,
+                    if here {
+                        WHITE
+                    } else {
+                        Color::new(0.85, 0.87, 0.92, 1.0)
+                    },
+                    Some((orange, 3.0)),
+                    13.0,
+                ));
+            }
         }
 
         // The next track's map is drawn in the bottom-left corner by the minimap plugin.
@@ -1355,7 +1530,7 @@ impl Game {
             selected: sel == TUNE_ROWS,
         });
         out.push(Hud::CenterAt {
-            s: "Arrows / mouse: choose   Enter / click: fit or buy".into(),
+            s: "Left / Right: browse   Up / Down: move   Enter / click: fit, buy or race".into(),
             y: RACE_BTN_Y + RACE_BTN.1 + 34.0,
             size: 20.0,
             col: LIGHTGRAY,

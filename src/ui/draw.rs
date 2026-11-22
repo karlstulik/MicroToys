@@ -473,6 +473,164 @@ pub fn hud(
                         }
                     });
             }
+            Hud::Gauges {
+                speed,
+                red,
+                gear,
+                nitro,
+                lines,
+                half,
+            } => {
+                layer += 1;
+                let r = 60.0;
+                let line = |th: f32, l: f32, px: f32, py: f32, a: f32, col: Color| {
+                    (
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(px - l / 2.0),
+                            top: Val::Px(py - th / 2.0),
+                            width: Val::Px(l),
+                            height: Val::Px(th),
+                            ..default()
+                        },
+                        UiTransform::from_rotation(Rot2::radians(a)),
+                        BackgroundColor(col.bevy()),
+                    )
+                };
+                // The whole unit hangs off the window's right edge (or the left half's).
+                commands
+                    .spawn((
+                        HudItem,
+                        GlobalZIndex(layer),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            right: if half { Val::Percent(50.0) } else { Val::Px(0.0) },
+                            bottom: Val::Px(0.0),
+                            margin: UiRect::all(Val::Px(10.0)),
+                            width: Val::Px(2.0 * r),
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::FlexStart,
+                            row_gap: Val::Px(4.0),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|u| {
+                        let rim = 4.0;
+                        let c = r - rim; // centre of the face, in the face's own coordinates
+                        // Dial: silver rim around a dark face.
+                        u.spawn((
+                            Node {
+                                width: Val::Px(2.0 * r),
+                                height: Val::Px(2.0 * r),
+                                padding: UiRect::all(Val::Px(rim)),
+                                border_radius: BorderRadius::all(Val::Px(r)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::new(0.75, 0.75, 0.8, 0.7).bevy()),
+                        ))
+                        .with_children(|rim_p| {
+                            rim_p
+                                .spawn((
+                                    Node {
+                                        width: Val::Percent(100.0),
+                                        height: Val::Percent(100.0),
+                                        border_radius: BorderRadius::all(Val::Px(r)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::new(0.04, 0.04, 0.06, 0.6).bevy()),
+                                ))
+                                .with_children(|p| {
+                                    let sweep = 270f32.to_radians();
+                                    let start = 135f32.to_radians();
+                                    // Ticks: a long one every 10%, short ones between.
+                                    for i in 0..=20 {
+                                        let f = i as f32 / 20.0;
+                                        let a = start + sweep * f;
+                                        let (l, th) = if i % 2 == 0 { (11.0, 3.0) } else { (6.0, 2.0) };
+                                        let rad = c - 5.0 - l / 2.0;
+                                        let col = if f >= red {
+                                            Color::new(1.0, 0.2, 0.15, 1.0)
+                                        } else {
+                                            WHITE
+                                        };
+                                        p.spawn(line(th, l, c + a.cos() * rad, c + a.sin() * rad, a, col));
+                                    }
+                                    // Needle, with a hub over its root.
+                                    let a = start + sweep * speed.clamp(0.0, 1.0);
+                                    let len = c * 0.82;
+                                    p.spawn(line(
+                                        3.0,
+                                        len,
+                                        c + a.cos() * len / 2.0,
+                                        c + a.sin() * len / 2.0,
+                                        a,
+                                        Color::new(1.0, 0.25, 0.15, 1.0),
+                                    ));
+                                    p.spawn((
+                                        Node {
+                                            position_type: PositionType::Absolute,
+                                            left: Val::Px(c - 6.0),
+                                            top: Val::Px(c - 6.0),
+                                            width: Val::Px(12.0),
+                                            height: Val::Px(12.0),
+                                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(Color::new(0.7, 0.7, 0.75, 0.8).bevy()),
+                                    ));
+                                    // The gear, under the hub.
+                                    p.spawn(Node {
+                                        position_type: PositionType::Absolute,
+                                        left: Val::Px(0.0),
+                                        top: Val::Px(c + 8.0),
+                                        width: Val::Px(2.0 * c),
+                                        justify_content: JustifyContent::Center,
+                                        ..default()
+                                    })
+                                    .with_child((
+                                        Text::new(format!("{gear}")),
+                                        TextFont {
+                                            font_size: 26.0.into(),
+                                            ..default()
+                                        },
+                                        TextColor(WHITE.bevy()),
+                                    ));
+                                });
+                        });
+                        // Nitro tank, as wide as the dial.
+                        u.spawn((
+                            Node {
+                                width: Val::Px(2.0 * r),
+                                height: Val::Px(14.0),
+                                padding: UiRect::all(Val::Px(2.0)),
+                                border: UiRect::all(Val::Px(2.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::new(0.0, 0.0, 0.0, 0.55).bevy()),
+                            BorderColor::all(WHITE.bevy()),
+                        ))
+                        .with_child((
+                            Node {
+                                width: Val::Percent(100.0 * nitro.clamp(0.0, 1.0)),
+                                height: Val::Percent(100.0),
+                                border_radius: BorderRadius::all(Val::Px(3.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::new(0.3, 0.6, 1.0, 0.75).bevy()),
+                        ));
+                        for s in lines {
+                            u.spawn((
+                                Text::new(s),
+                                TextFont {
+                                    font_size: 20.0.into(),
+                                    ..default()
+                                },
+                                TextColor(WHITE.bevy()),
+                            ));
+                        }
+                    });
+            }
             Hud::Center { s, size } => {
                 commands
                     .spawn((

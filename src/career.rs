@@ -291,7 +291,7 @@ mod tests {
             points: [16, 12, 6, 3],
             money: 4321,
             livery: [4, 7, 2, 1, 3, 5],
-            tune: [1, 0, 2, 0, 1, 2, 3, 1, 7, 1, 5, 7, 2, 5, 3],
+            tune: [1, 0, 2, 0, 1, 2, 3, 1, 7, 1, 5, 7, 2, 5, 3, 3, 3, 3, 3],
         };
         let back = Career::parse(&c.to_save_text()).expect("parses");
         assert_eq!(back.unlocked, 3);
