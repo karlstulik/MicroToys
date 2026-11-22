@@ -2,6 +2,7 @@
 
 use crate::car::*;
 use crate::career::{Career, CUPS};
+use crate::drivers::Drivers;
 use crate::gfx::{Color, GMesh};
 use crate::input::{self, key_name, Bindings, ACTIONS, SETS};
 use crate::net::{self, Net};
@@ -27,11 +28,11 @@ const RIVAL_LOGOS: [usize; 3] = [3, 2, 6];
 
 /// Paints of the three rivals when the player has paint `player`: each keeps its own colour
 /// unless that is taken, in which case it gets the first free one, so no two cars share a colour.
-pub fn rival_paints(player: usize) -> [usize; 3] {
+pub fn rival_paints(player: usize, wants: [usize; 3]) -> [usize; 3] {
     let mut used = vec![player];
     let mut out = [0; 3];
-    for (i, &(_, want, _)) in RIVALS.iter().enumerate() {
-        let later = |p: usize| RIVALS[i + 1..].iter().any(|r| r.1 == p);
+    for (i, &want) in wants.iter().enumerate() {
+        let later = |p: usize| wants[i + 1..].contains(&p);
         let pick = if used.contains(&want) {
             (0..PAINTS.len())
                 .find(|p| !used.contains(p) && !later(*p))
@@ -47,12 +48,12 @@ pub fn rival_paints(player: usize) -> [usize; 3] {
 
 /// Paints of the two rivals in a split-screen race: each keeps its own colour unless a player
 /// has it, in which case it gets the first free one.
-pub fn split_rival_paints(a: usize, b: usize) -> [usize; 2] {
+pub fn split_rival_paints(a: usize, b: usize, wants: [usize; 3]) -> [usize; 2] {
     let mut used = vec![a, b];
     let mut out = [0; 2];
     for i in 0..2 {
-        let want = RIVALS[i].1;
-        let later = |p: usize| i == 0 && RIVALS[1].1 == p;
+        let want = wants[i];
+        let later = |p: usize| i == 0 && wants[1] == p;
         let pick = if used.contains(&want) {
             (0..PAINTS.len())
                 .find(|p| !used.contains(p) && !later(*p))
@@ -74,6 +75,17 @@ fn contrast_paint(body: usize) -> usize {
     } else {
         7
     }
+}
+
+/// One line of the career scoreboard.
+pub struct ScoreRow {
+    pub name: &'static str,
+    pub player: bool,
+    /// The driver's level (the player has none).
+    pub level: Option<u32>,
+    pub races: u32,
+    pub wins: u32,
+    pub money: u32,
 }
 
 /// Car-choice input shared by the garage and the split screen: Up/Down move the cursor `sel` over
@@ -215,10 +227,16 @@ pub struct Game {
     pub career: Career,
     /// How the player's car looks (chosen in the garage at the start of a career).
     pub livery: Livery,
+    /// The 20 AI drivers: skills, experience, money, cars (see `drivers.rs`).
+    pub drivers: Drivers,
+    /// The three drivers on the grid as cars 1..=3 (indices into `drivers.list`).
+    pub field: [usize; 3],
     /// Selected garage row: 0..4 are the `Livery` fields, 4 is the Continue button.
     pub garage_sel: usize,
     /// A career save file exists (checked when the menu opens).
     pub save_exists: bool,
+    /// The difficulty page is choosing a new career's difficulty rather than a quick race's.
+    pub career_pick: bool,
     pub save_info: String,
     /// Selected row on the cup screen: 0..4 are cups, 4 is "Main Menu".
     pub cup_sel: usize,
@@ -486,8 +504,11 @@ impl Game {
             difficulty: 1,
             career: Career::new(),
             livery: Livery::default(),
+            drivers: Drivers::load().unwrap_or_default(),
+            field: [0, 1, 2],
             garage_sel: 0,
             save_exists: Career::exists(),
+            career_pick: false,
             save_info: String::new(),
             cup_sel: 0,
             cup_msg: vec![],
@@ -657,6 +678,9 @@ impl Game {
         self.track_ready = false;
         self.mode = Mode::Career;
         self.career = Career::new();
+        // A new career starts in a fresh world: the 20 drivers begin again too.
+        self.drivers = Drivers::new();
+        self.save_drivers();
         self.livery = Livery::default();
         self.garage_sel = 0;
         self.tune = Tune::default();
@@ -701,6 +725,12 @@ impl Game {
             .is_some_and(|c| self.career.race >= CUPS[c].races)
         {
             self.finish_cup(); // closed the game on the cup's last results screen
+        }
+    }
+
+    pub fn save_drivers(&self) {
+        if let Err(e) = self.drivers.save() {
+            warn!("could not save the drivers: {e}");
         }
     }
 
@@ -824,6 +854,11 @@ impl Game {
                         self.page = Page::Controls;
                         sel = 0;
                     }
+                    Page::Difficulty if self.career_pick => {
+                        self.career_pick = false;
+                        self.page = Page::Career;
+                        sel = self.save_exists as usize;
+                    }
                     Page::Difficulty => {
                         self.page = Page::Main;
                         sel = 0;
@@ -930,6 +965,17 @@ impl Game {
                         self.menu = Some(2);
                     }
                 }
+                Page::Difficulty if self.career_pick => {
+                    self.career_pick = false;
+                    if sel < DIFFICULTIES.len() {
+                        self.new_career();
+                        self.career.difficulty = sel;
+                        self.save_career();
+                    } else {
+                        self.page = Page::Career;
+                        self.menu = Some(self.save_exists as usize);
+                    }
+                }
                 Page::Difficulty => {
                     if sel < DIFFICULTIES.len() {
                         self.difficulty = sel;
@@ -944,7 +990,9 @@ impl Game {
                     if self.save_exists && sel == 0 {
                         self.continue_career();
                     } else if sel == off {
-                        self.new_career();
+                        self.career_pick = true;
+                        self.page = Page::Difficulty;
+                        self.menu = Some(self.career.difficulty.min(2));
                     } else {
                         self.page = Page::Main;
                         self.menu = Some(1);
@@ -1233,6 +1281,7 @@ impl Game {
                 + nrm * if i.is_multiple_of(2) { -16.0 } else { 16.0 }
         };
 
+        self.pick_field();
         self.cars.clear();
         self.fx.clear();
         // The road starts with the laps of earlier traffic set on the track's features (0 = clean).
@@ -1274,7 +1323,8 @@ impl Game {
                 k != self.livery.kind && !(self.mode == Mode::Split && k == self.livery2.kind)
             })
             .collect();
-        let rival_paints = rival_paints(self.livery.paint);
+        let wants = self.field.map(|d| self.drivers.list[d].paint);
+        let rival_paints = rival_paints(self.livery.paint, wants);
         let split = self.mode == Mode::Split && self.menu.is_none();
         let rival_paints = if split {
             // Player 2 has a car of their own; only two rivals race.
@@ -1282,7 +1332,7 @@ impl Game {
             self.livery2.apply(&mut p2);
             self.tune.apply(&mut p2);
             self.cars.push(p2);
-            let r = split_rival_paints(self.livery.paint, self.livery2.paint);
+            let r = split_rival_paints(self.livery.paint, self.livery2.paint, wants);
             [r[0], r[1], 0]
         } else {
             rival_paints
@@ -1294,9 +1344,20 @@ impl Game {
         } else {
             RIVALS.len()
         };
+        // The drivers pick a car each and set it up for this road (the demo and the bench use
+        // stock cars, so nothing changes in the garages).
+        let setups: Vec<(usize, Tune)> = if self.menu.is_some() || self.solo {
+            (0..rivals)
+                .map(|i| (other_kinds[i % other_kinds.len()], Tune::default()))
+                .collect()
+        } else {
+            let paved = self.track.paved();
+            self.drivers
+                .prepare_field(&self.field[..rivals], &other_kinds, paved)
+        };
         for i in 0..rivals {
             #[allow(unused_mut)]
-            let mut rival = self.rival_car(i, angle, slot(i), rival_paints[i], &other_kinds);
+            let mut rival = self.rival_car(i, angle, slot(i), rival_paints[i], setups[i]);
             #[cfg(feature = "bench")]
             if self.solo {
                 self.solo_tunes[i + 1].apply(&mut rival);
@@ -1312,34 +1373,51 @@ impl Game {
         };
     }
 
-    /// Rival `i` of the grid: its look, personality and skill (stock car, as the player's starts).
-    fn rival_car(&self, i: usize, angle: f32, pos: Vec2, paint: usize, other_kinds: &[usize]) -> Car {
-        let personality = RIVALS[i].2;
-        // Every rival drives a stock car, exactly as the player's starts out: only how well
-        // they drive changes. In a career that follows the cup; quick play follows the chosen
-        // difficulty and still toughens up a little each race.
-        let skill = match (self.mode, self.career.active) {
-            // The menu demo shows everyone driving as well as they can.
-            _ if self.menu.is_some() => 1.0,
-            (Mode::Career, Some(cup)) => career::rival_skill(cup, self.career.race, i),
-            _ => {
-                let base = [0.0, 0.5, 0.9][self.difficulty.min(2)];
-                (base + 0.03 * self.race_no as f32 + 0.03 * i as f32).min(1.0)
-            }
-        };
-                let mut rival = Car::new(pos, angle, PAINTS[paint].1, false);
+    /// Who races on the grid this time: the cup's drivers in a career, otherwise three drivers
+    /// of about the chosen difficulty (the best three behind the menu).
+    fn pick_field(&mut self) {
+        if self.menu.is_some() {
+            self.field = self.drivers.ranking()[..3].try_into().unwrap_or([0, 1, 2]);
+        } else if self.mode == Mode::Career && !self.solo {
+            self.field = self.career.field.map(|d| d as usize);
+        } else if !self.solo && matches!(self.mode, Mode::Quick | Mode::Split) {
+            let window = career::QUICK_RANKS[self.difficulty.min(2)];
+            self.field = self.drivers.pick_field(window);
+        }
+    }
+
+    /// Rival `i` of the grid: its look, personality, skills and the car (`kind`, `tune`) its driver
+    /// chose for this road.
+    fn rival_car(
+        &self,
+        i: usize,
+        angle: f32,
+        pos: Vec2,
+        paint: usize,
+        (kind, tune): (usize, Tune),
+    ) -> Car {
+        let driver = &self.drivers.list[self.field[i]];
+        let mut rival = Car::new(pos, angle, PAINTS[paint].1, false);
         rival.stripe = RIVAL_STRIPES[i];
         rival.stripe_color = PAINTS[contrast_paint(paint)].1;
         rival.logo = RIVAL_LOGOS[i];
         rival.logo_color = rival.stripe_color;
-        // The menu demo has no ramming: the madman drives a tidy race like everyone else.
-        rival.personality = if self.menu.is_some() && personality == Personality::Madman {
-            Personality::Hurricane
+        tune.apply(&mut rival);
+        rival.kind = kind;
+        if self.menu.is_some() {
+            // The menu demo shows everyone driving as well as they can, and has no ramming: the
+            // madman drives a tidy race like everyone else.
+            rival.skill = 1.0;
+            rival.personality = if driver.personality == Personality::Madman {
+                Personality::Hurricane
+            } else {
+                driver.personality
+            };
         } else {
-            personality
-        };
-        rival.skill = skill;
-        rival.kind = other_kinds[i % other_kinds.len()];
+            rival.skill = driver.overall();
+            rival.aspects = Some(driver.skills);
+            rival.personality = driver.personality;
+        }
         rival
     }
 
@@ -1522,6 +1600,8 @@ impl Game {
                             .is_some_and(|c| self.career.race >= CUPS[c].races);
                     if cup_done {
                         self.finish_cup();
+                    } else if self.mode == Mode::Career && self.career.active.is_none() {
+                        self.state = State::CupSelect; // a single race: back to the dashboard
                     } else {
                         self.open_shop();
                     }
@@ -1541,7 +1621,7 @@ impl Game {
                 }
             }
             State::CupSelect => {
-                let n = CUPS.len() + 1;
+                let n = CUPS.len() + 2;
                 if keys.just_pressed(KeyCode::ArrowDown) {
                     self.cup_sel = (self.cup_sel + 1) % n;
                 }
@@ -1554,12 +1634,32 @@ impl Game {
                     go |= self.click;
                 }
                 if go {
-                    if self.cup_sel == CUPS.len() {
+                    if self.cup_sel == CUPS.len() + 1 {
                         self.open_menu();
+                    } else if self.cup_sel == CUPS.len() {
+                        // A single race outside the cups: prize money, no points.
+                        self.career.active = None;
+                        self.career.field = self
+                            .drivers
+                            .pick_field(career::shifted_ranks(
+                                career::QUICK_RANKS[1],
+                                self.career.difficulty,
+                            ))
+                            .map(|d| d as u32);
+                        self.shop_sel = 0;
+                        self.open_shop();
                     } else if self.cup_sel < self.career.unlocked {
                         self.career.active = Some(self.cup_sel);
                         self.career.race = 0;
                         self.career.points = [0; 4];
+                        // The shop shows who you will be racing against.
+                        self.career.field = self
+                            .drivers
+                            .pick_field(career::shifted_ranks(
+                                career::FIELD_RANKS[self.cup_sel],
+                                self.career.difficulty,
+                            ))
+                            .map(|d| d as u32);
                         self.shop_sel = 0;
                         self.save_career();
                         self.open_shop();
@@ -1579,9 +1679,11 @@ impl Game {
         if self.mode == Mode::Online {
             self.net_names
         } else if self.mode == Mode::Split {
-            ["Player 1", "Player 2", RIVALS[0].0, RIVALS[1].0]
+            let name = |i: usize| self.drivers.list[self.field[i]].name;
+            ["Player 1", "Player 2", name(0), name(1)]
         } else {
-            ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0]
+            let name = |i: usize| self.drivers.list[self.field[i]].name;
+            ["You", name(0), name(1), name(2)]
         }
     }
 
@@ -1590,9 +1692,10 @@ impl Game {
         if self.mode == Mode::Online && self.cars.len() == 4 {
             return std::array::from_fn(|i| self.cars[i].color);
         }
-        let r = rival_paints(self.livery.paint);
+        let wants = self.field.map(|d| self.drivers.list[d].paint);
+        let r = rival_paints(self.livery.paint, wants);
         if self.mode == Mode::Split {
-            let r = split_rival_paints(self.livery.paint, self.livery2.paint);
+            let r = split_rival_paints(self.livery.paint, self.livery2.paint, wants);
             return [
                 self.livery.color(),
                 self.livery2.color(),
@@ -2129,10 +2232,60 @@ impl Game {
             }
             self.money += self.last_prize;
             self.state = State::Results;
+            self.update_drivers();
+            if self.mode == Mode::Career {
+                self.career.races += 1;
+                self.career.wins += (place == 1) as u32;
+            }
             if self.mode == Mode::Career {
                 self.save_career();
             }
         }
+    }
+
+    /// A real race is over: the drivers in it bank their results, everyone else races off screen,
+    /// and all of them learn and shop (see `Drivers::after_race`).
+    fn update_drivers(&mut self) {
+        if self.solo {
+            return;
+        }
+        let results: Vec<(usize, usize)> = self
+            .race_order
+            .iter()
+            .enumerate()
+            .filter(|&(_, &car)| car >= 1)
+            .map(|(rank, &car)| (self.field[car - 1], rank + 1))
+            .collect();
+        let paved = self.track.paved();
+        self.drivers.after_race(&results, paved);
+        self.save_drivers();
+    }
+
+    /// The career scoreboard: you and the 20 drivers, most wins first (then richest).
+    pub fn scoreboard(&self) -> Vec<ScoreRow> {
+        let mut rows: Vec<ScoreRow> = self
+            .drivers
+            .list
+            .iter()
+            .map(|d| ScoreRow {
+                name: d.name,
+                player: false,
+                level: Some(d.level),
+                races: d.races,
+                wins: d.wins,
+                money: d.money,
+            })
+            .collect();
+        rows.push(ScoreRow {
+            name: "You",
+            player: true,
+            level: None,
+            races: self.career.races,
+            wins: self.career.wins,
+            money: self.money,
+        });
+        rows.sort_by(|a, b| b.wins.cmp(&a.wins).then(b.money.cmp(&a.money)));
+        rows
     }
 
     pub fn standings(&self) -> Vec<usize> {

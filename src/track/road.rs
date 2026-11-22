@@ -310,10 +310,8 @@ pub(super) struct Road {
     pub(super) bridge: bool,
     /// Samples whose barriers are left out because a jump ramp or the other road is in the way.
     pub(super) no_wall: Vec<bool>,
-    /// Stretches on loose ground where the barrier is left out altogether (no wall to see or hit).
-    pub(super) open_wall: Vec<bool>,
-    /// Per sample, `[left, right]`: the inner barrier of a bend squeezed to a point, left out and
-    /// replaced by dirt (loose surfaces only).
+    /// Per sample, `[left, right]`: the inside of a tight bend left open for cars to cut
+    /// (loose surfaces only; no barrier, dirt ground).
     pub(super) open_edge: Vec<[bool; 2]>,
     /// Beside a pit straight: which side (+1 = the +normal side, -1 = the other, 0 = neither) has
     /// no barrier and opens onto the pit lane.
@@ -1931,33 +1929,7 @@ pub(super) fn build_road(
         spec::ICE,
         puddles.iter().filter(|u| u.kind == Liquid::Ice).count(),
     );
-    // Open stretches: here and there on loose surfaces the barrier is left out, so the road just
-    // runs into the land. Never on paved stretches (racetracks keep their walls), at crossings or
-    // beside the pit lane. Added last so nothing above has to care.
-    let mut open_wall = vec![false; n];
-    if n > 200 {
-        for _ in 0..rand::gen_range(2, 5) {
-            let len = rand::gen_range(30usize, 70);
-            let start = rand::gen_range(0, n);
-            let ok = (0..len + 16).all(|k| {
-                let i = (start + k) % n;
-                unpaved(i)
-                    && !no_wall[i]
-                    && !gap[i]
-                    && span[i] == 0.0
-                    && lift[i] == 0.0
-                    && pit_side[i] == 0.0
-            });
-            if ok {
-                for k in 0..len {
-                    open_wall[(start + k) % n] = true;
-                }
-            }
-        }
-    }
     let mut road = Road {
-        open_edge: vec![[false; 2]; n],
-        open_wall,
         cross,
         cross_near,
         pit_side,
@@ -1970,6 +1942,7 @@ pub(super) fn build_road(
         span,
         bridge: kind == Cross::Bridge && cross.is_some() && hubs.is_some(),
         no_wall,
+        open_edge: vec![],
         open: false,
         pos,
         nrm,
@@ -1985,7 +1958,7 @@ pub(super) fn build_road(
         lumps,
         stones,
     };
-    road.open_edge = super::mesh::pointy_edges(&road);
+    road.open_edge = super::mesh::cut_corners(&road);
     road
 }
 

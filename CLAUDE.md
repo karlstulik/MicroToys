@@ -44,7 +44,8 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 | `plugins/` | One small plugin per concern (`logic`, `scene`, `showroom`, `hud`, `minimap`, `audio`, `window`, `debug`); per-frame order via the `Frame` system sets in `plugins/mod.rs`. Debug env vars live in `plugins/debug.rs` |
 | `game.rs` | `Game` resource, `State` (Countdown/Race/Results/Shop/CupSelect/CupResults), `Page` (Main/Career/Options/Difficulty/Help), `Mode`, rules |
 | `car.rs` | Car physics, AI, collisions, `Tune` (6 slots of swappable parts plus 3 tuning dials, applied to a car as `Mods`; `Look` is the cosmetic add-on levels derived from it), `LAPS`=4 |
-| `career.rs` | Four cups, points, standings; saves to `career.sav` (key=value text, written via tmp file + rename; gitignored) |
+| `drivers.rs` | The 20 AI drivers (plain Rust, own RNG): six skills each (`car::PACE`..`NITRO`, fed to `Car::aspects` and used by `ai_controls`), xp/levels, a purse, and a garage of one `Tune` per car design. After every real race (`Game::update_drivers`) the drivers in it bank their place, the rest race off screen (`Drivers::after_race`), and everyone learns, shops (`Driver::manage`) and sets dials for the road (`Driver::prepare`). Career cups and quick play draw rivals by rank window (`career::FIELD_RANKS` / `QUICK_RANKS`). World saved to `drivers.sav` (gitignored); a new career resets it. Online play still uses the stock `RIVALS` |
+| `career.rs` | Four cups, points, standings, the cup's three rival drivers; saves to `career.sav` (key=value text, written via tmp file + rename; gitignored) |
 | `track.rs` + `track/` | Procedural circuit: `layout` (grid cells + road shapes), `road` (smooth ribbon, banking, puddles), `terrain`, `mesh`, `scenery` (largest file), `textures` (32x32 tiles, themes) |
 | `ui/` | `Hud` description (`mod.rs`), 2D drawing (`draw.rs`), menu screens and the shop (`screens.rs`) |
 | `input.rs` | Merges WASD + gamepad into the arrow/Enter/Esc keyboard input the logic reads – add new bindings here, not in game code |
@@ -74,5 +75,5 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 - Prefer small helper functions over wide parameter lists only when it helps readability (the lint allow is intentional).
 - No external assets: generate textures/sounds in code.
 - Keep game rules out of Bevy systems; put them in `game.rs` / `car.rs` so they stay unit-testable.
-- Don't commit `target/`, `career.sav`, or `career.sav.tmp`.
+- Don't commit `target/`, `career.sav`, `drivers.sav` or their `.tmp` files.
 - Keep `screenshots/README.md` up to date: a list of images grouped by artifact type (surfaces, crossings, ...). Update it whenever a screenshot is added, renamed or removed.

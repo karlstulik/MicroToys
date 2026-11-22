@@ -3,7 +3,7 @@
 use super::*;
 use crate::car::*;
 use crate::career::CUPS;
-use crate::game::{Game, Mode, Page, State, RIVALS};
+use crate::game::{Game, Mode, Page, State};
 use crate::gfx::{Color, LIGHTGRAY, WHITE, YELLOW};
 use crate::track::{SCREEN_H, SCREEN_W};
 
@@ -663,16 +663,16 @@ impl Game {
         // (lap, place) per player, shown under the gauges.
         let mut stat = [(1u32, 1u32); 2];
         if matches!(self.state, State::Shop) {
-            // Cash, top right (only here, not during races).
+            // Cash, level with the tabs on their left (the top is taken by the car and the panels).
             out.push(Hud::Rect {
-                x: SCREEN_W - 260.0,
-                y: 6.0,
-                w: 250.0,
-                h: 40.0,
-                fill: Color::new(0.0, 0.0, 0.0, 0.0),
-                border: None,
-                radius: 0.0,
-                align: 1,
+                x: 12.0,
+                y: TAB_Y,
+                w: 220.0, // the first tab starts at x = 245
+                h: TAB_SIZE.1,
+                fill: Color::new(0.07, 0.08, 0.12, 0.96),
+                border: Some((Color::new(0.8, 0.7, 0.2, 1.0), 2.0)),
+                radius: 12.0,
+                align: 0,
                 lines: vec![(format!("Cash ${}", self.money), 28.0, YELLOW)],
             });
         } else if self.solo {
@@ -827,7 +827,7 @@ impl Game {
                         col: YELLOW,
                     });
                     for (row, &car) in self.career.order().iter().enumerate() {
-                        let names = ["You", RIVALS[0].0, RIVALS[1].0, RIVALS[2].0];
+                        let names = self.car_names();
                         let cols = self.car_colors();
                         let s = format!(
                             "{}.  {:<10} {:>3} pts",
@@ -932,52 +932,193 @@ impl Game {
             }
             State::SplitSelect => self.split_select_hud(&mut out),
             State::Lobby => self.lobby_hud(&mut out),
-            State::CupSelect => {
-                out.push(Hud::Center {
-                    s: "CAREER".into(),
-                    size: 56.0,
-                });
-                out.push(Hud::CenterAt {
-                    s: format!("Cash: ${}", self.money),
-                    y: 250.0,
-                    size: 30.0,
-                    col: YELLOW,
-                });
-                for (i, cup) in CUPS.iter().enumerate() {
-                    let _ = cup;
-                    out.push(Hud::Banner {
-                        y: CUP_ROW_Y + i as f32 * CUP_ROW.0,
-                        cup: i,
-                        open: i < self.career.unlocked,
-                        best: self.career.best[i],
-                        selected: self.cup_sel == i,
-                    });
-                }
-                out.push(Hud::Button {
-                    dx: 0.0,
-                    y: CUP_BACK_Y,
-                    w: 400.0,
-                    h: 56.0,
-                    label: "Main Menu".into(),
-                    col: Color::new(0.3, 0.3, 0.4, 1.0),
-                    selected: self.cup_sel == CUPS.len(),
-                });
-                out.push(Hud::CenterAt {
-                    s: "Finish top two in a cup to unlock the next one".into(),
-                    y: CUP_BACK_Y + 56.0 + 36.0,
-                    size: 22.0,
-                    col: LIGHTGRAY,
-                });
-                out.push(Hud::CenterAt {
-                    s: "Up/Down or mouse: choose   Enter / click: enter".into(),
-                    y: CUP_BACK_Y + 56.0 + 66.0,
-                    size: 22.0,
-                    col: LIGHTGRAY,
-                });
-            }
+            State::CupSelect => self.dashboard_hud(&mut out),
             State::Shop => self.shop_hud(&mut out),
         }
         out
+    }
+}
+
+impl Game {
+    /// The three drivers of the cup, as a strip along the bottom of the shop (right of the
+    /// minimap, under the hint): name, level, style and a small bar for each skill.
+    fn rivals_strip(&self, out: &mut Vec<Hud>) {
+        let panel = Color::new(0.07, 0.08, 0.12, 0.96);
+        let (x0, y0, gap) = (196.0, 818.0, 8.0);
+        let (w, h) = ((SCREEN_W - 12.0 - x0 - 2.0 * gap) / 3.0, 70.0);
+        out.push(label(x0, y0 - 18.0, 300.0, 16.0, -1, if self.career.active.is_some() { "YOUR RIVALS THIS CUP" } else { "YOUR RIVALS THIS RACE" }, 13.0, LIGHTGRAY));
+        let short = ["PAC", "BRK", "COR", "RAC", "OFF", "NOS"];
+        for (n, &di) in self.career.field.iter().enumerate() {
+            let d = &self.drivers.list[di as usize];
+            let x = x0 + n as f32 * (w + gap);
+            out.push(boxed(x, y0, w, h, panel, Some((PAINTS[d.paint].1, 2.0)), 8.0));
+            let style = match d.personality {
+                Personality::Steady => "Steady",
+                Personality::Madman => "Madman",
+                Personality::Hurricane => "Smooth",
+                Personality::Jammin => "Defensive",
+            };
+            out.push(label(x + 8.0, y0 + 4.0, 118.0, 22.0, -1, d.name, 18.0, WHITE));
+            let lv = format!("Lv {}   {}%", d.level, (d.overall() * 100.0).round());
+            out.push(label(x + 8.0, y0 + 26.0, 118.0, 18.0, -1, &lv, 13.0, LIGHTGRAY));
+            out.push(label(x + 8.0, y0 + 44.0, 118.0, 18.0, -1, style, 13.0, LIGHTGRAY));
+            // Skill bars in two columns of three, to the right of the text.
+            for (a, name) in short.iter().enumerate() {
+                let bx = x + 132.0 + (a / 3) as f32 * 68.0;
+                let by = y0 + 5.0 + (a % 3) as f32 * 21.0;
+                out.push(label(bx, by, 28.0, 16.0, -1, name, 12.0, LIGHTGRAY));
+                out.push(boxed(bx + 28.0, by + 4.0, 34.0, 8.0, Color::new(0.25, 0.27, 0.33, 1.0), None, 4.0));
+                out.push(boxed(
+                    bx + 28.0,
+                    by + 4.0,
+                    34.0 * d.skills[a].clamp(0.03, 1.0),
+                    8.0,
+                    Color::new(0.35, 0.85, 0.45, 1.0),
+                    None,
+                    4.0,
+                ));
+            }
+        }
+    }
+
+    /// The career lobby as a dashboard: the tournaments and the single race on the left, a summary
+    /// of your career under them, and every driver ranked on the right.
+    fn dashboard_hud(&self, out: &mut Vec<Hud>) {
+        let panel = Color::new(0.07, 0.08, 0.12, 0.96);
+        let blue = Color::new(0.20, 0.40, 0.55, 0.9);
+        out.push(Hud::CenterAt {
+            s: "CAREER".into(),
+            y: 56.0,
+            size: 44.0,
+            col: YELLOW,
+        });
+        out.push(label(DASH_X, 80.0, DASH_W, 24.0, -1, "TOURNAMENTS AND RACES", 18.0, LIGHTGRAY));
+
+        // --- Left: one card per cup, then the single race ---
+        for i in 0..=CUPS.len() {
+            let y = DASH_Y + i as f32 * DASH_PITCH;
+            let selected = self.cup_sel == i;
+            let (title, tagline, status, badge, emblem, bg, accent, text, open);
+            if i < CUPS.len() {
+                let b = &CUPS[i].banner;
+                open = i < self.career.unlocked;
+                let best = self.career.best[i];
+                let k = if open { 1.0 } else { 0.45 };
+                let tone = |c: [f32; 3]| Color::new(c[0] * k, c[1] * k, c[2] * k, 1.0);
+                (bg, accent, text) = (tone(b.bg), tone(b.accent), tone(b.text));
+                title = b.title.to_string();
+                tagline = b.tagline.to_string();
+                status = if !open {
+                    "LOCKED - finish top 2 in the previous cup".to_string()
+                } else if best > 0 {
+                    format!("Best finish: {}", crate::career::ordinal(best))
+                } else {
+                    "Not yet raced".to_string()
+                };
+                badge = format!("{} RACES", CUPS[i].races);
+                emblem = if open { b.emblem } else { "?" };
+            } else {
+                (bg, accent, text) = (
+                    Color::new(0.07, 0.24, 0.17, 1.0),
+                    Color::new(0.45, 0.95, 0.55, 1.0),
+                    Color::new(0.9, 1.0, 0.92, 1.0),
+                );
+                open = true;
+                title = "SINGLE RACE".to_string();
+                tagline = "One race against three rivals".to_string();
+                status = "Prize money only, no points".to_string();
+                badge = "1 RACE".to_string();
+                emblem = "R";
+            }
+            let lift = if selected { 1.25 } else { 0.8 };
+            out.push(Hud::Rect {
+                x: DASH_X,
+                y,
+                w: DASH_W,
+                h: DASH_H,
+                fill: Color::new(bg.r * lift, bg.g * lift, bg.b * lift, 1.0),
+                border: Some(if selected { (WHITE, 4.0) } else { (accent, 2.0) }),
+                radius: 14.0,
+                align: 0,
+                lines: vec![],
+            });
+            out.push(boxed(DASH_X + 12.0, y + 14.0, 56.0, 56.0, bg, Some((accent, 3.0)), 28.0));
+            out.push(label(DASH_X + 12.0, y + 14.0, 56.0, 56.0, 0, emblem, 26.0, accent));
+            out.push(label(DASH_X + 80.0, y + 6.0, 290.0, 28.0, -1, &title, 22.0, text));
+            let dim = Color::new(text.r * 0.85, text.g * 0.85, text.b * 0.85, 1.0);
+            out.push(label(DASH_X + 80.0, y + 34.0, 390.0, 20.0, -1, &tagline, 14.0, dim));
+            out.push(label(DASH_X + 80.0, y + 57.0, 390.0, 20.0, -1, &status, 14.0, accent));
+            let bc = if open { YELLOW } else { LIGHTGRAY };
+            out.push(label(DASH_X + DASH_W - 110.0, y + 8.0, 100.0, 24.0, 1, &badge, 17.0, bc));
+        }
+
+        // --- Left: your career at a glance ---
+        let board = self.scoreboard();
+        let rank = board.iter().position(|r| r.player).map_or(1, |p| p + 1);
+        let won = self.career.best.iter().filter(|&&b| b == 1).count();
+        out.push(Hud::Rect {
+            x: DASH_X,
+            y: 576.0,
+            w: DASH_W,
+            h: 152.0,
+            fill: panel,
+            border: Some((Color::new(0.3, 0.32, 0.4, 1.0), 2.0)),
+            radius: 12.0,
+            align: -1,
+            lines: vec![
+                ("YOUR CAREER".to_string(), 16.0, LIGHTGRAY),
+                (format!("Cash ${}", self.money), 24.0, YELLOW),
+                (format!("Ranked {} of {} drivers", rank, board.len()), 20.0, WHITE),
+                (
+                    format!("{} races   {} wins   {} cups won", self.career.races, self.career.wins, won),
+                    18.0,
+                    WHITE,
+                ),
+            ],
+        });
+        out.push(Hud::Button {
+            dx: DASH_X + DASH_W / 2.0 - SCREEN_W / 2.0,
+            y: DASH_MENU_Y,
+            w: DASH_W,
+            h: 56.0,
+            label: "Main Menu".into(),
+            col: Color::new(0.3, 0.3, 0.4, 1.0),
+            selected: self.cup_sel == CUPS.len() + 1,
+        });
+
+        // --- Right: all the drivers, most wins first ---
+        let (px, pw) = (504.0, SCREEN_W - 12.0 - 504.0);
+        out.push(boxed(px, 80.0, pw, 712.0, panel, Some((Color::new(0.3, 0.32, 0.4, 1.0), 2.0)), 12.0));
+        out.push(label(px + 12.0, 84.0, 300.0, 24.0, -1, "ALL DRIVERS", 18.0, LIGHTGRAY));
+        // Left edge, width and alignment of the rank, name, level, races, wins and cash columns.
+        let cols = [(514.0, 34.0, 1), (556.0, 140.0, -1), (700.0, 46.0, 1), (750.0, 56.0, 1), (810.0, 50.0, 1), (866.0, 126.0, 1)];
+        for (c, h) in cols.iter().zip(["#", "Driver", "Lv", "Races", "Wins", "Cash"]) {
+            out.push(label(c.0, 108.0, c.1, 20.0, c.2, h, 14.0, LIGHTGRAY));
+        }
+        for (i, r) in board.iter().enumerate() {
+            let y = 132.0 + i as f32 * 31.0;
+            if r.player {
+                out.push(boxed(px + 4.0, y - 1.0, pw - 8.0, 29.0, blue, None, 6.0));
+            }
+            let col = if r.player { YELLOW } else { WHITE };
+            let cells = [
+                (i + 1).to_string(),
+                r.name.to_string(),
+                r.level.map_or("-".to_string(), |l| l.to_string()),
+                r.races.to_string(),
+                r.wins.to_string(),
+                format!("${}", r.money),
+            ];
+            for (c, s) in cols.iter().zip(&cells) {
+                out.push(label(c.0, y, c.1, 26.0, c.2, s, 20.0, col));
+            }
+        }
+        out.push(Hud::CenterAt {
+            s: "Up / Down or mouse: choose   Enter / click: start   Drivers ranked by wins, then cash".into(),
+            y: 848.0,
+            size: 18.0,
+            col: LIGHTGRAY,
+        });
     }
 }
 
@@ -1535,5 +1676,8 @@ impl Game {
             size: 20.0,
             col: LIGHTGRAY,
         });
+        if self.mode == Mode::Career {
+            self.rivals_strip(out);
+        }
     }
 }

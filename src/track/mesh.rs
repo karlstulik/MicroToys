@@ -85,34 +85,7 @@ pub(super) fn lighting(normal: Vec3) -> f32 {
 /// two stretches run close together (they meet in the middle instead), and stops the inner
 /// barrier of a tight bend from folding over itself past the bend's centre.
 pub(super) fn barrier_widths(road: &Road) -> [Vec<f32>; 2] {
-    let mut out = raw_barrier_widths(road);
-    for (s, w) in out.iter_mut().enumerate() {
-        for (i, v) in w.iter_mut().enumerate() {
-            if road.open_edge[i][s] {
-                *v = 0.0; // a pointy inner corner on loose ground: dirt instead of a barrier
-            }
-        }
-    }
-    out
-}
-
-/// Where the inner barrier of a bend on a loose surface is squeezed to a point (`[left, right]`
-/// per sample). There the barrier is dropped and the ground is dirt road instead. Racetracks
-/// (paved stretches) keep their barriers.
-pub(super) fn pointy_edges(road: &Road) -> Vec<[bool; 2]> {
-    let n = road.n();
-    let raw = raw_barrier_widths(road);
-    let mut out = vec![[false; 2]; n];
-    for s in 0..2 {
-        let hit: Vec<bool> = (0..n)
-            .map(|i| !road.surface[i].is_paved() && raw[s][i] < BARRIER * 0.6)
-            .collect();
-        for i in 0..n {
-            // A little spread, so the cut-off has no stubs left at its ends.
-            out[i][s] = (0..5).any(|k| hit[(i + n + k - 2) % n]);
-        }
-    }
-    out
+    raw_barrier_widths(road)
 }
 
 fn raw_barrier_widths(road: &Road) -> [Vec<f32>; 2] {
@@ -213,44 +186,7 @@ pub(super) fn barrier_wear(road: &Road) -> [Vec<Wear>; 2] {
     let n = road.n();
     let dmg_scale = rand::gen_range(0.45f32, 1.0);
     let dirt_scale = rand::gen_range(0.5f32, 1.0);
-
-    // How sharp each bend is, and which side is its outside.
-    let tangent = |i: usize| (road.pos[(i + 1) % n] - road.pos[i]).normalize_or_zero();
-    let turn: Vec<f32> = (0..n)
-        .map(|i| tangent(i).perp_dot(tangent((i + 1) % n)))
-        .collect();
-    let sharp: Vec<f32> = turn
-        .iter()
-        .map(|t| (t.abs() / 0.12).clamp(0.0, 1.0))
-        .collect();
-    // Run of straight road leading into each sample (cars arrive faster after a long one).
-    let mut run = vec![0usize; n];
-    let mut r = 0;
-    for k in 0..2 * n {
-        let i = k % n;
-        r = if sharp[i] < 0.1 { (r + 1).min(50) } else { 0 };
-        if k >= n {
-            run[i] = r;
-        }
-    }
-    // Crash risk per side, spreading a bend's risk a little way along the road.
-    let mut risk = [vec![0.0f32; n], vec![0.0f32; n]];
-    for i in 0..n {
-        if sharp[i] < 0.1 {
-            continue;
-        }
-        let approach = 0.6 + 0.4 * (run[(i + n - 8) % n] as f32 / 50.0);
-        let outer = if turn[i] > 0.0 { 0 } else { 1 };
-        for d in -10i32..=10 {
-            let k = (i as i32 + d).rem_euclid(n as i32) as usize;
-            let fall = 1.0 - d.abs() as f32 / 13.0;
-            // (the outside edge is hit hardest on the way out of the bend)
-            let bias = if d > 0 { 1.0 } else { 0.85 };
-            let v = sharp[i] * approach * fall * bias;
-            risk[outer][k] = risk[outer][k].max(v);
-            risk[1 - outer][k] = risk[1 - outer][k].max(0.3 * v);
-        }
-    }
+    let risk = crash_risk(road);
 
     let surface_dirt = |sf: Surface| match sf {
         Surface::Dirt => (0.55, (0.46, 0.33, 0.2)),
@@ -296,6 +232,69 @@ pub(super) fn barrier_wear(road: &Road) -> [Vec<Wear>; 2] {
                 dirt,
                 dirt_col: col,
             });
+        }
+    }
+    out
+}
+
+/// Crash risk (0..1) per side (`[0]` -normal, `[1]` +normal) and road sample: highest on the
+/// outside of a bend, worst where a long straight feeds into a sharp one (cars arrive fast), a
+/// little on the inside where they clip the apex. Spread a short way along the road.
+fn crash_risk(road: &Road) -> [Vec<f32>; 2] {
+    let n = road.n();
+    // How sharp each bend is, and which side is its outside.
+    let tangent = |i: usize| (road.pos[(i + 1) % n] - road.pos[i]).normalize_or_zero();
+    let turn: Vec<f32> = (0..n)
+        .map(|i| tangent(i).perp_dot(tangent((i + 1) % n)))
+        .collect();
+    let sharp: Vec<f32> = turn
+        .iter()
+        .map(|t| (t.abs() / 0.12).clamp(0.0, 1.0))
+        .collect();
+    // Run of straight road leading into each sample (cars arrive faster after a long one).
+    let mut run = vec![0usize; n];
+    let mut r = 0;
+    for k in 0..2 * n {
+        let i = k % n;
+        r = if sharp[i] < 0.1 { (r + 1).min(50) } else { 0 };
+        if k >= n {
+            run[i] = r;
+        }
+    }
+    // Crash risk per side, spreading a bend's risk a little way along the road.
+    let mut risk = [vec![0.0f32; n], vec![0.0f32; n]];
+    for i in 0..n {
+        if sharp[i] < 0.1 {
+            continue;
+        }
+        let approach = 0.6 + 0.4 * (run[(i + n - 8) % n] as f32 / 50.0);
+        let outer = if turn[i] > 0.0 { 0 } else { 1 };
+        for d in -10i32..=10 {
+            let k = (i as i32 + d).rem_euclid(n as i32) as usize;
+            let fall = 1.0 - d.abs() as f32 / 13.0;
+            // (the outside edge is hit hardest on the way out of the bend)
+            let bias = if d > 0 { 1.0 } else { 0.85 };
+            let v = sharp[i] * approach * fall * bias;
+            risk[outer][k] = risk[outer][k].max(v);
+            risk[1 - outer][k] = risk[1 - outer][k].max(0.3 * v);
+        }
+    }
+    risk
+}
+
+/// Crash risk above which a side of the road gets the big tyre wall instead of a low fence.
+const BIG_RISK: f32 = 0.3;
+
+/// Per side and road sample: true where the full tyre wall stands. Racetracks (paved stretches)
+/// keep it everywhere, as do bridge decks; elsewhere only the places cars most often crash into
+/// (see `crash_risk`) get it, and the rest of the road is lined with a small wooden fence.
+pub(super) fn big_walls(road: &Road) -> [Vec<bool>; 2] {
+    let risk = crash_risk(road);
+    let n = road.n();
+    let mut out = [vec![false; n], vec![false; n]];
+    for s in 0..2 {
+        for i in 0..n {
+            out[s][i] = road.surface[i].is_paved() || road.span[i] > 0.0 || risk[s][i] > BIG_RISK;
         }
     }
     out
@@ -942,9 +941,11 @@ pub(super) fn build_barrier_mesh(
             1.0,
         )
     };
-    build_corner_stacks(road, th, plain);
     let widths = barrier_widths(road);
+    let stacks = build_corner_stacks(road, th, plain);
+    let big = big_walls(road);
     let segs = road.segment_count();
+    let segs_n = road.n();
     for i in 0..segs {
         let j = road.seg_end(i);
         let (hi, hj) = (road.hw[i], road.hw[j]);
@@ -974,14 +975,39 @@ pub(super) fn build_barrier_mesh(
         for (s, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let (wi, wj) = (widths[s][i], widths[s][j]);
             let open = road.pit_side[i] == side || road.pit_side[j] == side;
-            if wi.max(wj) < 1.5
-                || road.no_wall[i]
-                || road.no_wall[j]
-                || road.open_wall[i]
-                || road.open_wall[j]
-                || open
-            {
-                continue; // squeezed out between two stretches, or in the way of a jump
+            if road.no_wall[i] || road.no_wall[j] || open {
+                continue; // in the way of a jump or the pit lane
+            }
+            if road.open_edge[i][s] || road.open_edge[j][s] {
+                continue; // a corner left open for cutting
+            }
+            // Barrier and fence stop at a corner's tyre stack: nothing runs through or past it.
+            let near = |k: usize| {
+                let d = (k + segs_n - i) % segs_n;
+                d.min(segs_n - d) <= 1
+            };
+            if stacks.iter().any(|&(k, ks)| ks == s && near(k)) {
+                continue;
+            }
+            if wi.max(wj) < 1.5 {
+                // No tyre wall here (squeezed out between two stretches),
+                // but the fence runs on without a break right up to the tyres, also round the
+                // inside of a bend (only where the road edge itself folds back is it left out).
+                let edge = |k: usize| road.pos[k] + road.nrm[k] * side * road.hw[k];
+                let folds = (edge(j) - edge(i)).dot(road.pos[j] - road.pos[i]) <= 0.5;
+                if !folds {
+                    build_fence(road, th, i, j, side, (0.0, 0.0), &wear[s][i], plain);
+                }
+                continue;
+            }
+            if !(big[s][i] || big[s][j]) {
+                build_fence(road, th, i, j, side, (0.0, 0.0), &wear[s][i], plain);
+                continue;
+            }
+            // The fence runs on behind the tyre walls too, so it encloses the whole track
+            // (bridge decks have no ground beside them for it to stand on).
+            if road.span[i] <= 0.0 && road.span[j] <= 0.0 {
+                build_fence(road, th, i, j, side, (wi, wj), &wear[s][i], plain);
             }
             let (we, wf) = (wear[s][i], wear[s][j]);
             // Crash damage reshapes each tyre: dents, leans, flattened and torn-off tops.
@@ -1173,87 +1199,238 @@ pub(super) fn build_barrier_mesh(
     }
 }
 
-/// Stacked tyres on some of the pointy inner corners left open by `pointy_edges`: a few columns
-/// of three black tyres along the corner, standing on the dirt where the barrier would have
-/// folded to a point.
-fn build_corner_stacks(road: &Road, th: &Theme, plain: &mut Builder) {
+/// A small wooden fence on one side of road segment `i`..`j` (two rails and a post every other
+/// segment), standing just outside the road edge where the tyre wall would start (`behind` moves
+/// it further out, to stand behind a tyre wall). Cars still
+/// stop at the same line (`Track::constrain`); it is only lower and slimmer to look at.
+fn build_fence(
+    road: &Road,
+    th: &Theme,
+    i: usize,
+    j: usize,
+    side: f32,
+    behind: (f32, f32),
+    wear: &Wear,
+    plain: &mut Builder,
+) {
+    const THICK: f32 = 2.0;
+    const RAILS: [(f32, f32); 2] = [(1.6, 2.9), (3.7, 5.0)];
+    const POST_H: f32 = 5.8;
+    let (hi, hj) = (road.hw[i] + behind.0, road.hw[j] + behind.1);
+    let at = |u: f32, o: f32, dh: f32| {
+        let (a, b) = (hi + o, hj + o);
+        let pi = road.pos[i] + road.nrm[i] * side * a;
+        let pj = road.pos[j] + road.nrm[j] * side * b;
+        let p = pi + (pj - pi) * u;
+        vec3(p.x, p.y, road.h[i] + (road.h[j] - road.h[i]) * u + dh)
+    };
+    // The barrier's own stripes: same theme colours, same pattern along the road.
+    let s = if (i / 2) % 2 == 0 {
+        th.stripe_a
+    } else {
+        th.stripe_b
+    };
+    let (sr, sg, sb_) = (s.0 as f32 / 255.0, s.1 as f32 / 255.0, s.2 as f32 / 255.0);
+    let tone = if i % 2 == 0 { 1.0 } else { 0.92 };
+    let col = |k: f32| {
+        let k = k * tone;
+        let (r, g, b) = ((sr * k).min(1.0), (sg * k).min(1.0), (sb_ * k).min(1.0));
+        let (dr, dg, db) = wear.dirt_col;
+        let m = (wear.dirt * 0.3).min(0.4);
+        Color::new(
+            r + (dr * k - r) * m,
+            g + (dg * k - g) * m,
+            b + (db * k - b) * m,
+            1.0,
+        )
+    };
+    let face_in = 0.55 + 0.45 * (-side * road.nrm[i].y).max(0.0);
+    let face_out = 0.45 + 0.4 * (side * road.nrm[i].y).max(0.0);
+    for (z0, z1) in RAILS {
+        let q = |u0: f32, u1: f32, o0: f32, o1: f32, a: f32, b: f32| {
+            [at(u0, o0, a), at(u1, o1, a), at(u1, o1, b), at(u0, o0, b)]
+        };
+        plain.poly(&q(0.0, 1.0, 0.0, 0.0, z0, z1), col(face_in)); // inner face
+        plain.poly(&q(0.0, 1.0, THICK, THICK, z0, z1), col(face_out)); // outer face
+        plain.poly(
+            &[
+                at(0.0, 0.0, z1),
+                at(1.0, 0.0, z1),
+                at(1.0, THICK, z1),
+                at(0.0, THICK, z1),
+            ],
+            col(1.1),
+        ); // top
+    }
+    if i % 2 == 0 {
+        // Post: a slim square column, slightly proud of the rails.
+        let (u0, u1, o0, o1) = (0.0, 0.25, -0.4, THICK + 0.4);
+        let mut face = |a: [f32; 2], b: [f32; 2], k: f32| {
+            plain.poly(
+                &[
+                    at(a[0], a[1], 0.0),
+                    at(b[0], b[1], 0.0),
+                    at(b[0], b[1], POST_H),
+                    at(a[0], a[1], POST_H),
+                ],
+                col(k),
+            );
+        };
+        face([u0, o0], [u1, o0], face_in);
+        face([u0, o1], [u1, o1], face_out);
+        face([u1, o0], [u1, o1], 0.85);
+        plain.poly(
+            &[
+                at(u0, o0, POST_H),
+                at(u1, o0, POST_H),
+                at(u1, o1, POST_H),
+                at(u0, o1, POST_H),
+            ],
+            col(1.15),
+        );
+    }
+}
+
+/// Radius of a corner's tyre stack.
+const STACK_R: f32 = 8.0;
+
+/// A tight bend's inside: `(first sample, length, side, middle sample)` of each run of samples
+/// where side `s` is on the inside of a bend tighter than `TIGHT`, away from crossings, pit lane
+/// and raised road. Each such corner is either given a tyre stack or left open for cars to cut.
+fn corner_runs(road: &Road) -> Vec<(usize, usize, usize, usize)> {
+    const TIGHT: f32 = 90.0; // bends tighter than this radius count as corners
+    let n = road.n();
+    let inner = |i: usize, s: usize| {
+        let side = if s == 0 { -1.0f32 } else { 1.0 };
+        let (a, b, c) = (road.pos[(i + n - 1) % n], road.pos[i], road.pos[(i + 1) % n]);
+        let bend = a + c - 2.0 * b;
+        bend.length() > 1e-3
+            && bend.dot(road.nrm[i] * side) > 0.0
+            && c.distance(b).powi(2) / bend.length() < TIGHT
+    };
+    let mut out = vec![];
+    for s in 0..2 {
+        for start in 0..n {
+            if !inner(start, s) || inner((start + n - 1) % n, s) {
+                continue;
+            }
+            let len = (0..n).take_while(|k| inner((start + k) % n, s)).count();
+            let i = (start + len / 2) % n;
+            if len < 8
+                || len >= n
+                || road.gap[i]
+                || road.no_wall[i]
+                || road.pit_side[i] != 0.0
+                || road.span[i] != 0.0
+                || road.lift[i] != 0.0
+                || road.crest[i]
+                || road.rolling[i]
+                || road.cross.is_some_and(|x| x.distance(road.pos[i]) < 300.0)
+            {
+                continue;
+            }
+            out.push((start, len, s, i));
+        }
+    }
+    out
+}
+
+/// Which corners get a tyre stack (the rest of the loose-ground ones are left open).
+fn has_stack(start: usize, s: usize) -> bool {
+    hash01(start, 91 + s) < 0.5
+}
+
+/// Per sample, `[left, right]`: the inside of a tight bend on loose ground that has no tyre stack.
+/// There the barrier and fence are left out and the ground is dirt, so cars may cut the corner
+/// a little (`Track::constrain`). Racetracks (paved stretches) keep their walls.
+pub(super) fn cut_corners(road: &Road) -> Vec<[bool; 2]> {
+    let n = road.n();
+    let mut out = vec![[false; 2]; n];
+    for (start, len, s, mid) in corner_runs(road) {
+        if has_stack(start, s) || road.surface[mid].is_paved() {
+            continue;
+        }
+        // A little spread, so the cut-off has no stubs left at its ends.
+        for k in 0..len + 4 {
+            out[(start + n + k - 2) % n][s] = true;
+        }
+    }
+    out
+}
+
+/// Corner tyre stacks: on some tight bends one column of three black tyres stands at the
+/// innermost point of the corner, on the road edge. The barrier and fence from both sides lead up
+/// to it and stop there (see `build_barrier_mesh`). Returns the (road sample, side) of each stack.
+fn build_corner_stacks(road: &Road, th: &Theme, plain: &mut Builder) -> Vec<(usize, usize)> {
     const TYRES: usize = 3;
-    const R: f32 = 8.0;
     const H: f32 = 6.0;
     const SIDES: usize = 10;
-    let n = road.n();
+    let mut placed = vec![];
     if th.paved {
-        return; // racetracks keep their walls
+        return placed; // racetracks keep their walls
     }
-    for s in 0..2 {
+    let n = road.n();
+    for (start, _, s, i) in corner_runs(road) {
         let side = if s == 0 { -1.0f32 } else { 1.0 };
-        for start in 0..n {
-            // The first sample of a run of open samples on this side.
-            if !road.open_edge[start][s] || road.open_edge[(start + n - 1) % n][s] {
+        {
+            if !has_stack(start, s) {
                 continue;
             }
-            let len = (0..n)
-                .take_while(|k| road.open_edge[(start + k) % n][s])
-                .count();
-            if len < 8 || len >= n || hash01(start, 91 + s) >= 0.5 {
+            // Standing on the road edge, where the barrier's face would be.
+            let off = road.hw[i] + STACK_R;
+            let ctr = road.pos[i] + road.nrm[i] * side * off;
+            // Not on or under another stretch of road.
+            let clear = (0..n).all(|j| {
+                let gap = (i as i32 - j as i32).unsigned_abs() as usize;
+                gap.min(n - gap) < 60 || road.pos[j].distance(ctr) > road.hw[j] + STACK_R + 6.0
+            });
+            if !clear {
                 continue;
             }
-            let mid = start + len / 2;
-            for o in [0isize] {
-                let i = (mid as isize + o).rem_euclid(n as isize) as usize;
-                if road.gap[i] || road.no_wall[i] || road.pit_side[i] != 0.0 {
-                    continue;
+            placed.push((i, s));
+            for t in 0..TYRES {
+                let z0 = road.h[i] + t as f32 * H;
+                let col = if (t + i) % 2 == 0 {
+                    Color::from_rgba(30, 30, 33, 255)
+                } else {
+                    Color::from_rgba(22, 22, 24, 255)
+                };
+                for k in 0..SIDES {
+                    let a0 = std::f32::consts::TAU * k as f32 / SIDES as f32;
+                    let a1 = std::f32::consts::TAU * (k + 1) as f32 / SIDES as f32;
+                    let p0 = ctr + Vec2::from_angle(a0) * STACK_R;
+                    let p1 = ctr + Vec2::from_angle(a1) * STACK_R;
+                    let am = (a0 + a1) * 0.5;
+                    // Lit like the ground: faces turned to the south-west catch the light.
+                    let lit = 0.7 + 0.3 * (-am.cos() * 0.5 - am.sin() * 0.6).max(0.0);
+                    let col = Color::new(col.r * lit, col.g * lit, col.b * lit, 1.0);
+                    plain.poly(
+                        &[
+                            vec3(p0.x, p0.y, z0),
+                            vec3(p1.x, p1.y, z0),
+                            vec3(p1.x, p1.y, z0 + H),
+                            vec3(p0.x, p0.y, z0 + H),
+                        ],
+                        col,
+                    );
                 }
-                let ctr = road.pos[i] + road.nrm[i] * side * (road.hw[i] + R + 2.0);
-                for t in 0..TYRES {
-                    let z0 = road.h[i] + t as f32 * H;
-                    let col = if (t + i) % 2 == 0 {
-                        Color::from_rgba(30, 30, 33, 255)
-                    } else {
-                        Color::from_rgba(22, 22, 24, 255)
-                    };
-                    for k in 0..SIDES {
-                        let a0 = std::f32::consts::TAU * k as f32 / SIDES as f32;
-                        let a1 = std::f32::consts::TAU * (k + 1) as f32 / SIDES as f32;
-                        let p0 = ctr + Vec2::from_angle(a0) * R;
-                        let p1 = ctr + Vec2::from_angle(a1) * R;
-                        let am = (a0 + a1) * 0.5;
-                        // Lit like the ground: faces turned to the south-west catch the light.
-                        let lit = 0.7 + 0.3 * (-am.cos() * 0.5 - am.sin() * 0.6).max(0.0);
-                        let col = Color::new(col.r * lit, col.g * lit, col.b * lit, 1.0);
-                        plain.poly(
-                            &[
-                                vec3(p0.x, p0.y, z0),
-                                vec3(p1.x, p1.y, z0),
-                                vec3(p1.x, p1.y, z0 + H),
-                                vec3(p0.x, p0.y, z0 + H),
-                            ],
-                            col,
-                        );
-                    }
-                    let top: Vec<Vec3> = (0..SIDES)
+                let ring = |r: f32, z: f32| -> Vec<Vec3> {
+                    (0..SIDES)
                         .map(|k| {
                             let a = std::f32::consts::TAU * k as f32 / SIDES as f32;
-                            let p = ctr + Vec2::from_angle(a) * R;
-                            vec3(p.x, p.y, z0 + H)
+                            let p = ctr + Vec2::from_angle(a) * r;
+                            vec3(p.x, p.y, z)
                         })
-                        .collect();
-                    // Dark tread-black top with a hole look: a smaller lighter disc on the very top.
-                    plain.poly(&top, Color::new(0.16, 0.16, 0.17, 1.0));
-                    if t + 1 == TYRES {
-                        let hole: Vec<Vec3> = (0..SIDES)
-                            .map(|k| {
-                                let a = std::f32::consts::TAU * k as f32 / SIDES as f32;
-                                let p = ctr + Vec2::from_angle(a) * (R * 0.45);
-                                vec3(p.x, p.y, z0 + H + 0.2)
-                            })
-                            .collect();
-                        plain.poly(&hole, Color::new(0.05, 0.05, 0.05, 1.0));
-                    }
+                        .collect()
+                };
+                plain.poly(&ring(STACK_R, z0 + H), Color::new(0.16, 0.16, 0.17, 1.0));
+                if t + 1 == TYRES {
+                    plain.poly(&ring(STACK_R * 0.45, z0 + H + 0.2), Color::new(0.05, 0.05, 0.05, 1.0));
                 }
             }
         }
     }
+    placed
 }
 
 /// Short north-south road through a bench jump trench or under a bench bridge deck.

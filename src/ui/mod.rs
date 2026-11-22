@@ -253,17 +253,28 @@ pub fn garage_hit(p: Vec2) -> Option<(usize, i32)> {
     panel_hit(p, GARAGE_PANEL.0, GARAGE_PANEL.1)
 }
 
-pub const CUP_ROW_Y: f32 = 272.0;
-pub const CUP_ROW: (f32, f32, f32) = (112.0, 760.0, 98.0); // pitch, w, h
-pub const CUP_BACK_Y: f32 = 740.0;
+/// The career dashboard's left column: one card per cup, then the single race (`CUPS.len()`), then
+/// the Main Menu button (`CUPS.len() + 1`). Left edge, width, first card's top, pitch and height.
+pub const DASH_X: f32 = 12.0;
+pub const DASH_W: f32 = 480.0;
+pub const DASH_Y: f32 = 122.0;
+pub const DASH_PITCH: f32 = 90.0;
+pub const DASH_H: f32 = 84.0;
+/// Top of the Main Menu button (56 high); the career summary ends above it.
+pub const DASH_MENU_Y: f32 = 740.0;
 
+/// Which dashboard item (a cup, the single race or the Main Menu button) is under `p`.
 pub fn cup_hit(p: Vec2) -> Option<usize> {
-    for i in 0..CUPS.len() {
-        if in_centered_rect(p, CUP_ROW_Y + i as f32 * CUP_ROW.0, CUP_ROW.1, CUP_ROW.2) {
+    if p.x < DASH_X || p.x > DASH_X + DASH_W {
+        return None;
+    }
+    for i in 0..=CUPS.len() {
+        let y = DASH_Y + i as f32 * DASH_PITCH;
+        if p.y >= y && p.y <= y + DASH_H {
             return Some(i);
         }
     }
-    in_centered_rect(p, CUP_BACK_Y, 400.0, 56.0).then_some(CUPS.len())
+    (p.y >= DASH_MENU_Y && p.y <= DASH_MENU_Y + 56.0).then_some(CUPS.len() + 1)
 }
 pub const DIFFICULTIES: [&str; 3] = ["Easy", "Normal", "Hard"];
 /// Options > Graphics: how far (pixels of driving, per car) tyre tracks stay on the road. Lower
@@ -324,14 +335,6 @@ pub enum Hud {
         h: f32,
         label: String,
         col: Color,
-        selected: bool,
-    },
-    /// Marketing banner of career cup `cup`, top at `y`. `best` is the best finishing rank (0 = none).
-    Banner {
-        y: f32,
-        cup: usize,
-        open: bool,
-        best: u32,
         selected: bool,
     },
     /// A rounded box with optional border, and lines of text inside it, stacked and centred
@@ -450,17 +453,17 @@ mod tests {
     }
 
     #[test]
-    fn every_cup_row_hits_itself() {
-        for i in 0..CUPS.len() {
-            let p = Vec2::new(
-                SCREEN_W / 2.0,
-                CUP_ROW_Y + i as f32 * CUP_ROW.0 + CUP_ROW.2 / 2.0,
-            );
+    fn every_dashboard_card_hits_itself() {
+        for i in 0..=CUPS.len() {
+            let p = Vec2::new(DASH_X + 10.0, DASH_Y + i as f32 * DASH_PITCH + DASH_H / 2.0);
             assert_eq!(cup_hit(p), Some(i));
         }
-        let back = Vec2::new(SCREEN_W / 2.0, CUP_BACK_Y + 10.0);
-        assert_eq!(cup_hit(back), Some(CUPS.len()));
+        let back = Vec2::new(DASH_X + DASH_W / 2.0, DASH_MENU_Y + 10.0);
+        assert_eq!(cup_hit(back), Some(CUPS.len() + 1));
         assert_eq!(cup_hit(Vec2::new(2.0, 2.0)), None);
+        assert_eq!(cup_hit(Vec2::new(900.0, 300.0)), None, "the driver table is not a button");
+        let last = DASH_Y + CUPS.len() as f32 * DASH_PITCH + DASH_H;
+        assert!(last + 10.0 < DASH_MENU_Y, "the career summary fits between");
     }
 
     #[test]

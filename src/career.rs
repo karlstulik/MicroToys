@@ -1,31 +1,16 @@
 //! Career mode: four cups of increasing difficulty, points per race, cup standings, progress saved to disk.
 
-/// Decoration style on the right of a cup's banner.
-#[derive(Clone, Copy)]
-pub enum Deco {
-    /// Rising speed bars.
-    Bars,
-    /// Chequered flag.
-    Checker,
-    /// Grid of dots.
-    Dots,
-    /// Wide racing stripes.
-    Stripes,
-}
-
 /// Marketing look of a cup's banner.
 pub struct Banner {
     /// Big title line.
     pub title: &'static str,
     pub tagline: &'static str,
-    pub sponsor: &'static str,
     /// Roman numeral on the emblem.
     pub emblem: &'static str,
     /// Background colour, accent colour and text colour (RGB).
     pub bg: [f32; 3],
     pub accent: [f32; 3],
     pub text: [f32; 3],
-    pub deco: Deco,
 }
 
 pub struct Cup {
@@ -41,12 +26,10 @@ pub const CUPS: [Cup; 4] = [
         banner: Banner {
             title: "ROOKIE RUMBLE",
             tagline: "Every legend starts on the carpet",
-            sponsor: "Crumbs & Co.",
             emblem: "I",
             bg: [0.36, 0.17, 0.06],
             accent: [0.93, 0.55, 0.22],
             text: [1.0, 0.92, 0.80],
-            deco: Deco::Bars,
         },
     },
     Cup {
@@ -55,12 +38,10 @@ pub const CUPS: [Cup; 4] = [
         banner: Banner {
             title: "CHROME CHALLENGE",
             tagline: "Fast, shiny and out for blood",
-            sponsor: "Turbo Spoon Racing",
             emblem: "II",
             bg: [0.13, 0.19, 0.30],
             accent: [0.72, 0.82, 0.95],
             text: [0.92, 0.96, 1.0],
-            deco: Deco::Checker,
         },
     },
     Cup {
@@ -69,12 +50,10 @@ pub const CUPS: [Cup; 4] = [
         banner: Banner {
             title: "GOLDEN GRAND PRIX",
             tagline: "Glory, trophies and flying crumbs",
-            sponsor: "Royal Marmalade",
             emblem: "III",
             bg: [0.38, 0.27, 0.02],
             accent: [1.0, 0.82, 0.15],
             text: [1.0, 0.97, 0.75],
-            deco: Deco::Dots,
         },
     },
     Cup {
@@ -83,12 +62,10 @@ pub const CUPS: [Cup; 4] = [
         banner: Banner {
             title: "APEX INVITATIONAL",
             tagline: "Only the best survive the finale",
-            sponsor: "Nitro Cola",
             emblem: "IV",
             bg: [0.30, 0.04, 0.20],
             accent: [1.0, 0.30, 0.62],
             text: [1.0, 0.88, 0.95],
-            deco: Deco::Stripes,
         },
     },
 ];
@@ -126,17 +103,26 @@ pub struct Career {
     pub race: u32,
     /// Championship points of the cars (0 = player, 1..=3 = rivals).
     pub points: [u32; 4],
+    /// The three AI drivers (indices into `drivers::ROSTER`) racing this cup as cars 1..=3.
+    pub field: [u32; 3],
     pub money: u32,
+    /// The player's career totals for the scoreboard: races finished and races won.
+    pub races: u32,
+    pub wins: u32,
     /// The player's car design, paint, stripe and stripe paint (see `car::Livery`).
     pub livery: [u32; crate::car::LIVERY_FIELDS],
     /// Parts owned and fitted plus the tuning dials (see `car::Tune`).
     pub tune: [u32; crate::car::TUNE_FIELDS],
+    /// Difficulty chosen for this career: 0 Easy, 1 Normal, 2 Hard (shifts the rivals' ranks).
+    pub difficulty: usize,
 }
 
 impl Career {
     pub fn new() -> Self {
         Career {
+            difficulty: 1,
             unlocked: 1,
+            field: [0, 1, 2],
             tune: crate::car::Tune::default().to_array(),
             ..Default::default()
         }
@@ -161,15 +147,19 @@ impl Career {
                 .join(",")
         };
         format!(
-            "unlocked={}\nbest={}\nactive={}\nrace={}\npoints={}\nmoney={}\nlivery={}\ntune={}\n",
+            "unlocked={}\nbest={}\nactive={}\nrace={}\npoints={}\nfield={}\nmoney={}\nraces={}\nwins={}\nlivery={}\ntune={}\ndifficulty={}\n",
             self.unlocked,
             list(&self.best),
             self.active.map_or(-1, |c| c as i32),
             self.race,
             list(&self.points),
+            list(&self.field),
             self.money,
+            self.races,
+            self.wins,
             list(&self.livery),
-            list(&self.tune)
+            list(&self.tune),
+            self.difficulty
         )
     }
 
@@ -200,6 +190,14 @@ impl Career {
                 }
                 "race" => c.race = v.parse().ok()?,
                 "points" => c.points = arr(v)?,
+                "field" => {
+                    let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    let f: [u32; 3] = n.try_into().ok()?;
+                    if f.iter().any(|&d| d as usize >= crate::drivers::DRIVERS) {
+                        return None;
+                    }
+                    c.field = f;
+                }
                 "livery" => {
                     // Older saves hold fewer fields; the rest stay at their defaults.
                     let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -214,7 +212,10 @@ impl Career {
                         *slot = l;
                     }
                 }
+                "difficulty" => c.difficulty = v.parse::<usize>().ok()?.min(2),
                 "money" => c.money = v.parse().ok()?,
+                "races" => c.races = v.parse().ok()?,
+                "wins" => c.wins = v.parse().ok()?,
                 _ => {}
             }
         }
@@ -241,13 +242,20 @@ impl Career {
     }
 }
 
-/// AI driver skill (0..=1) of rival `i` (0..3) in race `race` of cup `cup`: Bronze rivals are
-/// beginners, the Champion Cup ones are experts, and each cup ramps up race by race to a
-/// tougher finale. All rivals drive stock cars, so this is the only thing that makes them harder.
-pub fn rival_skill(cup: usize, race: u32, i: usize) -> f32 {
-    let ramp = race as f32 / CUPS[cup].races as f32;
-    let finale = (race + 1 == CUPS[cup].races) as u32 as f32;
-    (cup as f32 * 0.28 + ramp * 0.12 + finale * 0.04 + [0.0, 0.04, 0.02][i % 3]).clamp(0.0, 1.0)
+/// Which part of the driver ranking (best = 0, as `start..end`) each cup's rivals come from:
+/// Bronze meets the weaker half of the world, the Champion Cup the best.
+pub const FIELD_RANKS: [(usize, usize); 4] = [(11, 20), (7, 16), (3, 12), (0, 9)];
+
+/// The same for quick play, by difficulty (easy, normal, hard).
+pub const QUICK_RANKS: [(usize, usize); 3] = [(10, 20), (5, 15), (0, 10)];
+
+/// A rank window moved by the career difficulty: Easy meets weaker drivers (higher ranks),
+/// Hard meets the cup's own window. The width stays the same and the window stays inside the 20 drivers.
+pub fn shifted_ranks(window: (usize, usize), difficulty: usize) -> (usize, usize) {
+    let shift = [8isize, 4, 0][difficulty.min(2)];
+    let width = window.1 - window.0;
+    let lo = (window.0 as isize + shift).clamp(0, (crate::drivers::DRIVERS - width) as isize) as usize;
+    (lo, lo + width)
 }
 
 /// Base cash for 1st..4th place (quick play pays exactly this).
@@ -289,7 +297,10 @@ mod tests {
             active: Some(2),
             race: 1,
             points: [16, 12, 6, 3],
+            field: [7, 12, 19],
             money: 4321,
+            races: 9,
+            wins: 4,
             livery: [4, 7, 2, 1, 3, 5],
             tune: [1, 0, 2, 0, 1, 2, 3, 1, 7, 1, 5, 7, 2, 5, 3, 3, 3, 3, 3],
         };
@@ -299,7 +310,9 @@ mod tests {
         assert_eq!(back.active, Some(2));
         assert_eq!(back.race, 1);
         assert_eq!(back.points, c.points);
+        assert_eq!(back.field, [7, 12, 19]);
         assert_eq!(back.money, 4321);
+        assert_eq!((back.races, back.wins), (9, 4));
         assert_eq!(back.livery, [4, 7, 2, 1, 3, 5]);
         assert_eq!(back.tune, c.tune);
     }
@@ -386,15 +399,12 @@ race=50
     }
 
     #[test]
-    fn rivals_get_harder_but_stay_in_range() {
-        for (cup, info) in CUPS.iter().enumerate() {
-            for race in 0..info.races {
-                for i in 0..3 {
-                    assert!((0.0..=1.0).contains(&rival_skill(cup, race, i)));
-                }
-            }
+    fn rivals_come_from_harder_ranks_each_cup() {
+        for w in FIELD_RANKS.iter().chain(&QUICK_RANKS) {
+            assert!(w.1 - w.0 >= 3 && w.1 <= crate::drivers::DRIVERS);
         }
-        assert!(rival_skill(3, 0, 0) > rival_skill(0, 0, 0));
+        assert!(FIELD_RANKS[3].0 < FIELD_RANKS[0].0);
+        assert!(QUICK_RANKS[2].0 < QUICK_RANKS[0].0);
     }
 
     #[test]

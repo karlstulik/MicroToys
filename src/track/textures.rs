@@ -489,6 +489,7 @@ pub(super) fn paint_map(
                 // inside of tight bends, where the nearest point sits on a vertex (t clamped) and
                 // the projection would shrink and warp the stripes.
                 let signed = d.copysign((p - q).dot(road.lerp_nrm(seg, t)));
+                let open_here = open_edge_at(p, seg, t);
 
                 // Surfaces change with a ragged edge instead of a straight cut.
                 let noise = hash01(gx / 2, gy / 2);
@@ -589,7 +590,7 @@ pub(super) fn paint_map(
                             // A darker, rubbered-in racing line through the apex of bends.
                             c = scale_px(c, 0.88 + 0.06 * noise);
                         }
-                    } else if hwl - signed.abs() < 6.0 && hash01(gx, gy) < 0.25 {
+                    } else if hwl - signed.abs() < 6.0 && hash01(gx, gy) < 0.25 && !open_here {
                         // Loose surfaces: stones kicked out to the edges.
                         c = scale_px(c, 0.7 + 0.5 * hash01(gy, gx));
                     }
@@ -598,8 +599,9 @@ pub(super) fn paint_map(
                     let blotch = 0.93 + 0.1 * n_road;
                     c = scale_px(c, blotch * (0.96 + 0.06 * hash01(gx, gy)));
                     // Darker edges where the road meets the barriers.
+                    // (not on a corner left open: there the surface runs on without a wall)
                     let edge = ((signed.abs() - (hwl - 8.0)) / 8.0).clamp(0.0, 1.0);
-                    c = scale_px(c, 1.0 - 0.25 * edge);
+                    c = scale_px(c, 1.0 - if open_here { 0.0 } else { 0.25 * edge });
                     // Worn twin ruts on soft surfaces (mud paints its own below).
                     if is_rutted(surface) && surface != Surface::Mud {
                         let rut = (-signed.abs() + hwl * 0.32).abs();
@@ -677,12 +679,26 @@ pub(super) fn paint_map(
                     }
                 }
                 c
+            } else if d < hwl + 24.0 && open_edge_at(p, seg, t) && {
+                // A ragged outer edge, so the cut-off corner does not end in a straight line.
+                d < hwl + 17.0 + 10.0 * (value_noise(p / 9.0, 61) - 0.5)
+            } {
+                // A corner left open for cutting: the road surface simply carries on across the
+                // inside of the bend, as if the corner had been cut off, a little more worn and
+                // sandy towards its rim.
+                let surface = road.surface[seg];
+                let vv = if th.paved { 0 } else { v % 3 };
+                let mut c = road_pats[surface.index()][vv][py * PAT + px];
+                let out = ((d - hwl) / 17.0).clamp(0.0, 1.0);
+                let drift = value_noise(p / 12.0, 71);
+                c = scale_px(c, 0.97 + 0.1 * drift - 0.08 * out);
+                if drift > 0.62 {
+                    c = mix_px(c, rgb((230, 200, 130), 3), 0.2 * (0.4 + out));
+                }
+                let s = soil(gx, gy);
+                mix_px(c, [s[0], s[1], s[2], 255], 0.25 * out)
             } else if d < hwl + BARRIER && d < hwl + verge_w(p, seg, t) + 1.0 {
                 th.verge
-            } else if d < hwl + BARRIER && open_edge_at(p, seg, t) {
-                // Where a pointy inner barrier was left out, the ground is dirt road.
-                let s = soil(gx, gy);
-                [s[0], s[1], s[2], 255]
             } else {
                 // Pit lane (with garages) beside a pit straight.
                 let (tx, ty) = (

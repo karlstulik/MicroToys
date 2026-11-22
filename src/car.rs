@@ -203,6 +203,21 @@ impl Default for Mods {
     }
 }
 
+/// Number of things an AI driver can be good or bad at.
+pub const ASPECTS: usize = 6;
+/// Indices into a driver's skill sheet (`Car::aspects`).
+/// Cruising speed on the straights.
+pub const PACE: usize = 0;
+/// How late the driver dares to brake.
+pub const BRAKING: usize = 1;
+/// Speed through bends, the racing line and steering precision.
+pub const CORNERING: usize = 2;
+/// Passing, dodging and staying out of trouble in traffic.
+pub const RACECRAFT: usize = 3;
+/// Spotting and avoiding puddles and mud.
+pub const OFFROAD: usize = 4;
+/// Picking the right moment for nitro.
+pub const NITRO: usize = 5;
 /// Names of the bars `Mods::stats` fills in the shop.
 pub const STAT_NAMES: [&str; 7] = [
     "Acceleration",
@@ -735,6 +750,8 @@ pub struct Car {
     pub seg: Option<usize>,
     /// AI driver skill, 0 (easy) ..= 1 (expert). Sets pace, steering sharpness and nitro use.
     pub skill: f32,
+    /// A driver's skill in each part of driving (`PACE`..`NITRO`), or `None` to use `skill` for all.
+    pub aspects: Option<[f32; ASPECTS]>,
     /// AI driving style (see `Personality`).
     pub personality: Personality,
     /// Suspension travel: how far the body rides above its rest height on the wheels (px, up is
@@ -830,6 +847,7 @@ impl Car {
             rock_roll: 0.0,
             seg: None,
             skill: 1.0,
+            aspects: None,
             personality: Personality::Steady,
             bounce: 0.0,
             bounce_v: 0.0,
@@ -1497,6 +1515,11 @@ impl Car {
         };
         let ang = |v: Vec2| v.y.atan2(v.x);
         let skill = self.skill.clamp(0.0, 1.0);
+        // Drivers with their own skill sheet are good at some things and bad at others; everyone
+        // else is equally good at all of them.
+        let asp = |k: usize| self.aspects.map_or(skill, |a| a[k].clamp(0.0, 1.0));
+        let (s_pace, s_brake, s_corner, s_race, s_off, s_nitro) =
+            (asp(PACE), asp(BRAKING), asp(CORNERING), asp(RACECRAFT), asp(OFFROAD), asp(NITRO));
         let me = self.personality.traits();
         let pts = &track.points;
         let n = pts.len();
@@ -1543,10 +1566,10 @@ impl Car {
         // --- Speed plan: how fast can each bend ahead be taken, and how soon must we brake? ---
         let turn = self.turn_rate();
         // Weaker drivers brake early to be safe; brave ones leave it late.
-        let decel = 400.0 * (0.55 + 0.45 * skill) * me.brave;
+        let decel = 400.0 * (0.55 + 0.45 * s_brake) * me.brave;
         // Experts take bends on the limit and use the full width of the road to open them out.
-        let margin = (0.7 + 0.3 * skill) * me.brave;
-        let width_use = 0.2 + 0.8 * skill;
+        let margin = (0.7 + 0.3 * s_corner) * me.brave;
+        let width_use = 0.2 + 0.8 * s_corner;
         let corner_speed = |k: usize| -> f32 {
             let (a, b, c) = (at(k + n - 2), at(k), at(k + 2));
             let bend = wrap(ang(c - b) - ang(b - a)).abs();
@@ -1573,7 +1596,7 @@ impl Car {
         let limit = plan(self.speed * self.speed / (2.0 * decel) + 90.0);
 
         // --- Line: choose a lane across the road ---
-        let look = 25.0 + self.speed * 0.3 * (0.6 + 0.4 * skill);
+        let look = 25.0 + self.speed * 0.3 * (0.6 + 0.4 * s_corner);
         let (tp, td) = walk(look);
         let lane = (track.lane_at(tp) - 8.0).max(1.0);
         // Which way the road bends ahead (positive = turning right on screen).
@@ -1585,13 +1608,13 @@ impl Car {
             // Stay near where we already are, so the line does not flick about.
             let mut cost = (off - lat_now).abs() / lane * 0.6;
             // Hug the inside of the bend coming up.
-            cost -= bend_ahead.clamp(-1.0, 1.0) * off / lane * 0.8 * skill * me.line;
+            cost -= bend_ahead.clamp(-1.0, 1.0) * off / lane * 0.8 * s_corner * me.line;
             // Puddles and mud: sharp drivers see them coming and go round.
             for dist in [30.0, 60.0, 100.0, 140.0] {
                 let (p, d) = walk(dist);
                 let q = p + side(d) * off;
                 if track.in_puddle(q) || track.in_mud(q) {
-                    cost += 1.5 * (0.15 + 0.85 * skill) * me.hazard;
+                    cost += 1.5 * (0.15 + 0.85 * s_off) * me.hazard;
                 }
             }
             for other in cars {
@@ -1616,18 +1639,18 @@ impl Car {
                     let closing = self.speed - other.speed.min(self.speed) + 20.0;
                     cost += me.pass
                         * pull
-                        * (0.3 + 0.7 * skill)
+                        * (0.3 + 0.7 * s_race)
                         * (1.0 - ahead / 160.0)
                         * (closing / 60.0).min(2.0);
                 } else if (-30.0..0.0).contains(&ahead) && in_lane && !me.ram {
                     // Alongside: moving across into them would be a side-swipe.
-                    cost += 1.2 * (0.4 + 0.6 * skill);
+                    cost += 1.2 * (0.4 + 0.6 * s_race);
                 } else if (-140.0..-30.0).contains(&ahead)
                     && in_lane
                     && other.speed > self.speed - 15.0
                 {
                     // Cars catching up from behind: a blocker moves across in front of them.
-                    cost -= me.block * (0.3 + 0.7 * skill) * (1.0 + ahead / 140.0);
+                    cost -= me.block * (0.3 + 0.7 * s_race) * (1.0 + ahead / 140.0);
                 }
             }
             if cost < best.0 {
@@ -1640,16 +1663,16 @@ impl Car {
         let diff = wrap(ang(target - self.pos) - self.angle);
         // Weak drivers wander about and react less sharply.
         let wobble =
-            (self.pos.x * 0.043 + self.pos.y * 0.061).sin() * (0.3 * (1.0 - skill) + me.twitch);
-        let mut steer = diff * (2.0 + 1.5 * skill) * (1.0 + me.twitch) + wobble;
+            (self.pos.x * 0.043 + self.pos.y * 0.061).sin() * (0.3 * (1.0 - s_corner) + me.twitch);
+        let mut steer = diff * (2.0 + 1.5 * s_corner) * (1.0 + me.twitch) + wobble;
 
         // --- Traffic: see who we are about to hit and get out of the way ---
         // Every driver but a madman tries not to crash; better drivers see it coming sooner.
         let mut gap_speed = f32::INFINITY;
         let mut dodging = false;
         if !me.ram {
-            let care = 0.4 + 0.6 * skill;
-            let horizon = 0.4 + 0.6 * skill; // seconds ahead they look for a crash
+            let care = 0.4 + 0.6 * s_race;
+            let horizon = 0.4 + 0.6 * s_race; // seconds ahead they look for a crash
             let fwd = vec2(self.angle.cos(), self.angle.sin());
             let my_v = self.velocity();
             let mut push = 0.0;
@@ -1690,7 +1713,7 @@ impl Car {
                 if ahead > 0.0 && rel.dot(side(fwd)).abs() < 17.0 {
                     let room = (ahead - 30.0).max(0.0);
                     let theirs = other.velocity().dot(fwd);
-                    gap_speed = gap_speed.min(theirs + room * (1.5 + 1.5 * skill));
+                    gap_speed = gap_speed.min(theirs + room * (1.5 + 1.5 * s_race));
                 }
             }
             steer += push.clamp(-1.0, 1.0);
@@ -1700,7 +1723,7 @@ impl Car {
         // --- Pedals ---
         // Less confident drivers cruise a little below what the car can do on the straights.
         let cruise =
-            (0.68 + 0.32 * skill) * self.top_speed() * track.surface_at(self.pos).handling().0;
+            (0.68 + 0.32 * s_pace) * self.top_speed() * track.surface_at(self.pos).handling().0;
         let want = limit.min(cruise).min(gap_speed.max(20.0));
         let pointing_wrong = diff.abs() > 1.2 && self.speed > 60.0;
         let brake = !self.air && (self.speed > want + 12.0 || pointing_wrong);
@@ -1727,9 +1750,9 @@ impl Car {
         {
             let boosted = self.top_speed() * (1.4 + 0.05 * self.mods.boost);
             let clear =
-                plan(boosted * 1.2 * me.nitro_reach) > boosted * (1.1 - 0.15 * skill) / me.brave;
+                plan(boosted * 1.2 * me.nitro_reach) > boosted * (1.1 - 0.15 * s_nitro) / me.brave;
             if self.boosting {
-                nitro = clear || skill < 0.3; // keep it lit until the straight runs out
+                nitro = clear || s_nitro < 0.3; // keep it lit until the straight runs out
             } else if me.ram
                 && cars.iter().any(|o| {
                     let rel = o.pos - self.pos;
@@ -1738,12 +1761,12 @@ impl Car {
                         && rel.dot(side(d0)).abs() < 20.0
                 })
             {
-                nitro = rand::gen_range(0.0, 1.0) < 0.05 + 0.2 * skill; // ram them
+                nitro = rand::gen_range(0.0, 1.0) < 0.05 + 0.2 * s_nitro; // ram them
             } else if clear {
                 // Experts light it as soon as there is room; beginners now and then.
-                nitro = rand::gen_range(0.0, 1.0) < 0.01 + 0.3 * skill * skill;
+                nitro = rand::gen_range(0.0, 1.0) < 0.01 + 0.3 * s_nitro * s_nitro;
             } else {
-                nitro = rand::gen_range(0.0, 1.0) < 0.0015 * (1.0 - skill);
+                nitro = rand::gen_range(0.0, 1.0) < 0.0015 * (1.0 - s_nitro);
             }
         }
         AiInput {

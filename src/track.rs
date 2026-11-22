@@ -93,6 +93,12 @@ pub fn project3(p: Vec2, h: f32) -> Vec2 {
 /// Road half-width and barrier thickness inside a piece (pixels).
 const ROAD_HALF: f32 = 58.0;
 const BARRIER: f32 = 12.0;
+/// Half the width of the lane cars may use (`Track::half_width`): the barrier's face (`ROAD_HALF`)
+/// less the car's own half-width, so a car's side meets the wall it is drawn against, and the
+/// verge slowdown and the AI's lane see the same edge.
+/// How far past the lane cars may cut across the inside of a corner left open (no barrier).
+const CORNER_CUT: f32 = 18.0;
+const HALF_LANE: f32 = ROAD_HALF - 6.0;
 
 /// Directions are numbered clockwise on screen: 0 = East, 1 = South, 2 = West, 3 = North.
 const DIRS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
@@ -833,6 +839,11 @@ pub fn sample_layouts(n: usize, seed: u64) -> Vec<MapSample> {
 }
 
 impl Track {
+    /// Whether the road is paved (tarmac) rather than dirt, sand or snow.
+    pub fn paved(&self) -> bool {
+        THEMES[self.theme].paved
+    }
+
     /// Build a fresh random circuit.
     pub fn generate() -> Self {
         Self::from_layout(Layout::random())
@@ -910,7 +921,7 @@ impl Track {
             map_size: (LAND_W as u32, LAND_H as u32),
             road,
             points,
-            half_width: 42.0,
+            half_width: HALF_LANE,
         }
     }
 
@@ -957,7 +968,7 @@ impl Track {
             map_size: (mw, mh),
             road,
             points,
-            half_width: 42.0,
+            half_width: HALF_LANE,
         }
     }
 
@@ -1096,16 +1107,13 @@ impl Track {
     /// `seg` (from `follow`). Returns the corrected position and, if the car hit the wall, the
     /// road's direction there.
     pub fn constrain(&self, p: Vec2, wall: f32, seg: usize) -> (Vec2, Option<Vec2>) {
-        // Inside the crossing itself there are no barriers: cars can go any way.
-        if !self.road.bridge
-            && self
-                .road
-                .cross
-                .is_some_and(|x| (p - x).abs().max_element() < 66.0)
-        {
+        let (d, q, i, t) = self.nearest_on(p, seg);
+        // Where no barrier is drawn at a crossing (`no_wall`) cars can go any way, but only close
+        // to the road: the zone is exactly the one the barriers leave out.
+        let j = self.road.seg_end(i);
+        if (self.road.no_wall[i] || self.road.no_wall[j]) && d < ROAD_HALF + BARRIER + 6.0 {
             return (p, None);
         }
-        let (d, q, i, t) = self.nearest_on(p, seg);
         // Beside a pit straight the barrier is open: cars may drive out into the pit lane. A low
         // pit wall runs along the middle of it, so they get in and out near the ends.
         let side = self.road.pit_side[i];
@@ -1127,13 +1135,37 @@ impl Track {
                 };
             }
         }
-        if self.road.open_wall[i] {
-            return (p, None); // no barrier on this stretch
-        }
-        if self.road.open_edge[i][usize::from((p - q).dot(self.road.lerp_nrm(i, t)) > 0.0)] {
-            return (p, None); // dirt in place of a pointy inner barrier
-        }
+        // Where no barrier is drawn (crowded or folded edges) cars may not leave the lane either:
+        // the wall is invisible.
         let wall = wall * self.road.hw_at(i, t) / ROAD_HALF; // the lane narrows with the road
+        // In a bend tighter than the lane is wide, points across the middle of the corner are
+        // still within `wall` of the road: a car could cut straight over. Towards the inside of
+        // the bend, keep it short of the centre of the bend instead.
+        let n = self.road.n();
+        let (pa, pb, pc) = (
+            self.road.pos[(i + n - 1) % n],
+            self.road.pos[i],
+            self.road.pos[(i + 1) % n],
+        );
+        let bend = pa + pc - 2.0 * pb; // points to the inside, its length is step^2 / radius
+        let mut wall = wall;
+        if bend.length() > 1e-3 {
+            let inward = bend.normalize();
+            let u = (p - q).dot(inward);
+            let inner = usize::from(inward.dot(self.road.lerp_nrm(i, t)) > 0.0);
+            if self.road.open_edge[i][inner] {
+                // A corner left open: cars may cut it a little, on the dirt inside.
+                if u > 0.0 {
+                    wall += CORNER_CUT;
+                }
+            } else {
+                let radius = pc.distance(pb).powi(2) / bend.length();
+                let reach = wall.min((radius - 10.0).max(6.0));
+                if u > reach {
+                    return (p - inward * (u - reach), Some(vec2(inward.y, -inward.x)));
+                }
+            }
+        }
         if d > wall {
             let nrm = self.road.lerp_nrm(i, t);
             (q + (p - q) / d * wall, Some(vec2(nrm.y, -nrm.x)))
@@ -1236,20 +1268,22 @@ impl Track {
     /// If `p` is just beyond the road edge, in the barrier: the point on its face, the outward
     /// direction and the road height there (None on the road, away from the road or at a crossing).
     pub fn wall_at(&self, p: Vec2) -> Option<(Vec2, Vec2, f32)> {
-        if !self.road.bridge
-            && self
-                .road
-                .cross
-                .is_some_and(|x| (p - x).abs().max_element() < 66.0)
+        let (d, q, i, t) = self.nearest(p);
+        let hw = self.road.hw_at(i, t);
+        let j = self.road.seg_end(i);
+        if d <= hw
+            || d > hw + 10.0
+            || self.road.pit_side[i] != 0.0
+            || self.road.no_wall[i]
+            || self.road.no_wall[j]
         {
             return None;
         }
-        let (d, q, i, t) = self.nearest(p);
-        let hw = self.road.hw_at(i, t);
-        if d <= hw || d > hw + 10.0 || self.road.pit_side[i] != 0.0 {
-            return None;
-        }
         let out = (p - q).normalize_or_zero();
+        let side = usize::from(out.dot(self.road.lerp_nrm(i, t)) > 0.0);
+        if self.road.open_edge[i][side] {
+            return None; // an open corner has no wall to hit
+        }
         Some((q + out * (hw - 0.4), out, self.road.lerp_h(i, t)))
     }
 

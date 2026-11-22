@@ -7,6 +7,7 @@
 mod bench;
 mod car;
 mod career;
+mod drivers;
 mod fx;
 mod game;
 mod gfx;

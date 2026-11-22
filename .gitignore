@@ -1,6 +1,8 @@
 /target
 /career.sav
 /career.sav.tmp
+/drivers.sav
+/drivers.sav.tmp
 dist/
 /tuning.txt
 /tuning.txt.tmp
