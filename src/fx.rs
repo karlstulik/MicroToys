@@ -1280,7 +1280,8 @@ impl Fx {
                     match surf {
                         Surface::Mud => (55.0, 1.0, (1.8, 3.4), Some(dust_colour(surf))),
                         Surface::Sand => (70.0, 0.8, (0.9, 1.7), Some(dust_colour(surf))),
-                        Surface::Dirt => (28.0, 0.8, (1.2, 2.4), Some(dust_colour(surf))),
+                        // Dirt roads throw a proper rooster tail of clods and dust.
+                        Surface::Dirt => (120.0, 1.15, (1.4, 2.8), Some(dust_colour(surf))),
                         Surface::Snow | Surface::SnowDirt => {
                             (45.0, 0.7, (1.0, 2.0), Some(dust_colour(surf)))
                         }
