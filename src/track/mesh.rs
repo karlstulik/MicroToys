@@ -942,6 +942,7 @@ pub(super) fn build_barrier_mesh(
             1.0,
         )
     };
+    build_corner_stacks(road, th, plain);
     let widths = barrier_widths(road);
     let segs = road.segment_count();
     for i in 0..segs {
@@ -1166,6 +1167,89 @@ pub(super) fn build_barrier_mesh(
                         })
                         .collect();
                     plain.poly(&blot, Color::new(r * k, g * k, b * k, 1.0));
+                }
+            }
+        }
+    }
+}
+
+/// Stacked tyres on some of the pointy inner corners left open by `pointy_edges`: a few columns
+/// of three black tyres along the corner, standing on the dirt where the barrier would have
+/// folded to a point.
+fn build_corner_stacks(road: &Road, th: &Theme, plain: &mut Builder) {
+    const TYRES: usize = 3;
+    const R: f32 = 8.0;
+    const H: f32 = 6.0;
+    const SIDES: usize = 10;
+    let n = road.n();
+    if th.paved {
+        return; // racetracks keep their walls
+    }
+    for s in 0..2 {
+        let side = if s == 0 { -1.0f32 } else { 1.0 };
+        for start in 0..n {
+            // The first sample of a run of open samples on this side.
+            if !road.open_edge[start][s] || road.open_edge[(start + n - 1) % n][s] {
+                continue;
+            }
+            let len = (0..n)
+                .take_while(|k| road.open_edge[(start + k) % n][s])
+                .count();
+            if len < 8 || len >= n || hash01(start, 91 + s) >= 0.5 {
+                continue;
+            }
+            let mid = start + len / 2;
+            for o in [0isize] {
+                let i = (mid as isize + o).rem_euclid(n as isize) as usize;
+                if road.gap[i] || road.no_wall[i] || road.pit_side[i] != 0.0 {
+                    continue;
+                }
+                let ctr = road.pos[i] + road.nrm[i] * side * (road.hw[i] + R + 2.0);
+                for t in 0..TYRES {
+                    let z0 = road.h[i] + t as f32 * H;
+                    let col = if (t + i) % 2 == 0 {
+                        Color::from_rgba(30, 30, 33, 255)
+                    } else {
+                        Color::from_rgba(22, 22, 24, 255)
+                    };
+                    for k in 0..SIDES {
+                        let a0 = std::f32::consts::TAU * k as f32 / SIDES as f32;
+                        let a1 = std::f32::consts::TAU * (k + 1) as f32 / SIDES as f32;
+                        let p0 = ctr + Vec2::from_angle(a0) * R;
+                        let p1 = ctr + Vec2::from_angle(a1) * R;
+                        let am = (a0 + a1) * 0.5;
+                        // Lit like the ground: faces turned to the south-west catch the light.
+                        let lit = 0.7 + 0.3 * (-am.cos() * 0.5 - am.sin() * 0.6).max(0.0);
+                        let col = Color::new(col.r * lit, col.g * lit, col.b * lit, 1.0);
+                        plain.poly(
+                            &[
+                                vec3(p0.x, p0.y, z0),
+                                vec3(p1.x, p1.y, z0),
+                                vec3(p1.x, p1.y, z0 + H),
+                                vec3(p0.x, p0.y, z0 + H),
+                            ],
+                            col,
+                        );
+                    }
+                    let top: Vec<Vec3> = (0..SIDES)
+                        .map(|k| {
+                            let a = std::f32::consts::TAU * k as f32 / SIDES as f32;
+                            let p = ctr + Vec2::from_angle(a) * R;
+                            vec3(p.x, p.y, z0 + H)
+                        })
+                        .collect();
+                    // Dark tread-black top with a hole look: a smaller lighter disc on the very top.
+                    plain.poly(&top, Color::new(0.16, 0.16, 0.17, 1.0));
+                    if t + 1 == TYRES {
+                        let hole: Vec<Vec3> = (0..SIDES)
+                            .map(|k| {
+                                let a = std::f32::consts::TAU * k as f32 / SIDES as f32;
+                                let p = ctr + Vec2::from_angle(a) * (R * 0.45);
+                                vec3(p.x, p.y, z0 + H + 0.2)
+                            })
+                            .collect();
+                        plain.poly(&hole, Color::new(0.05, 0.05, 0.05, 1.0));
+                    }
                 }
             }
         }
