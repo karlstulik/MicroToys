@@ -2,6 +2,7 @@
 //! needs no audio assets.
 
 use bevy::audio::{AudioSinkPlayback, Volume};
+use crate::track::Surface;
 use bevy::prelude::*;
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -51,12 +52,24 @@ pub enum Sfx {
         variant: usize,
         pitch: f32,
     },
+    /// Quick woosh-plop of a car dropping into a puddle; `pitch` rises with speed.
+    SplashIn {
+        vol: f32,
+        pitch: f32,
+    },
+    /// Woosh of a car leaving a puddle, spray flying off the tyres.
+    SplashOut {
+        vol: f32,
+        pitch: f32,
+    },
 }
 
 #[derive(Resource)]
 pub struct Sounds {
     engines: [Handle<AudioSource>; 4],
     splash: Handle<AudioSource>,
+    splash_in: Handle<AudioSource>,
+    splash_out: Handle<AudioSource>,
     crash: Handle<AudioSource>,
     bump: Handle<AudioSource>,
     scrape: Handle<AudioSource>,
@@ -68,11 +81,12 @@ pub struct Sounds {
     whine: Handle<AudioSource>,
     growl: Handle<AudioSource>,
     tread: Handle<AudioSource>,
+    rolls: [Handle<AudioSource>; SURFACES.len()],
     backfires: [Handle<AudioSource>; BACKFIRES],
 }
 
 /// Which upgrade an extra engine-side loop belongs to.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum LayerKind {
     /// Turbo: a whistle over the engine that climbs with the revs.
     Whine,
@@ -80,7 +94,21 @@ pub enum LayerKind {
     Growl,
     /// Off-road tyres: the hum of knobbly tread on the road.
     Tread,
+    /// The tyres rolling over this road surface (heard on every car, on the surface it is driving on).
+    Roll(Surface),
 }
+
+/// Every road surface, in the order of `Sounds::rolls`.
+pub const SURFACES: [Surface; 8] = [
+    Surface::Asphalt,
+    Surface::Dirt,
+    Surface::Sand,
+    Surface::Mud,
+    Surface::Snow,
+    Surface::SnowDirt,
+    Surface::Slush,
+    Surface::Ice,
+];
 
 /// A looping sound of car `car` that is only heard when it has the matching part fitted.
 #[derive(Component)]
@@ -257,6 +285,50 @@ fn splash() -> AudioSource {
         s[i] = s[i] * t + tail * (1.0 - t);
     }
     s.truncate(n - f);
+    wav(&s)
+}
+
+/// Entering a puddle: a short, soft wet woosh with a small bubbly blip at the end.
+fn splash_in() -> AudioSource {
+    let mut rng = Noise(0x5107_1A4B);
+    let n = (RATE as f32 * 0.3) as usize;
+    let (mut a, mut b, mut c) = (0.0, 0.0, 0.0);
+    let s: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            // Three low-pass stages: a soft rush with no thump or hiss.
+            a += (rng.next() - a) * 0.12;
+            b += (a - b) * 0.2;
+            c += (b - c) * 0.3;
+            // Swells up over ~50 ms, then dies away: a woosh, not a hit.
+            let rush = c * 4.0 * (t / 0.05).min(1.0).powi(2) * (-t * 11.0).exp();
+            // A small high blip, faded in so it never clicks.
+            let t2 = (t - 0.06).max(0.0);
+            let plop = (TAU * (500.0 + 1800.0 * t2) * t2).sin()
+                * (t2 / 0.01).min(1.0)
+                * (-t2 * 28.0).exp()
+                * 0.18;
+            rush + plop
+        })
+        .collect();
+    wav(&s)
+}
+
+/// Leaving a puddle: a gentle woosh of spray that swells and fades.
+fn splash_out() -> AudioSource {
+    let mut rng = Noise(0x0A7B_3C9D);
+    let n = (RATE as f32 * 0.5) as usize;
+    let (mut a, mut b, mut c) = (0.0, 0.0, 0.0);
+    let s: Vec<f32> = (0..n)
+        .map(|i| {
+            let u = i as f32 / n as f32;
+            a += (rng.next() - a) * 0.1;
+            b += (a - b) * 0.18;
+            c += (b - c) * 0.3;
+            let env = (u / 0.35).min(1.0).powi(2) * (1.0 - u).powi(2);
+            c * 4.0 * env
+        })
+        .collect();
     wav(&s)
 }
 
@@ -529,6 +601,65 @@ fn tread() -> AudioSource {
     seamless(s)
 }
 
+/// Tyre noise on one road surface, as a 0.5 s loop. `lo` is the brightness of the noise (low is a
+/// dull roar, high is hiss), `hi` how much deep rumble is cut away (0 keeps it), `crackle` the
+/// chance per sample of a stone or crystal crunching, `wob_hz` / `wob` the speed and depth of the
+/// surface's unevenness and `tone` an optional (whole-cycle) squeal in Hz. The loop is levelled to
+/// the same loudness for every surface, then scaled by `gain`.
+#[allow(clippy::too_many_arguments)]
+fn roll(
+    seed: u32,
+    lo: f32,
+    hi: f32,
+    crackle: f32,
+    wob_hz: f32,
+    wob: f32,
+    tone: f32,
+    gain: f32,
+) -> AudioSource {
+    let mut rng = Noise(seed);
+    let n = RATE as usize / 2;
+    let (mut a, mut a2, mut b, mut c, mut c2) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    let mut s: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            // Two passes of low-pass filtering: a soft roar instead of white-noise hiss.
+            a += (rng.next() - a) * lo;
+            a2 += (a - a2) * lo;
+            b += (a2 - b) * hi;
+            if rng.next().abs() > 1.0 - crackle * 2.0 {
+                c = rng.next() * 3.0;
+            }
+            c *= 0.93;
+            c2 += (c - c2) * 0.3; // rounded, so a crunch is a soft pop and not a click
+            let wobble = 1.0 - wob + wob * (0.5 + 0.5 * (TAU * wob_hz * t).sin());
+            let squeal = if tone > 0.0 { (TAU * tone * t).sin() } else { 0.0 };
+            (a2 - b) * wobble * 4.0 + c2 * 0.35 + squeal * 0.02
+        })
+        .collect();
+    let rms = (s.iter().map(|x| x * x).sum::<f32>() / n as f32).sqrt().max(1e-4);
+    for x in &mut s {
+        *x *= 0.2 * gain / rms;
+    }
+    seamless(s)
+}
+
+/// The rolling noise of each surface in `SURFACES` order: a smooth road roar on asphalt, gravelly
+/// crunch on dirt, soft shush on sand, low squelch in mud, crunch on snow, sloshing slush and a
+/// faint thin whisper on ice.
+fn rolls() -> [AudioSource; SURFACES.len()] {
+    [
+        roll(0xA5F1_0001, 0.12, 0.02, 0.0, 30.0, 0.15, 0.0, 0.8),
+        roll(0xD127_0002, 0.2, 0.02, 0.0012, 6.0, 0.3, 0.0, 1.0),
+        roll(0x5A9D_0003, 0.08, 0.01, 0.0002, 4.0, 0.4, 0.0, 0.8),
+        roll(0x3D00_0004, 0.03, 0.0, 0.0004, 8.0, 0.6, 0.0, 1.2),
+        roll(0x5907_0005, 0.12, 0.02, 0.001, 10.0, 0.5, 0.0, 0.9),
+        roll(0x5D12_0006, 0.15, 0.02, 0.0012, 8.0, 0.4, 0.0, 1.0),
+        roll(0x5100_0007, 0.06, 0.01, 0.0006, 12.0, 0.7, 0.0, 1.1),
+        roll(0x1CE0_0008, 0.25, 0.06, 0.0001, 0.0, 0.0, 2400.0, 0.5),
+    ]
+}
+
 /// A soft low thud for touching down after a jump.
 fn land() -> AudioSource {
     let n = (RATE as f32 * 0.22) as usize;
@@ -544,6 +675,8 @@ fn land() -> AudioSource {
 pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, cars: usize) {
     let sounds = Sounds {
         splash: sources.add(splash()),
+        splash_in: sources.add(splash_in()),
+        splash_out: sources.add(splash_out()),
         engines: std::array::from_fn(|i| {
             sources.add(engine(&VOICES[i], 0x51ED_270B ^ (i as u32 * 7919 + 1)))
         }),
@@ -558,6 +691,7 @@ pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, c
         whine: sources.add(whine()),
         growl: sources.add(growl()),
         tread: sources.add(tread()),
+        rolls: rolls().map(|r| sources.add(r)),
         backfires: std::array::from_fn(|i| sources.add(backfire(i))),
     };
     commands.spawn((
@@ -588,6 +722,16 @@ pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, c
         ] {
             commands.spawn((
                 Layer { car: i, kind },
+                AudioPlayer::new(src.clone()),
+                PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
+            ));
+        }
+        for (surface, src) in SURFACES.iter().zip(&sounds.rolls) {
+            commands.spawn((
+                Layer {
+                    car: i,
+                    kind: LayerKind::Roll(*surface),
+                },
                 AudioPlayer::new(src.clone()),
                 PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
             ));
@@ -633,6 +777,8 @@ pub fn play(commands: &mut Commands, sounds: &Sounds, events: Vec<Sfx>, master: 
                 variant,
                 pitch,
             } => (&sounds.backfires[variant % BACKFIRES], 0.18 * vol * vol, pitch),
+            Sfx::SplashIn { vol, pitch } => (&sounds.splash_in, 0.2 * vol, pitch),
+            Sfx::SplashOut { vol, pitch } => (&sounds.splash_out, 0.1 * vol, pitch),
         };
         let vol = vol * master;
         if vol > 0.01 {
@@ -647,15 +793,29 @@ pub fn play(commands: &mut Commands, sounds: &Sounds, events: Vec<Sfx>, master: 
 }
 
 /// Engine pitch and loudness follow each car's speed (nitro only adds the hiss, not engine pitch).
-pub fn set_engine(sink: &mut AudioSink, speed_frac: f32, loudness: f32) {
-    let pitch = 0.75 + 1.5 * speed_frac.clamp(0.0, 1.5);
-    sink.set_speed(pitch);
-    sink.set_volume(Volume::Linear(loudness));
+pub fn set_engine(sink: &mut AudioSink, speed_frac: f32, loudness: f32, load: f32) {
+    // Five gears: the revs climb within a gear and drop at each change, so the note rises and
+    // falls like a real engine instead of one steady glide.
+    const GEARS: f32 = 5.0;
+    let f = speed_frac.clamp(0.0, 1.5);
+    let g = (f * GEARS).min(GEARS - 0.001);
+    let revs = 0.4 + 0.6 * g.fract();
+    let pitch = if f < 0.05 {
+        0.75 + 1.5 * f
+    } else {
+        // Blend the gear's revs with the plain speed curve so top speed still sounds highest.
+        0.55 + 0.55 * f.min(1.0) + 0.7 * revs + 0.3 * (f - 1.0).max(0.0)
+    };
+    // The note slides to each new pitch, so a gear change is a quick dip rather than a jump.
+    let target = pitch.max(0.3);
+    sink.set_speed(sink.speed() + (target - sink.speed()) * 0.3);
+    // Easing off the throttle quietens the engine; hard on it opens it up.
+    sink.set_volume(Volume::Linear(loudness * (0.65 + 0.35 * load.clamp(0.0, 1.0))));
 }
 
 /// An upgrade's loop: pitch climbs with the car's speed like the engine. `loudness` is the
 /// engine's (0 when the car lacks the part); each layer sits at its own level under it.
-pub fn set_layer(sink: &mut AudioSink, kind: LayerKind, speed_frac: f32, loudness: f32) {
+pub fn set_layer(sink: &mut AudioSink, kind: LayerKind, speed_frac: f32, turn: f32, loudness: f32) {
     let f = speed_frac.clamp(0.0, 1.5);
     let (pitch, level) = match kind {
         // Kept well under the engine: a hint of the part, not a second engine. The whistle
@@ -663,8 +823,20 @@ pub fn set_layer(sink: &mut AudioSink, kind: LayerKind, speed_frac: f32, loudnes
         LayerKind::Whine => (0.7 + 0.8 * f, 0.07 * (0.3 + 0.7 * f.min(1.0))),
         LayerKind::Growl => (0.8 + 1.2 * f, 0.35 * (0.5 + 0.5 * f.min(1.0))),
         LayerKind::Tread => (0.5 + 1.0 * f, 0.25 * f.min(1.0)),
+        // Louder and higher the faster the tyres turn.
+        // Cornering (`turn`, 0..1) makes the tyres sing higher and louder as they scrub sideways.
+        LayerKind::Roll(_) => (
+            0.55 + 0.9 * f + 0.35 * turn,
+            0.22 * f.min(1.0).powi(2) * (1.0 + 0.6 * turn),
+        ),
     };
-    sink.set_speed(pitch.max(0.3));
+    let pitch = pitch.max(0.3);
+    // Tyre pitch glides to its target, so a tap of the steering bends the note instead of jumping.
+    let pitch = match kind {
+        LayerKind::Roll(_) => sink.speed() + (pitch - sink.speed()) * 0.15,
+        _ => pitch,
+    };
+    sink.set_speed(pitch);
     sink.set_volume(Volume::Linear(loudness * level));
 }
 

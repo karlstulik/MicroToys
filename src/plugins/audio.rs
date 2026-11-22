@@ -59,6 +59,7 @@ fn play_sfx(
         &mut AudioSink,
         (With<sfx::WallScrape>, Without<sfx::Scrape>, Without<sfx::Layer>),
     >,
+    mut wet_before: Local<Vec<bool>>,
 ) {
     // Quiet behind the menu; silent in the shop and results screens.
     let master = if game.menu.is_some() { 0.4 } else { 1.0 };
@@ -94,13 +95,16 @@ fn play_sfx(
         // No such car (the tuner removed it): silence the loop, or it keeps its last revs.
         let (frac, vol) = engine_of(e.0).unwrap_or((0.0, 0.0));
         let car_loud = game.cars.get(e.0).map_or(1.0, |c| c.engine_loudness());
-        sfx::set_engine(&mut sink, frac, vol * car_loud);
+        let load = game.cars.get(e.0).map_or(1.0, |c| c.last_throttle);
+        sfx::set_engine(&mut sink, frac, vol * car_loud, load);
     }
     // Upgrade loops: heard only on a car with the matching part.
     for (layer, mut sink) in &mut layers {
         let (frac, vol) = engine_of(layer.car).unwrap_or((0.0, 0.0));
         // How much of the layer is heard: 0 without the part; the turbo only while accelerating.
         let level = game.cars.get(layer.car).map_or(0.0, |c| match layer.kind {
+            // Tyres are only heard on the surface the car is driving on, and not in the air.
+            sfx::LayerKind::Roll(s) if !c.air && game.track.surface_at(c.pos) == s => 1.0,
             sfx::LayerKind::Whine if c.look.engine == 1 => c.spool,
             sfx::LayerKind::Growl if c.look.engine == 2 => 1.0,
             sfx::LayerKind::Tread if c.look.traction > 0 && !c.air => 1.0,
@@ -111,7 +115,12 @@ fn play_sfx(
             sfx::LayerKind::Whine => frac * (0.75 + 0.25 * level),
             _ => frac,
         };
-        sfx::set_layer(&mut sink, layer.kind, frac, vol * level);
+        // How hard the car is cornering: steering at speed.
+        let turn = game
+            .cars
+            .get(layer.car)
+            .map_or(0.0, |c| c.steer.abs().min(1.0) * frac.min(1.0));
+        sfx::set_layer(&mut sink, layer.kind, frac, turn, vol * level);
     }
     for mut sink in &mut scrapes {
         let level = if racing { game.scrape } else { 0.0 };
@@ -121,6 +130,7 @@ fn play_sfx(
         let level = if racing { game.wall_scrape } else { 0.0 };
         sfx::set_wall_scrape(&mut sink, level, level * 0.25 * master);
     }
+    let mut splashes = Vec::new();
     for (e, mut sink) in &mut puddles {
         let Some(car) = game.cars.get(e.0) else {
             sfx::set_splash(&mut sink, 0.0, 0.0);
@@ -128,6 +138,23 @@ fn play_sfx(
         };
         let wet = racing && !car.air && game.track.in_puddle(car.pos);
         let frac = car.speed / car.top_speed();
+        // One-shots as the car goes into and comes out of the water.
+        if wet_before.len() <= e.0 {
+            wet_before.resize(e.0 + 1, false);
+        }
+        if wet != wet_before[e.0] && frac > 0.15 {
+            // Speed matters a lot: a crawl barely ripples, full speed throws a big splash.
+            let fast = frac.clamp(0.0, 1.2);
+            let near = if e.0 == 0 { 1.0 } else { game.loudness(car.pos) };
+            let vol = near * fast * fast * 1.6;
+            let pitch = 0.65 + 0.6 * fast;
+            splashes.push(if wet {
+                sfx::Sfx::SplashIn { vol, pitch }
+            } else {
+                sfx::Sfx::SplashOut { vol, pitch }
+            });
+        }
+        wet_before[e.0] = wet;
         let loud = if wet {
             (frac * 0.25).min(0.2)
                 * if e.0 == 0 {
@@ -140,5 +167,8 @@ fn play_sfx(
             0.0
         };
         sfx::set_splash(&mut sink, frac, loud);
+    }
+    if racing {
+        sfx::play(&mut commands, &sounds, splashes, master);
     }
 }
