@@ -5,7 +5,7 @@ use crate::game::{Game, Mode, State};
 use crate::gfx::{Color, GMesh, WHITE};
 use crate::minimap::{minimap_image, MiniMap};
 use crate::showroom::ShowCam;
-use crate::track::{self, SCREEN_H, SCREEN_W};
+use crate::track::{self, UI_H, UI_W};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::camera::{OrthographicProjection, Projection, ScalingMode, Viewport};
@@ -110,12 +110,12 @@ fn setup(
             near: 0.0,
             far: 10.0,
             scaling_mode: ScalingMode::Fixed {
-                width: SCREEN_W,
-                height: SCREEN_H,
+                width: UI_W,
+                height: UI_H,
             },
             ..OrthographicProjection::default_3d()
         }),
-        Transform::from_xyz(SCREEN_W / 2.0, -SCREEN_H / 2.0, 5.0),
+        Transform::from_xyz(UI_W / 2.0, -UI_H / 2.0, 5.0),
         Tonemapping::None,
         DebandDither::Disabled,
         Msaa::Off,
@@ -134,12 +134,12 @@ fn setup(
             near: 0.0,
             far: 10.0,
             scaling_mode: ScalingMode::Fixed {
-                width: SCREEN_W / 2.0,
-                height: SCREEN_H,
+                width: UI_W / 2.0,
+                height: UI_H,
             },
             ..OrthographicProjection::default_3d()
         }),
-        Transform::from_xyz(SCREEN_W / 2.0, -SCREEN_H / 2.0, 5.0),
+        Transform::from_xyz(UI_W / 2.0, -UI_H / 2.0, 5.0),
         Tonemapping::None,
         DebandDither::Disabled,
         Msaa::Off,
@@ -341,12 +341,12 @@ fn fit_view(
         game.view_zoom2 += (game.zoom2 * 0.75 - game.view_zoom2) * ease;
         let aspect = half as f32 / ph as f32;
         let (vh, vh2) = (
-            SCREEN_H / game.view_zoom.max(1.0),
-            SCREEN_H / game.view_zoom2.max(1.0),
+            UI_H / game.view_zoom.max(1.0),
+            UI_H / game.view_zoom2.max(1.0),
         );
         let (vw, vw2) = (vh * aspect, vh2 * aspect);
         let (land_w, land_h) = (track::LAND_VIEW_W, track::LAND_VIEW_H);
-        let home = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
+        let home = Vec2::new(UI_W / 2.0, UI_H / 2.0);
         let follow = 1.0 - (-8.0 * time.delta_secs()).exp();
         let targets = [
             track::project3(game.cars[0].pos, game.cars[0].z),
@@ -372,7 +372,7 @@ fn fit_view(
                 };
             }
         }
-        ui_scale.0 = (w.width() / SCREEN_W).min(w.height() / SCREEN_H);
+        ui_scale.0 = (w.width() / UI_W).min(w.height() / UI_H);
         return;
     }
     if cam_a.viewport.is_some() {
@@ -394,7 +394,7 @@ fn fit_view(
         let target = game
             .cars
             .first()
-            .map_or(Vec2::new(SCREEN_W / 2.0, crate::bench::BENCH_LANE_Y), |c| {
+            .map_or(Vec2::new(UI_W / 2.0, crate::bench::BENCH_LANE_Y), |c| {
                 track::project3(c.pos, c.z)
             });
         game.cam = game.cam + (target - game.cam) * follow;
@@ -410,7 +410,7 @@ fn fit_view(
         return;
     }
     let a = w.width() / w.height();
-    let (mut vw, mut vh) = ((SCREEN_H * a).max(SCREEN_W), (SCREEN_W / a).max(SCREEN_H));
+    let (mut vw, mut vh) = ((UI_H * a).max(UI_W), (UI_W / a).max(UI_H));
     // Extent of the drawn land around the screen centre, in screen pixels.
     let (land_w, land_h) = (track::LAND_VIEW_W, track::LAND_VIEW_H);
     let k = (vw / land_w).max(vh / land_h).max(1.0);
@@ -430,7 +430,7 @@ fn fit_view(
     let fit = if bench {
         1.0
     } else if portrait {
-        (vh / SCREEN_H).max(1.0)
+        (vh / UI_H).max(1.0)
     } else {
         1.0
     };
@@ -447,7 +447,7 @@ fn fit_view(
         game.view_zoom += (want - game.view_zoom) * (1.0 - (-5.0 * time.delta_secs()).exp());
     }
     let zoom = game.view_zoom.max(1.0);
-    let home = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
+    let home = Vec2::new(UI_W / 2.0, UI_H / 2.0);
     // Follow while zooming in or out too, so the car never slides out of frame mid-glide.
     // On a tall (portrait) window the view always follows the car, even fully zoomed out.
     let target = if racing && (bench || zoom > 1.01 || portrait) {
@@ -483,7 +483,7 @@ fn fit_view(
             height: vh,
         };
     }
-    ui_scale.0 = (w.width() / SCREEN_W).min(w.height() / SCREEN_H);
+    ui_scale.0 = (w.width() / UI_W).min(w.height() / UI_H);
 }
 
 fn render_dynamic(

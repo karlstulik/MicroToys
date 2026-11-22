@@ -6,7 +6,7 @@ use crate::drivers::Drivers;
 use crate::gfx::{Color, GMesh};
 use crate::input::{self, key_name, Bindings, ACTIONS, SETS};
 use crate::net::{self, Net};
-use crate::track::{Track, SCREEN_H, SCREEN_W};
+use crate::track::{Track, UI_H, UI_W};
 use crate::ui::*;
 use crate::{car, career, fx, sfx};
 use bevy::prelude::*;
@@ -557,7 +557,7 @@ impl Game {
             steer_input: 0.0,
             steer2: 0.0,
             keys2: ButtonInput::default(),
-            cam2: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
+            cam2: Vec2::new(UI_W / 2.0, UI_H / 2.0),
             livery2: Livery::default(),
             split_sel: [0; 2],
             split_ready: [false; 2],
@@ -568,7 +568,7 @@ impl Game {
             view_zoom: 1.0,
             zoom2: 2.0,
             view_zoom2: 1.0,
-            cam: Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0),
+            cam: Vec2::new(UI_W / 2.0, UI_H / 2.0),
             sfx: vec![],
             scrape: 0.0,
             wall_scrape: 0.0,
@@ -1277,7 +1277,7 @@ impl Game {
         let nrm = Vec2::new(-dir.y, dir.x);
         let angle = dir.y.atan2(dir.x);
         let slot = |i: usize| {
-            p0 - dir * (20.0 + 28.0 * (i / 2) as f32)
+            p0 - dir * (20.0 + 38.0 * (i / 2) as f32)
                 + nrm * if i.is_multiple_of(2) { -16.0 } else { 16.0 }
         };
 
@@ -1443,7 +1443,7 @@ impl Game {
         let nrm = Vec2::new(-dir.y, dir.x);
         let angle = dir.y.atan2(dir.x);
         let slot = |k: usize| {
-            p0 - dir * (20.0 + 28.0 * (k / 2) as f32)
+            p0 - dir * (20.0 + 38.0 * (k / 2) as f32)
                 + nrm * if k.is_multiple_of(2) { -16.0 } else { 16.0 }
         };
         let mut car = if i == 0 {
@@ -1970,7 +1970,7 @@ impl Game {
     /// Top of the button on the results screen (lower in a career, to make room for the standings).
     pub fn next_btn_y(&self) -> f32 {
         // Pinned to the bottom of the screen, leaving room for the hint line beneath.
-        SCREEN_H - NEXT_BTN.2 - 60.0
+        UI_H - NEXT_BTN.2 - 60.0
     }
 
     /// E / Q (or the gamepad bumpers) zoom the race camera in and out.

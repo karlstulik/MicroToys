@@ -4,7 +4,7 @@ use super::*;
 use crate::game::Game;
 use crate::gfx::{Color, LIGHTGRAY, WHITE, YELLOW};
 use crate::showroom::Showroom;
-use crate::track::SCREEN_W;
+use crate::track::UI_W;
 
 #[derive(Component)]
 pub struct HudItem;
@@ -214,7 +214,7 @@ pub fn hud(
                         Node {
                             position_type: PositionType::Absolute,
                             left: Val::Percent(50.0),
-                            margin: UiRect::left(Val::Px(x - SCREEN_W / 2.0)),
+                            margin: UiRect::left(Val::Px(x - UI_W / 2.0)),
                             top: Val::Px(y),
                             width: Val::Px(w),
                             height: Val::Px(h),

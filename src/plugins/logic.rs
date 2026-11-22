@@ -3,7 +3,7 @@
 use super::Frame;
 use crate::game::{Game, Mode, State};
 use crate::input;
-use crate::track::{SCREEN_H, SCREEN_W};
+use crate::track::{UI_H, UI_W};
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, VideoModeSelection, WindowMode};
 
@@ -58,10 +58,10 @@ fn game_update(
             };
         }
     }
-    // Cursor in game pixels (the UI is scaled by min(w/SCREEN_W, h/SCREEN_H) from the top-left).
+    // Cursor in game pixels (the UI is scaled by min(w/UI_W, h/UI_H) from the top-left).
     let to_game = |w: &Window, p: Vec2| {
-        let scale = (w.width() / SCREEN_W).min(w.height() / SCREEN_H).max(0.01);
-        let off_x = (w.width() / scale - SCREEN_W) / 2.0;
+        let scale = (w.width() / UI_W).min(w.height() / UI_H).max(0.01);
+        let off_x = (w.width() / scale - UI_W) / 2.0;
         p / scale - Vec2::new(off_x, 0.0)
     };
     let cursor = windows

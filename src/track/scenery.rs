@@ -8,7 +8,7 @@
 
 use super::{
     depth_z, ease, hash01, lighting, project3, spec, Builder, Part, Road, Style, BARRIER, GCOLS,
-    GRID, GROWS, LAND_H, LAND_ORIGIN, LAND_VIEW_H, LAND_VIEW_W, LAND_W, SCREEN_H, SCREEN_W, STEP,
+    GRID, GROWS, LAND_H, LAND_ORIGIN, LAND_VIEW_H, LAND_VIEW_W, LAND_W, UI_H, UI_W, STEP,
     WATER_H,
 };
 use crate::gfx::{rng as rand, Color};
@@ -536,7 +536,7 @@ const LY: (f32, f32) = (LAND_ORIGIN.y + 24.0, LAND_ORIGIN.y + LAND_H as f32 - 24
 fn visible(c: Vec2, z: f32, rad: f32, h: f32) -> bool {
     let s = project3(c, z);
     let (hw, hh) = (LAND_VIEW_W / 2.0, LAND_VIEW_H / 2.0);
-    let (cx, cy) = (SCREEN_W / 2.0, SCREEN_H / 2.0);
+    let (cx, cy) = (UI_W / 2.0, UI_H / 2.0);
     s.x > cx - hw - rad * 0.9 - 12.0
         && s.x < cx + hw + rad * 0.9 + 12.0
         && s.y - h * 0.85 < cy + hh + 10.0

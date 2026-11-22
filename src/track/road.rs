@@ -5,10 +5,10 @@ use super::*;
 // Crossing and lump sizes (`ramp_len`, `ramp_h`, `bridge_ramp`, `bridge_slope`, `bridge_deck`,
 // `bridge_h`, `mound_h_max`) live in `tuning.rs` so they can be tweaked live; see there for what
 // each one does.
-/// Half-width of the trench at a jump crossing. It follows the road automatically: just wider than
+/// Half-width of the trench at a jump crossing. It follows the road automatically: barely wider than
 /// the road that runs along its floor, so changing the road width never leaves a gap or a wall.
 pub(super) fn gap_half() -> f32 {
-    ROAD_HALF + 4.0
+    ROAD_HALF + 1.0
 }
 
 /// Steepest a jump ramp may be (rise per pixel of length): the slope of the default ramp.
@@ -77,6 +77,15 @@ pub(super) enum Cross {
     /// One road passes over the other on a bridge.
     Bridge,
 }
+/// Road half-widths (pixels): the narrowest anywhere, the narrowest an ordinary stretch gets (the
+/// widest is `ROAD_HALF`), the widest anywhere, and across a jump crossing.
+const HALF_MIN: f32 = 30.0;
+const ORDINARY_MIN: f32 = 48.0;
+const HALF_MAX: f32 = 128.0;
+const JUMP_HALF: f32 = 38.0;
+/// On paved roads the width is this much more than on dirt, and the widest is lower.
+const PAVED_SCALE: f32 = 1.25;
+const PAVED_MAX: f32 = 96.0;
 /// Lumps, puddles and mud keep this far from a crossing.
 const CROSS_CLEAR: f32 = 240.0;
 
@@ -655,6 +664,12 @@ impl Road {
     }
 }
 
+/// Widest a road may grow, as a multiple of `ROAD_HALF`, with another stretch of road `d` away:
+/// the free space between the two (barriers included) is shared, as the other may widen too.
+fn shared_room(d: f32) -> f32 {
+    1.0 + (d - 2.0 * ROAD_HALF - 2.0 * BARRIER - 4.0) / (2.0 * ROAD_HALF)
+}
+
 /// Join all the shapes' centre lines, resample evenly, smooth out the joins between shapes and lay
 /// the result on the land. `cross` is the world position of a crossing, if the loop has one;
 /// `kind` says whether one road jumps or bridges the other (or they just cross at one level).
@@ -1138,7 +1153,7 @@ pub(super) fn build_road(
             span / 2.0 + 6.0,
         ));
     }
-    let wide_amp = rand::gen_range(0.4f32, 0.55);
+    let wide_amp = rand::gen_range(0.5f32, 1.0);
     //       Run-off: on some bends (any surface) the road opens out beyond the kerb, so the
     //       barrier sits a little further back than usual, as on a real circuit. Picked from the
     //       sample index (not the RNG) so the rest of the map is unchanged. Never wider than the
@@ -1210,21 +1225,119 @@ pub(super) fn build_road(
                 for k in 0..n {
                     let g = (k + n - i) % n;
                     if g.min(n - g) > 40 && (h[k] - h[i]).abs() <= 14.0 {
-                        room = room.min((pos[k].distance(pos[i]) - ROAD_HALF - 14.0) / ROAD_HALF);
+                        room = room.min(shared_room(pos[k].distance(pos[i])));
                     }
                 }
                 want[i].min((room - 1.0).max(0.0))
             })
             .collect()
     };
+    // Random width: a few slow waves round the loop (whole periods, so it closes seamlessly) make
+    // the road drift between its full width and `ORDINARY_MIN`  (never wider: that room is for neighbours).
+    let waves: Vec<(f32, f32, f32)> = (2..=4)
+        .map(|k| {
+            (
+                k as f32,
+                rand::gen_range(0.0f32, std::f32::consts::TAU),
+                rand::gen_range(0.3f32, 1.0),
+            )
+        })
+        .collect();
+    let wave_sum: f32 = waves.iter().map(|w| w.2).sum();
+    let wobble = |i: usize| -> f32 {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        let s: f32 = waves.iter().map(|&(k, ph, amp)| amp * (k * a + ph).sin()).sum();
+        1.0 - (1.0 - ORDINARY_MIN / ROAD_HALF) * (0.5 + 0.5 * s / wave_sum)
+    };
+    // Swells: the road also opens out gently along a few straight stretches (a flat part with a
+    // long ramp each side, so the width never jumps). Kept off bends, crossings and the start
+    // part, and no wider than the room left by other stretches of road.
+    const SWELL_RAMP: f32 = 28.0;
+    let swell: Vec<f32> = {
+        let mut out = vec![0.0f32; n];
+        let count = rand::gen_range(1usize, 4);
+        for _ in 0..count {
+            let c = rand::gen_range(0usize, n);
+            let core = rand::gen_range(6.0f32, 20.0);
+            let reach = (core + SWELL_RAMP) as usize + 1;
+            let near = |k: usize| (0..=2 * reach).map(move |m| (k + n + m - reach) % n);
+            if near(c).any(|k| turn[k].abs() > 0.02 || part[k] == 0 || by_crossing(k)) {
+                continue;
+            }
+            let mut amp = rand::gen_range(0.3f32, 1.0);
+            for k in near(c) {
+                for j in 0..n {
+                    let g = (j + n - k) % n;
+                    if g.min(n - g) > 40 && (h[j] - h[k]).abs() <= 14.0 {
+                        let room = shared_room(pos[j].distance(pos[k]));
+                        amp = amp.min((room - 1.0).max(0.0));
+                    }
+                }
+            }
+            for (i, o) in out.iter_mut().enumerate() {
+                let g = (i as f32 - c as f32).abs();
+                let g = g.min(n as f32 - g);
+                *o = o.max(amp * ease((1.0 - (g - core) / SWELL_RAMP).clamp(0.0, 1.0)));
+            }
+        }
+        out
+    };
+    // Pinches: the road also narrows at a few points (same flat part and long ramps as a swell),
+    // so the width shrinks and grows back gradually. Kept off bends, crossings, the start part
+    // and anywhere a swell already opens the road out.
+    let pinch: Vec<f32> = {
+        let mut out = vec![0.0f32; n];
+        for _ in 0..rand::gen_range(1usize, 4) {
+            let c = rand::gen_range(0usize, n);
+            let core = rand::gen_range(4.0f32, 14.0);
+            let reach = (core + SWELL_RAMP) as usize + 1;
+            if (0..=2 * reach).any(|m| {
+                let k = (c + n + m - reach) % n;
+                turn[k].abs() > 0.02 || part[k] == 0 || by_crossing(k) || swell[k] > 0.0
+            }) {
+                continue;
+            }
+            let amp = rand::gen_range(0.15f32, 0.375);
+            for (i, o) in out.iter_mut().enumerate() {
+                let g = (i as f32 - c as f32).abs();
+                let g = g.min(n as f32 - g);
+                *o = o.max(amp * ease((1.0 - (g - core) / SWELL_RAMP).clamp(0.0, 1.0)));
+            }
+        }
+        out
+    };
+    // How paved each sample is, 0..1, smoothed so the width never jumps where the surface changes.
+    let paved_w: Vec<f32> = (0..n)
+        .map(|i| {
+            (0..25)
+                .map(|k| f32::from(parts[part[(i + n + k - 12) % n]].surface.is_paved()))
+                .sum::<f32>()
+                / 25.0
+        })
+        .collect();
     let hw: Vec<f32> = (0..n)
         .map(|i| {
             let extra = wide_span.map_or(0.0, |(c, core)| {
                 let g = (i as f32 - c).abs();
                 let g = g.min(n as f32 - g);
-                wide_amp * ease((1.0 - (g - core) / 9.0).clamp(0.0, 1.0))
+                wide_amp * ease((1.0 - (g - core) / 24.0).clamp(0.0, 1.0))
             });
-            ROAD_HALF * (1.0 + extra.max(runoff[i]))
+            // Racetracks run a little wider than dirt roads, though not as wide as the widest.
+            let paved = paved_w[i];
+            let w = ROAD_HALF
+                * (1.0 + (PAVED_SCALE - 1.0) * paved)
+                * wobble(i)
+                * (1.0 + extra.max(runoff[i]).max(swell[i]))
+                * (1.0 - pinch[i]);
+            // A jump crossing is narrow, easing in over the approach.
+            let w = match cross {
+                Some(x) if kind == Cross::Jump => {
+                    let e = ease(((CROSS_CLEAR - pos[i].distance(x)) / 120.0).clamp(0.0, 1.0));
+                    w + (JUMP_HALF - w) * e
+                }
+                _ => w,
+            };
+            w.clamp(HALF_MIN, HALF_MAX + (PAVED_MAX - HALF_MAX) * paved)
         })
         .collect();
 

@@ -5,7 +5,7 @@ use crate::car::*;
 use crate::career::CUPS;
 use crate::game::{Game, Mode, Page, State};
 use crate::gfx::{Color, LIGHTGRAY, WHITE, YELLOW};
-use crate::track::{SCREEN_H, SCREEN_W};
+use crate::track::{UI_H, UI_W};
 
 /// One car-choice panel with its top-left row at (`x`, `top`): a title, an arrow selector for each
 /// of design, stripes and logo, a row of colour swatches for each of paint, stripe colour and logo
@@ -359,7 +359,7 @@ impl Game {
         };
         out.push(Hud::CenterAt {
             s: hint.into(),
-            y: SCREEN_H - 24.0,
+            y: UI_H - 24.0,
             size: 20.0,
             col: LIGHTGRAY,
         });
@@ -399,13 +399,13 @@ impl Game {
         }
         out.push(Hud::CenterAt {
             s: "Gas / Brake: choose a row   Steer: change it   Nitro key: ready".into(),
-            y: SCREEN_H - 36.0,
+            y: UI_H - 36.0,
             size: 20.0,
             col: LIGHTGRAY,
         });
         out.push(Hud::CenterAt {
             s: "P1: arrows + Right Shift   P2: WASD + Left Shift   Esc: back".into(),
-            y: SCREEN_H - 10.0,
+            y: UI_H - 10.0,
             size: 20.0,
             col: LIGHTGRAY,
         });
@@ -726,7 +726,7 @@ impl Game {
                 continue;
             }
             let x = if split {
-                10.0 + (1 - i) as f32 * SCREEN_W / 2.0 + if i == 0 { 8.0 } else { 0.0 }
+                10.0 + (1 - i) as f32 * UI_W / 2.0 + if i == 0 { 8.0 } else { 0.0 }
             } else {
                 10.0
             };
@@ -758,7 +758,7 @@ impl Game {
                     if c.wrong_way() && (c.wrong_way_t * 3.0) as i32 % 3 != 2 {
                         out.push(t(
                             format!("P{} WRONG WAY!", i + 1),
-                            20.0 + (1 - i) as f32 * SCREEN_W / 2.0,
+                            20.0 + (1 - i) as f32 * UI_W / 2.0,
                             180.0,
                             40.0,
                             Color::new(1.0, 0.2, 0.15, 1.0),
@@ -810,7 +810,7 @@ impl Game {
                 });
                 let last = career_cup.is_some_and(|c| self.career.race >= CUPS[c].races);
                 if career_cup.is_some() {
-                    let mid = SCREEN_W / 2.0;
+                    let mid = UI_W / 2.0;
                     out.push(Hud::Text {
                         s: "Race result".into(),
                         x: mid - 400.0,
@@ -850,7 +850,7 @@ impl Game {
                         size: 30.0,
                         col: YELLOW,
                     });
-                    self.race_table(&mut out, SCREEN_W / 2.0 - 100.0, 320.0);
+                    self.race_table(&mut out, UI_W / 2.0 - 100.0, 320.0);
                 }
                 let host = matches!(self.net, Some(crate::net::Net::Host(_)));
                 let label = if online && !self.net_over {
@@ -945,7 +945,7 @@ impl Game {
     fn rivals_strip(&self, out: &mut Vec<Hud>) {
         let panel = Color::new(0.07, 0.08, 0.12, 0.96);
         let (x0, y0, gap) = (196.0, 818.0, 8.0);
-        let (w, h) = ((SCREEN_W - 12.0 - x0 - 2.0 * gap) / 3.0, 70.0);
+        let (w, h) = ((UI_W - 12.0 - x0 - 2.0 * gap) / 3.0, 70.0);
         out.push(label(x0, y0 - 18.0, 300.0, 16.0, -1, if self.career.active.is_some() { "YOUR RIVALS THIS CUP" } else { "YOUR RIVALS THIS RACE" }, 13.0, LIGHTGRAY));
         let short = ["PAC", "BRK", "COR", "RAC", "OFF", "NOS"];
         for (n, &di) in self.career.field.iter().enumerate() {
@@ -1077,7 +1077,7 @@ impl Game {
             ],
         });
         out.push(Hud::Button {
-            dx: DASH_X + DASH_W / 2.0 - SCREEN_W / 2.0,
+            dx: DASH_X + DASH_W / 2.0 - UI_W / 2.0,
             y: DASH_MENU_Y,
             w: DASH_W,
             h: 56.0,
@@ -1087,7 +1087,7 @@ impl Game {
         });
 
         // --- Right: all the drivers, most wins first ---
-        let (px, pw) = (504.0, SCREEN_W - 12.0 - 504.0);
+        let (px, pw) = (504.0, UI_W - 12.0 - 504.0);
         out.push(boxed(px, 80.0, pw, 712.0, panel, Some((Color::new(0.3, 0.32, 0.4, 1.0), 2.0)), 12.0));
         out.push(label(px + 12.0, 84.0, 300.0, 24.0, -1, "ALL DRIVERS", 18.0, LIGHTGRAY));
         // Left edge, width and alignment of the rank, name, level, races, wins and cash columns.
@@ -1383,7 +1383,7 @@ impl Game {
             ));
         }
         out.push(Hud::Rect {
-            x: SCREEN_W - 12.0 - 244.0,
+            x: UI_W - 12.0 - 244.0,
             y: PREVIEW.0,
             w: 244.0,
             h: PREVIEW.2,
@@ -1432,7 +1432,7 @@ impl Game {
         out.push(boxed(
             12.0,
             PANEL_Y,
-            SCREEN_W - 24.0,
+            UI_W - 24.0,
             PANEL_H,
             Color::new(0.04, 0.05, 0.08, 0.96),
             Some((shade(tcol, 0.7), 2.0)),
@@ -1481,7 +1481,7 @@ impl Game {
         }
         for c in (0..CATS).filter(|_| ups) {
             let (d, gap) = (10.0, 22.0);
-            let x = (SCREEN_W - gap * (CATS - 1) as f32) / 2.0 + gap * c as f32 - d / 2.0;
+            let x = (UI_W - gap * (CATS - 1) as f32) / 2.0 + gap * c as f32 - d / 2.0;
             let col = if c == cat { SLOT_COLORS[c] } else { grey };
             out.push(boxed(x, DOTS_Y, d, d, col, None, d / 2.0));
         }
@@ -1567,7 +1567,7 @@ impl Game {
                     out.push(boxed(
                         16.0,
                         y - 2.0,
-                        SCREEN_W - 32.0,
+                        UI_W - 32.0,
                         DIAL_Y.2 + 4.0,
                         Color::new(1.0, 1.0, 1.0, 0.07),
                         Some((WHITE, 2.0)),

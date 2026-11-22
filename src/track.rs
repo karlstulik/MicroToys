@@ -28,21 +28,30 @@ use textures::*;
 //   Hairpin   - 3x3 cells, wide 180 degree turn
 // Shapes are rotated (and mirrored) so a chain of them forms a closed circuit.
 
-/// Size of one piece in pixels, and the grid size (8 x 5 pieces fills a 1024 x 640 window).
-pub const PIECE: usize = 128;
+/// Size of one piece in pixels, and the grid size. A piece is wider than the road plus both
+/// barriers of two neighbouring roads (2 x (`ROAD_HALF` + `BARRIER`) = 152), so roads running
+/// side by side never touch.
+pub const PIECE: usize = 160;
 pub const COLS: usize = 8;
 pub const ROWS: usize = 7;
 pub const SCREEN_W: f32 = (COLS * PIECE) as f32;
 pub const SCREEN_H: f32 = (ROWS * PIECE) as f32;
+/// Size of the window's own coordinate space (screen space after `project`, and the UI layout).
+/// Independent of the grid: the whole map is scaled by `ZOOM` to fit it.
+pub const UI_W: f32 = 1024.0;
+pub const UI_H: f32 = 896.0;
 
 /// Angled view: world y is squashed with perspective (far = narrower), and anything with a
 /// height is lifted up the screen.
 pub const WALL_H: f32 = 6.0;
-const VIEW_CY: f32 = 440.0; // screen y of the middle of the map (the window is 1024 x 880)
-const VIEW_H: f32 = 500.0; // screen height of the whole map before zooming
+const VIEW_CY: f32 = UI_H / 2.0; // screen y of the middle of the map
+/// Camera pitch: the view looks down at 45 degrees, so ground distances along y shrink by
+/// sin(45) and heights lift things up the screen by cos(45) per unit (both 1/sqrt 2).
+const TILT: f32 = std::f32::consts::FRAC_1_SQRT_2;
+const VIEW_H: f32 = SCREEN_H * TILT; // height of the whole map before zooming
 const FAR_SCALE: f32 = 1.0; // width of the far edge relative to the near edge (1.0 = no perspective, so cars stay the same size)
-/// The circuit fills this much of the window; land fills the rest.
-const ZOOM: f32 = 0.85;
+/// Scale from world to window pixels: the whole map fills the window.
+const ZOOM: f32 = UI_W / SCREEN_W;
 
 /// The land reaches this far beyond the circuit on each side, enough to cover the whole window.
 /// Multiples of 32 so the map picture's tiled patterns stay aligned.
@@ -58,7 +67,7 @@ pub const LAND_ORIGIN: Vec2 = Vec2::new(-(MARGIN_X as f32), -(MARGIN_TOP as f32)
 pub const LAND_VIEW_W: f32 = (SCREEN_W + 2.0 * MARGIN_X as f32) * ZOOM;
 pub const LAND_VIEW_H: f32 = 2.0
     * (VIEW_CY + VIEW_H * ZOOM * ((SCREEN_H + MARGIN_BOTTOM as f32) / SCREEN_H - 0.5)
-        - SCREEN_H / 2.0)
+        - UI_H / 2.0)
     - 8.0;
 
 /// How hard gravity pulls cars along slopes (px/s^2 per unit of slope).
@@ -87,11 +96,11 @@ pub fn project(p: Vec2) -> (Vec2, f32) {
 /// Screen position of a world point `h` units above the ground.
 pub fn project3(p: Vec2, h: f32) -> Vec2 {
     let (s, scale) = project(p);
-    vec2(s.x, s.y - h * scale)
+    vec2(s.x, s.y - h * scale * TILT)
 }
 
 /// Road half-width and barrier thickness inside a piece (pixels).
-const ROAD_HALF: f32 = 58.0;
+const ROAD_HALF: f32 = 64.0;
 const BARRIER: f32 = 12.0;
 /// Half the width of the lane cars may use (`Track::half_width`): the barrier's face (`ROAD_HALF`)
 /// less the car's own half-width, so a car's side meets the wall it is drawn against, and the

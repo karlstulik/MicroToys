@@ -7,7 +7,7 @@ pub use draw::{hud, SplashImage};
 
 use crate::career::CUPS;
 use crate::gfx::Color;
-use crate::track::SCREEN_W;
+use crate::track::UI_W;
 use bevy::prelude::*;
 
 /// The showroom picture of the player's car at the top of the shop: top, width, height.
@@ -21,7 +21,7 @@ pub const NEXT_BTN: (f32, f32, f32) = (380.0, 420.0, 60.0); // results screen bu
 pub const PAUSE_ITEMS: [(f32, f32); 3] = [(440.0, 40.0), (495.0, 40.0), (550.0, 40.0)];
 
 pub fn in_centered_rect(p: Vec2, y: f32, w: f32, h: f32) -> bool {
-    let x = (SCREEN_W - w) / 2.0;
+    let x = (UI_W - w) / 2.0;
     p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h
 }
 /// Shop categories on the carousel: one per part slot. The tuning dials are the other tab.
@@ -40,7 +40,7 @@ pub const PANEL_H: f32 = 346.0;
 pub fn tab_rect(t: usize) -> (f32, f32, f32, f32) {
     let total = TABS.len() as f32 * TAB_SIZE.0 + (TABS.len() - 1) as f32 * TAB_GAP;
     (
-        (SCREEN_W - total) / 2.0 + t as f32 * (TAB_SIZE.0 + TAB_GAP),
+        (UI_W - total) / 2.0 + t as f32 * (TAB_SIZE.0 + TAB_GAP),
         TAB_Y,
         TAB_SIZE.0,
         TAB_SIZE.1,
@@ -71,12 +71,12 @@ pub const RACE_BTN_Y: f32 = 700.0;
 pub fn carousel_rect(off: i32) -> (f32, f32, f32, f32) {
     let cy = CAROUSEL_Y + CAR_MID.1 / 2.0;
     if off == 0 {
-        return ((SCREEN_W - CAR_MID.0) / 2.0, CAROUSEL_Y, CAR_MID.0, CAR_MID.1);
+        return ((UI_W - CAR_MID.0) / 2.0, CAROUSEL_Y, CAR_MID.0, CAR_MID.1);
     }
     let x = if off < 0 {
-        (SCREEN_W - CAR_MID.0) / 2.0 - CAR_GAP - CAR_SIDE.0
+        (UI_W - CAR_MID.0) / 2.0 - CAR_GAP - CAR_SIDE.0
     } else {
-        (SCREEN_W + CAR_MID.0) / 2.0 + CAR_GAP
+        (UI_W + CAR_MID.0) / 2.0 + CAR_GAP
     };
     (x, cy - CAR_SIDE.1 / 2.0, CAR_SIDE.0, CAR_SIDE.1)
 }
@@ -90,7 +90,7 @@ pub fn cat_at(cat: usize, off: i32) -> usize {
 pub fn option_pos(o: usize) -> Vec2 {
     let total = crate::car::OPTIONS as f32 * OPTION_CARD.0 + (crate::car::OPTIONS - 1) as f32 * OPTION_CARD.1;
     Vec2::new(
-        (SCREEN_W - total) / 2.0 + o as f32 * (OPTION_CARD.0 + OPTION_CARD.1),
+        (UI_W - total) / 2.0 + o as f32 * (OPTION_CARD.0 + OPTION_CARD.1),
         CONTENT_Y,
     )
 }
@@ -143,7 +143,7 @@ pub fn shop_hit(p: Vec2, tab: usize) -> Option<ShopHit> {
     } else {
         for d in 0..crate::car::DIALS {
             let y = dial_y(d);
-            if p.y >= y && p.y <= y + DIAL_Y.2 && p.x >= 40.0 && p.x <= SCREEN_W - 40.0 {
+            if p.y >= y && p.y <= y + DIAL_Y.2 && p.x >= 40.0 && p.x <= UI_W - 40.0 {
                 let t = (p.x - (DIAL_X.0 - 14.0)) / (DIAL_X.1 + 28.0);
                 let v = ((p.x - DIAL_X.0) / DIAL_X.1 * crate::car::DIAL_MAX as f32).round();
                 let on_track = (0.0..=1.0).contains(&t);
@@ -176,14 +176,14 @@ pub fn menu_hit(p: Vec2, n: usize) -> Option<usize> {
     let (y0, pitch, size) = menu_layout(n);
     (0..n).find(|&i| {
         let y = y0 + pitch * i as f32;
-        p.y >= y - size * 0.8 && p.y <= y + size * 0.3 && (p.x - SCREEN_W / 2.0).abs() < 300.0
+        p.y >= y - size * 0.8 && p.y <= y + size * 0.3 && (p.x - UI_W / 2.0).abs() < 300.0
     })
 }
 
 /// Which pause menu entry is under the point, if any.
 pub fn pause_hit(p: Vec2) -> Option<usize> {
     PAUSE_ITEMS.iter().position(|&(y, size)| {
-        p.y >= y - size * 0.8 && p.y <= y + size * 0.3 && (p.x - SCREEN_W / 2.0).abs() < 260.0
+        p.y >= y - size * 0.8 && p.y <= y + size * 0.3 && (p.x - UI_W / 2.0).abs() < 260.0
     })
 }
 
@@ -209,14 +209,14 @@ pub const LIVERY_PANEL: (f32, f32) = (412.0, 52.0);
 /// Number of editable rows in a panel (the `Livery` fields).
 pub const LIVERY_ROWS: usize = crate::car::LIVERY_FIELDS;
 /// The garage's panel: left edge and the top of its first row.
-pub const GARAGE_PANEL: (f32, f32) = ((SCREEN_W - LIVERY_PANEL.0) / 2.0, 340.0);
+pub const GARAGE_PANEL: (f32, f32) = ((UI_W - LIVERY_PANEL.0) / 2.0, 340.0);
 /// The split-screen car choice: the picture (top, width, height) and the top of the panels' rows.
 pub const SPLIT_PREVIEW: (f32, f32, f32) = (16.0, 840.0, 350.0);
 pub const SPLIT_TOP: f32 = 440.0;
 
 /// Left edge of player `p`'s panel on the split-screen car choice.
 pub fn split_panel_x(p: usize) -> f32 {
-    (SCREEN_W - SPLIT_PREVIEW.1) / 2.0 + p as f32 * SPLIT_PREVIEW.1 / 2.0 + 4.0
+    (UI_W - SPLIT_PREVIEW.1) / 2.0 + p as f32 * SPLIT_PREVIEW.1 / 2.0 + 4.0
 }
 
 /// What the point is over in the car-choice panel at (`x`, `top`): (row, direction), where row
@@ -241,7 +241,7 @@ pub fn panel_hit(p: Vec2, x: f32, top: f32) -> Option<(usize, i32)> {
 
 /// The online lobby's car panel: left edge and the top of its first row. The player list stands
 /// to its right, and the picture of everyone's cars (`SPLIT_PREVIEW`) is above both.
-pub const LOBBY_PANEL: (f32, f32) = ((SCREEN_W - SPLIT_PREVIEW.1) / 2.0, SPLIT_TOP);
+pub const LOBBY_PANEL: (f32, f32) = ((UI_W - SPLIT_PREVIEW.1) / 2.0, SPLIT_TOP);
 
 /// `panel_hit` for the online lobby.
 pub fn lobby_hit(p: Vec2) -> Option<(usize, i32)> {
@@ -410,7 +410,7 @@ mod tests {
             }
             assert_eq!(shop_hit(Vec2::new(100.0, y), 1), Some(ShopHit::Dial(d, None)));
         }
-        let go = Vec2::new(SCREEN_W / 2.0, RACE_BTN_Y + 10.0);
+        let go = Vec2::new(UI_W / 2.0, RACE_BTN_Y + 10.0);
         assert_eq!(shop_hit(go, 0), Some(ShopHit::Race));
         assert_eq!(shop_hit(Vec2::new(2.0, 2.0), 0), None);
     }
@@ -419,7 +419,7 @@ mod tests {
     fn shop_fits_on_screen_without_overlap() {
         use crate::car::{DIALS, OPTIONS};
         let last = option_pos(OPTIONS - 1);
-        assert!(option_pos(0).x >= 0.0 && last.x + OPTION_CARD.0 <= SCREEN_W);
+        assert!(option_pos(0).x >= 0.0 && last.x + OPTION_CARD.0 <= UI_W);
         assert!(PREVIEW.0 + PREVIEW.2 < TAB_Y && TAB_Y + TAB_SIZE.1 < PANEL_Y);
         let (_, y, _, h) = carousel_rect(0);
         assert!(y > PANEL_Y && y + h < DOTS_Y && DOTS_Y + 12.0 < CONTENT_Y);
@@ -427,7 +427,7 @@ mod tests {
         assert!(dial_y(0) > PANEL_Y);
         assert!(dial_y(DIALS - 1) + DIAL_Y.2 < PANEL_Y + PANEL_H);
         assert!(PANEL_Y + PANEL_H < RACE_BTN_Y);
-        assert!(carousel_rect(-1).0 > 0.0 && carousel_rect(1).0 + CAR_SIDE.0 < SCREEN_W);
+        assert!(carousel_rect(-1).0 > 0.0 && carousel_rect(1).0 + CAR_SIDE.0 < UI_W);
         assert!(
             RACE_BTN_Y + RACE_BTN.1 + 40.0 < 896.0,
             "hint under the button fits"
@@ -471,7 +471,7 @@ mod tests {
         let n = MENU_ITEMS.len();
         for i in 0..n {
             let p = Vec2::new(
-                SCREEN_W / 2.0,
+                UI_W / 2.0,
                 MENU_Y.0 + MENU_Y.1 * i as f32 - MENU_SIZE * 0.3,
             );
             assert_eq!(menu_hit(p, n), Some(i));
