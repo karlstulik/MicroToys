@@ -1957,6 +1957,22 @@ impl Game {
                 let vol = self.loudness(self.cars[i].pos) * loud;
                 self.sfx.push(sfx::Sfx::Land { vol, pitch });
             }
+            // A race engine on the overrun pops out of the exhaust at irregular moments.
+            if self.cars[i].burble > 0.0 {
+                use crate::gfx::rng::gen_range;
+                if self.cars[i].backfire(dt, gen_range(0.0, 1.0)) {
+                    let vol = if self.cars[i].is_player {
+                        1.0
+                    } else {
+                        self.loudness(self.cars[i].pos)
+                    };
+                    self.sfx.push(sfx::Sfx::Backfire {
+                        vol,
+                        variant: gen_range(0, sfx::BACKFIRES as u32) as usize,
+                        pitch: gen_range(0.9, 1.1),
+                    });
+                }
+            }
             // Rubbing along a barrier (no real impact) makes a continuous scuff that follows speed.
             let rub = self.cars[i].wall_rub;
             if rub > 20.0 && self.cars[i].wall_hit < 40.0 {

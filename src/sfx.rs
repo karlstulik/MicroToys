@@ -44,6 +44,13 @@ pub enum Sfx {
         vol: f32,
         pitch: f32,
     },
+    /// Exhaust pop on lift-off (race engine): which of the `BACKFIRES` recordings, and a slight
+    /// random pitch so a burble of them never repeats exactly.
+    Backfire {
+        vol: f32,
+        variant: usize,
+        pitch: f32,
+    },
 }
 
 #[derive(Resource)]
@@ -61,6 +68,7 @@ pub struct Sounds {
     whine: Handle<AudioSource>,
     growl: Handle<AudioSource>,
     tread: Handle<AudioSource>,
+    backfires: [Handle<AudioSource>; BACKFIRES],
 }
 
 /// Which upgrade an extra engine-side loop belongs to.
@@ -425,28 +433,17 @@ fn whine() -> AudioSource {
     seamless(s)
 }
 
-/// Race engine: a deep, raspy growl with now and then a crackle of exhaust pops.
+/// Race engine: a deep, raspy growl. (Its exhaust pops are separate one-shots, see `backfire`.)
 fn growl() -> AudioSource {
     let mut rng = Noise(0x0B0B_CAFE);
     let fire = 26.0;
     let cycles = 16;
     let n = (cycles as f32 / fire * RATE as f32) as usize;
     let mut lp = 0.0;
-    // Which firing cycles backfire, and how hard.
-    let pops: Vec<f32> = (0..cycles)
-        .map(|_| {
-            let r = rng.next();
-            if r > 0.55 {
-                0.3 + 0.4 * (r - 0.55)
-            } else {
-                0.0
-            }
-        })
-        .collect();
     let s: Vec<f32> = (0..n)
         .map(|i| {
             let c = i as f32 / n as f32 * cycles as f32;
-            let (idx, ph) = (c as usize % cycles, c.fract());
+            let ph = c.fract();
             let mut pulse = 0.0;
             for k in 1..=18 {
                 let k = k as f32;
@@ -454,12 +451,64 @@ fn growl() -> AudioSource {
             }
             lp += (rng.next() - lp) * 0.45;
             let rasp = lp * 0.9 * (1.0 - ph).powi(3);
-            // A pop is a sharp burst of noise right after the cylinder fires.
-            let pop = pops[idx] * rng.next() * (-ph * 30.0).exp();
-            (pulse * 0.22 + rasp + pop) * 0.45
+            (pulse * 0.22 + rasp) * 0.45
         })
         .collect();
     seamless(s)
+}
+
+/// How many different backfires there are (picked at random so they never sound canned).
+pub const BACKFIRES: usize = 5;
+
+/// One exhaust backfire: unburnt fuel lighting off in the pipe. Each bang is a near-instant
+/// crack (broadband, sub-millisecond attack), the pipe's short metallic ring, a low thump of the
+/// pressure wave that sags in pitch, and a soft puff of gas after it. Some variants are a quick
+/// double or triple "pap-pap" burble, as on a real overrun.
+fn backfire(variant: usize) -> AudioSource {
+    let mut rng = Noise(0xBAC_F12E ^ (variant as u32).wrapping_mul(0x9E37_79B9).wrapping_add(7));
+    // (start time s, strength) of each bang in this variant.
+    let bangs: &[(f32, f32)] = match variant % BACKFIRES {
+        0 => &[(0.0, 1.0)],
+        1 => &[(0.0, 0.8), (0.055, 1.0)],
+        2 => &[(0.0, 1.0), (0.07, 0.55), (0.115, 0.75)],
+        3 => &[(0.0, 0.6)],
+        _ => &[(0.0, 0.9), (0.09, 0.5)],
+    };
+    // Each variant's pipe rings and thumps at its own pitch.
+    let ring = 380.0 + 70.0 * (variant % BACKFIRES) as f32;
+    let thump = 95.0 + 12.0 * (variant % 3) as f32;
+    let len = bangs.last().map_or(0.0, |b| b.0) + 0.16;
+    let n = (RATE as f32 * len) as usize;
+    let mut out = vec![0.0f32; n];
+    for &(at, k) in bangs {
+        let start = (at * RATE as f32) as usize;
+        let (mut lp, mut prev, mut hp) = (0.0f32, 0.0f32, 0.0f32);
+        for i in 0..n.saturating_sub(start) {
+            let t = i as f32 / RATE as f32;
+            let x = rng.next();
+            // Crack: bright noise, gone in a few milliseconds.
+            hp = 0.6 * (hp + x - prev);
+            prev = x;
+            let crack = hp * (-t * 900.0).exp() * 1.6 + x * (-t * 400.0).exp() * 0.5;
+            // The pipe rings briefly, slightly out of tune with itself.
+            let pipe = ((TAU * ring * t).sin() + 0.5 * (TAU * ring * 2.13 * t).sin())
+                * (-t * 70.0).exp()
+                * 0.35;
+            // Low thump of the pressure wave, falling in pitch.
+            let f = thump * (1.0 - 0.35 * (t * 25.0).min(1.0));
+            let body = (TAU * f * t).sin() * (-t * 32.0).exp() * 0.9;
+            // A puff of hot gas: dark, soft noise trailing after.
+            lp += (x - lp) * 0.08;
+            let puff = lp * (t * 300.0).min(1.0) * (-t * 22.0).exp() * 1.4;
+            out[start + i] += (crack + pipe + body + puff) * k * 0.55;
+        }
+    }
+    // Fade the last few milliseconds so the tail never clicks off.
+    let fade = (RATE as usize / 200).min(n);
+    for i in 0..fade {
+        out[n - 1 - i] *= i as f32 / fade as f32;
+    }
+    wav(&out)
 }
 
 /// Knobbly off-road tread: a buzzing, rumbling hum of blocks slapping the road.
@@ -509,6 +558,7 @@ pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, c
         whine: sources.add(whine()),
         growl: sources.add(growl()),
         tread: sources.add(tread()),
+        backfires: std::array::from_fn(|i| sources.add(backfire(i))),
     };
     commands.spawn((
         Scrape,
@@ -577,6 +627,12 @@ pub fn play(commands: &mut Commands, sounds: &Sounds, events: Vec<Sfx>, master: 
             // Squared so a boost across the track is nearly inaudible.
             Sfx::Nitro { vol, pitch, loud } => (&sounds.nitro, 0.12 * vol * vol * loud, pitch),
             Sfx::Land { vol, pitch } => (&sounds.land, 0.7 * vol, pitch),
+            // Squared like the nitro, so only nearby pops are heard.
+            Sfx::Backfire {
+                vol,
+                variant,
+                pitch,
+            } => (&sounds.backfires[variant % BACKFIRES], 0.18 * vol * vol, pitch),
         };
         let vol = vol * master;
         if vol > 0.01 {

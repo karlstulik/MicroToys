@@ -29,6 +29,9 @@ pub struct Look {
 
 pub const MAX_LEVEL: u32 = 5;
 
+/// How long a race engine burbles and pops after the driver lifts off at speed (seconds).
+const BURBLE_SECS: f32 = 1.1;
+
 impl Look {
     /// How far the body sits above (or, lowered, below) its stock height on the wheels.
     pub fn ride_height(&self) -> f32 {
@@ -680,6 +683,11 @@ pub struct Car {
     /// 0..1, how hard the car is accelerating right now (throttle down and gaining speed),
     /// eased so it swells and fades smoothly. The turbo whistle follows it.
     pub spool: f32,
+    /// Throttle in the last update, to catch the moment the driver lifts off.
+    pub last_throttle: f32,
+    /// Seconds left of the overrun after lifting off at speed: while it lasts, a race engine
+    /// pops and bangs out of the exhaust (`backfire`).
+    pub burble: f32,
     pub trail: Option<[Vec2; 2]>,
     pub landed: bool,
     /// How hard the car struck a barrier in the last update (px/s into the wall; 0 if it did not).
@@ -782,6 +790,8 @@ impl Car {
             spin: 0.0,
             steer: 0.0,
             spool: 0.0,
+            last_throttle: 0.0,
+            burble: 0.0,
             trail: None,
             landed: false,
             wall_hit: 0.0,
@@ -845,6 +855,13 @@ impl Car {
         let hot = (self.mods.boost / 5.0).clamp(0.0, 1.0);
         (1.0 + 0.12 * hot, 1.0 + 0.25 * hot)
     }
+    /// Whether a backfire pops this frame. `roll` is a fresh random 0..1. Pops come thick just
+    /// after lifting off and thin out as the overrun dies away, at irregular gaps.
+    pub fn backfire(&self, dt: f32, roll: f32) -> bool {
+        let left = self.burble / BURBLE_SECS;
+        self.burble > 0.0 && roll < 7.0 * left * left * dt
+    }
+
     /// How loud the engine is relative to a stock one (a race engine is louder).
     pub fn engine_loudness(&self) -> f32 {
         [1.0, 1.03, 1.12][self.look.engine.min(2) as usize]
@@ -962,6 +979,16 @@ impl Car {
         let target = throttle.clamp(0.0, 1.0) * pull;
         let rate = if target > self.spool { 1.5 } else { 3.0 };
         self.spool += (target - self.spool) * (1.0 - (-rate * dt).exp());
+        // Overrun: a race engine lifted off at speed burbles and pops for a moment; back on
+        // the throttle cuts it.
+        let lifted = self.last_throttle > 0.5 && throttle < 0.2;
+        if self.look.engine == 2 && lifted && self.speed > 0.45 * self.top_speed() {
+            self.burble = BURBLE_SECS;
+        } else if throttle > 0.5 {
+            self.burble = 0.0;
+        }
+        self.burble = (self.burble - dt).max(0.0);
+        self.last_throttle = throttle;
         self.landed = landed;
         self.wall_hit = wall_hit;
         self.wall_rub = wall_rub;
