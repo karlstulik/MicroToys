@@ -238,8 +238,24 @@ pub struct Game {
     /// The difficulty page is choosing a new career's difficulty rather than a quick race's.
     pub career_pick: bool,
     pub save_info: String,
-    /// Selected row on the cup screen: 0..4 are cups, 4 is "Main Menu".
+    /// Selected event on the career dashboard (index into `Career::sorted_events`).
     pub cup_sel: usize,
+    /// First event row shown in the dashboard list.
+    pub dash_top: usize,
+    /// One-line feedback on the dashboard ("Joined ...", "No race booked today").
+    pub dash_msg: String,
+    /// The event whose details dialog is open on the dashboard (index into `Career::events`), and
+    /// why joining it failed, if it did.
+    pub ev_dialog: Option<usize>,
+    /// The race (0-based) of the open event whose track is being viewed, and its picture
+    /// (width, height, RGBA) until the scene plugin uploads it.
+    pub ev_preview: Option<u32>,
+    pub track_view: Option<(u32, u32, Vec<u8>)>,
+    pub track_view_new: bool,
+    pub dlg_msg: String,
+    /// The calendar overlay is open on the dashboard, and the month shown (0 = the current one).
+    pub cal_open: bool,
+    pub cal_month: i32,
     /// Summary lines shown on the cup results screen.
     pub cup_msg: Vec<String>,
     /// Chosen display mode (index into DISPLAY_MODES), applied to the window by `game_update`.
@@ -316,6 +332,8 @@ pub struct Game {
     /// Mouse position in game (UI) pixels, and whether the left button was clicked this frame.
     pub mouse: Option<Vec2>,
     pub click: bool,
+    /// Mouse wheel scroll this frame (positive = up).
+    pub wheel: f32,
     /// The mouse moved this frame (hovering only changes the selection when it does).
     pub mouse_moved: bool,
     /// Race camera: zoom factor (1 = whole map) and the view centre in screen pixels.
@@ -511,6 +529,15 @@ impl Game {
             career_pick: false,
             save_info: String::new(),
             cup_sel: 0,
+            dash_top: 0,
+            dash_msg: String::new(),
+            ev_dialog: None,
+            ev_preview: None,
+            track_view: None,
+            track_view_new: false,
+            dlg_msg: String::new(),
+            cal_open: false,
+            cal_month: 0,
             cup_msg: vec![],
             display: 0,
             track_dist: TRACK_DIST_DEFAULT,
@@ -553,6 +580,7 @@ impl Game {
             shop_last: 0,
             mouse: None,
             click: false,
+            wheel: 0.0,
             mouse_moved: false,
             steer_input: 0.0,
             steer2: 0.0,
@@ -706,7 +734,10 @@ impl Game {
         self.money = c.money;
         self.race_no = 0;
         self.last_prize = 0;
-        self.cup_sel = c.unlocked - 1;
+        self.cup_sel = 0;
+        self.dash_top = 0;
+        self.cal_open = false;
+        self.dash_msg.clear();
         self.shop_sel = 0;
         self.career = c;
         self.menu = None;
@@ -764,17 +795,304 @@ impl Game {
                 msg.push(format!("{} unlocked!", CUPS[cup + 1].name));
             }
             self.career.unlocked = self.career.unlocked.max(cup + 2);
-            self.cup_sel = cup + 1;
         } else if rank <= 2 {
             msg.push("You are the MicroToys CHAMPION!".into());
-            self.cup_sel = cup;
         } else {
             msg.push("Top two needed to advance - try again".into());
-            self.cup_sel = cup;
         }
+        // The event is over: it leaves the calendar. Back on the dashboard, start at the top.
+        self.career.finish_event();
+        self.cup_sel = 0;
+        self.dash_top = 0;
+        msg.push(format!("Today is {}", career::date_text(self.career.day)));
         self.cup_msg = msg;
         self.state = State::CupResults;
         self.save_career();
+    }
+
+    /// Career dashboard input: Up/Down pick an event, Enter joins it (it becomes full and its days are
+    /// booked), R races today's booked event, N skips to the next day, C opens the calendar.
+    fn update_dashboard(&mut self, keys: &ButtonInput<KeyCode>) {
+        let enter = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
+        if self.cal_open {
+            if keys.just_pressed(KeyCode::ArrowLeft) {
+                self.cal_month -= 1;
+            }
+            if keys.just_pressed(KeyCode::ArrowRight) {
+                self.cal_month += 1;
+            }
+            let mut close = enter || keys.just_pressed(KeyCode::KeyC);
+            if self.click {
+                let p = self.pointer();
+                match p.and_then(cal_hit) {
+                    Some(CalHit::Prev) => self.cal_month -= 1,
+                    Some(CalHit::Next) => self.cal_month += 1,
+                    Some(CalHit::Close) => close = true,
+                    // A click on the panel does nothing; outside it closes the calendar.
+                    None => close |= !p.is_some_and(in_calendar),
+                }
+            }
+            if close {
+                self.cal_open = false;
+                self.cal_month = 0;
+            }
+            return;
+        }
+        if let Some(i) = self.ev_dialog {
+            // The event dialog: Enter or the Join button books it, Backspace / Close / a click outside closes.
+            let hit = self.pointer().and_then(dlg_hit);
+            let click = self.click;
+            if self.ev_preview.is_some() {
+                // The track view: any click, Enter or Backspace goes back to the dialog.
+                if click || enter || keys.just_pressed(KeyCode::Backspace) {
+                    self.ev_preview = None;
+                }
+                return;
+            }
+            let races = self.career.events[i].races();
+            let digit = [
+                KeyCode::Digit1,
+                KeyCode::Digit2,
+                KeyCode::Digit3,
+                KeyCode::Digit4,
+                KeyCode::Digit5,
+            ]
+            .iter()
+            .position(|&d| keys.just_pressed(d))
+            .filter(|&k| (k as u32) < races);
+            let row = self
+                .pointer()
+                .filter(|_| click)
+                .and_then(|p| dlg_row_hit(p, races));
+            if let Some(k) = row.or(digit) {
+                // Show the race's track: build the map from its seed and properties.
+                let e = self.career.events[i];
+                let t = Self::build_race_track(&e, k as u32);
+                self.track_view = Some(crate::minimap::track_view_rgba(&t));
+                self.track_view_new = true;
+                self.ev_preview = Some(k as u32);
+                return;
+            }
+            if keys.just_pressed(KeyCode::Backspace)
+                || (click && hit == Some(DlgHit::Close))
+                || (click && hit.is_none() && self.mouse.is_some_and(|p| !in_dialog(p)))
+            {
+                self.ev_dialog = None;
+            } else if (enter || (click && hit == Some(DlgHit::Join))) && self.career.events[i].full {
+                // Booked already: the button leaves the event.
+                let name = self.career.events[i].name();
+                if self.career.leave(i) {
+                    self.save_career();
+                    self.dash_msg = format!("Left {name}: its days are free again");
+                    self.ev_dialog = None;
+                } else {
+                    self.dlg_msg = "Already started - it cannot be left".into();
+                }
+            } else if enter || (click && hit == Some(DlgHit::Join)) {
+                let tier = Some(self.player_tier());
+                match self.career.join_problem(i, tier) {
+                    Some(why) => self.dlg_msg = why.to_string(),
+                    None => {
+                        self.career.join(i, tier);
+                        self.save_career();
+                        let e = self.career.events[i];
+                        let days = if e.races() == 1 { "day" } else { "days" };
+                        self.dash_msg = format!(
+                            "Joined {}: {} {} booked from {}",
+                            e.name(),
+                            e.races(),
+                            days,
+                            career::short_date(e.start)
+                        );
+                        self.ev_dialog = None;
+                    }
+                }
+            }
+            return;
+        }
+        let list = self.career.sorted_events(self.player_tier());
+        let n = list.len();
+        if n > 0 {
+            if keys.just_pressed(KeyCode::ArrowDown) {
+                self.cup_sel = (self.cup_sel + 1) % n;
+            }
+            if keys.just_pressed(KeyCode::ArrowUp) {
+                self.cup_sel = (self.cup_sel + n - 1) % n;
+            }
+            if keys.just_pressed(KeyCode::PageDown) {
+                self.cup_sel = (self.cup_sel + DASH_ROWS).min(n - 1);
+            }
+            if keys.just_pressed(KeyCode::PageUp) {
+                self.cup_sel = self.cup_sel.saturating_sub(DASH_ROWS);
+            }
+        }
+        self.cup_sel = self.cup_sel.min(n.saturating_sub(1));
+        let mut join = enter;
+        let mut race = keys.just_pressed(KeyCode::KeyR);
+        let mut cal = keys.just_pressed(KeyCode::KeyC);
+        let mut skip = keys.just_pressed(KeyCode::KeyN);
+        let mut menu = keys.just_pressed(KeyCode::KeyM);
+        if let Some(hit) = self.pointer().and_then(cup_hit) {
+            match hit {
+                DashHit::Row(r) if self.dash_top + r < n => {
+                    self.cup_sel = self.dash_top + r;
+                    join |= self.click;
+                }
+                DashHit::Row(_) => {}
+                DashHit::Race => race |= self.click,
+                DashHit::Calendar => cal |= self.click,
+                DashHit::SkipDay => skip |= self.click,
+                DashHit::Menu => menu |= self.click,
+            }
+        }
+        // The mouse wheel scrolls the list; the selection follows into view.
+        if self.wheel != 0.0 && n > DASH_ROWS {
+            let step = if self.wheel > 0.0 { -1 } else { 1 };
+            let top = (self.dash_top as i32 + step).clamp(0, (n - DASH_ROWS) as i32) as usize;
+            self.dash_top = top;
+            self.cup_sel = self.cup_sel.clamp(top, top + DASH_ROWS - 1);
+        }
+        // Keep the selected event in view.
+        if self.cup_sel < self.dash_top {
+            self.dash_top = self.cup_sel;
+        } else if self.cup_sel >= self.dash_top + DASH_ROWS {
+            self.dash_top = self.cup_sel + 1 - DASH_ROWS;
+        }
+        if join && n > 0 {
+            // Open the event's dialog: all the details, then Join from there.
+            self.ev_dialog = Some(list[self.cup_sel]);
+            self.ev_preview = None;
+            self.dlg_msg.clear();
+            return;
+        }
+        if race {
+            match self.career.today_event() {
+                Some(i) => return self.begin_event(i),
+                None => {
+                    self.dash_msg = "No race booked for today - join an event, then skip days until it starts".into()
+                }
+            }
+        }
+        if skip {
+            self.skip_day();
+        }
+        if cal {
+            self.cal_open = true;
+            self.cal_month = 0;
+        }
+        if menu {
+            self.open_menu();
+        }
+    }
+
+    /// Move the calendar on one day without racing; a booked event that starts today is missed.
+    fn skip_day(&mut self) {
+        let missed = self.career.today_event().map(|i| self.career.events[i].name());
+        self.career.advance_day();
+        self.save_career();
+        let today = career::date_text(self.career.day);
+        self.dash_msg = match missed {
+            Some(name) => format!("Missed {name}! It is now {today}"),
+            None => format!("It is now {today}"),
+        };
+    }
+
+    /// The player is booked into event `i` and it is today: set up the cup or single race and go to the shop.
+    fn begin_event(&mut self, i: usize) {
+        let Some(e) = self.career.events.get(i).copied() else {
+            return;
+        };
+        self.career.start_event(i);
+        self.career.active = e.cup;
+        if e.cup.is_some() {
+            self.career.race = 0;
+            self.career.points = [0; 4];
+        }
+        self.dash_msg.clear();
+        self.shop_sel = 0;
+        self.save_career(); // (`open_shop` picks this race's rivals)
+        self.open_shop();
+    }
+
+    /// The map of the coming career race, built from the event's seed and track properties.
+    fn career_race_track(&self) -> Option<Track> {
+        if self.mode != Mode::Career {
+            return None;
+        }
+        let (e, k) = self.running_event()?;
+        Some(Self::build_race_track(&e, k))
+    }
+
+    /// Build race `k` of event `e` from its fixed seed and properties: always the same map.
+    fn build_race_track(e: &crate::career::Event, k: u32) -> Track {
+        use crate::track::spec::{self, CrossPick, MapSpec};
+        let m = e.race_map(k);
+        let mut s = MapSpec::new();
+        s.theme = Some(m.theme);
+        s.cross = [CrossPick::None, CrossPick::Flat, CrossPick::Jump, CrossPick::Bridge][m.cross];
+        s.set_feature(spec::PUDDLES, Some(career::PUDDLE_COUNTS[m.puddles]));
+        s.set_feature(spec::MUD, Some(career::MUD_COUNTS[m.mud]));
+        s.set_feature(spec::HILLS, Some(career::HILL_COUNTS[m.hills]));
+        let before = spec::get();
+        spec::set(s);
+        crate::gfx::rng::srand(m.seed);
+        let track = Track::generate_varied(4);
+        spec::set(before);
+        track
+    }
+
+    /// The tier the player drives in: how many drivers are stronger decides the band.
+    pub fn player_tier(&self) -> usize {
+        let me = self.player_strength();
+        let stronger = self
+            .drivers
+            .list
+            .iter()
+            .filter(|d| d.overall_strength() > me)
+            .count();
+        career::tier_of_rank(stronger, self.drivers.list.len() + 1)
+    }
+
+    /// Draw the rivals of the coming race from the tier the running event sets for it.
+    fn set_race_field(&mut self) {
+        let Some(e) = self.career.events.iter().find(|e| e.started).copied() else {
+            return;
+        };
+        let k = if e.cup.is_some() { self.career.race } else { 0 };
+        let window = career::tier_window(e.race_tier(k));
+        let me = self.player_strength();
+        self.career.field = self.drivers.pick_field(window, Some(me)).map(|d| d as u32);
+    }
+
+    /// The event being raced, and which of its races is next or running (0-based).
+    pub fn running_event(&self) -> Option<(crate::career::Event, u32)> {
+        let e = self.career.events.iter().find(|e| e.started).copied()?;
+        Some((e, if e.cup.is_some() { self.career.race } else { 0 }))
+    }
+
+    /// Testing aid: finish the career race right now. Cars that have not finished get places by
+    /// strength plus some luck, then the normal end-of-race handling runs (points, prize, day).
+    fn skip_race(&mut self) {
+        let mut score: Vec<(usize, f32)> = (0..self.cars.len())
+            .filter(|&c| self.cars[c].place.is_none())
+            .map(|c| {
+                let base = if c == 0 {
+                    self.player_strength()
+                } else {
+                    self.field
+                        .get(c - 1)
+                        .and_then(|&d| self.drivers.list.get(d))
+                        .map_or(0.5, |d| d.overall_strength())
+                };
+                (c, base + (crate::gfx::rng::gen_range(0.0f32, 1.0) - 0.5) * 0.3)
+            })
+            .collect();
+        score.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (c, _) in score {
+            self.cars[c].place = Some(self.next_place);
+            self.next_place += 1;
+        }
+        self.race_after(false, false);
     }
 
     /// Menu input plus the demo race. Returns true when the player chose Quit.
@@ -1568,6 +1886,21 @@ impl Game {
             }
             return false;
         }
+        // TESTING: skip the career race with the button or K.
+        if SKIP_RACE
+            && self.mode == Mode::Career
+            && self.net.is_none()
+            && self.menu.is_none()
+            && matches!(self.state, State::Countdown(_) | State::Race)
+            && (keys.just_pressed(KeyCode::KeyK)
+                || (self.click
+                    && self.mouse.is_some_and(|p| {
+                        in_centered_rect(p, SKIP_BTN.0, SKIP_BTN.1, SKIP_BTN.2)
+                    })))
+        {
+            self.skip_race();
+            return false;
+        }
         match self.state {
             State::Countdown(t) => {
                 // The player can line up the camera before the start.
@@ -1609,7 +1942,12 @@ impl Game {
                     if cup_done {
                         self.finish_cup();
                     } else if self.mode == Mode::Career && self.career.active.is_none() {
-                        self.state = State::CupSelect; // a single race: back to the dashboard
+                        // A single race: its event is over, back to the dashboard.
+                        self.career.finish_event();
+                        self.cup_sel = 0;
+                        self.dash_top = 0;
+                        self.save_career();
+                        self.state = State::CupSelect;
                     } else {
                         self.open_shop();
                     }
@@ -1628,60 +1966,7 @@ impl Game {
                     self.state = State::CupSelect;
                 }
             }
-            State::CupSelect => {
-                let n = CUPS.len() + 2;
-                if keys.just_pressed(KeyCode::ArrowDown) {
-                    self.cup_sel = (self.cup_sel + 1) % n;
-                }
-                if keys.just_pressed(KeyCode::ArrowUp) {
-                    self.cup_sel = (self.cup_sel + n - 1) % n;
-                }
-                let mut go = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
-                if let Some(hit) = self.pointer().and_then(cup_hit) {
-                    self.cup_sel = hit;
-                    go |= self.click;
-                }
-                if go {
-                    if self.cup_sel == CUPS.len() + 1 {
-                        self.open_menu();
-                    } else if self.cup_sel == CUPS.len() {
-                        // A single race outside the cups: prize money, no points.
-                        self.career.active = None;
-                        let me = self.player_strength();
-                        self.career.field = self
-                            .drivers
-                            .pick_field(
-                                career::shifted_ranks(
-                                    career::QUICK_RANKS[1],
-                                    self.career.difficulty,
-                                ),
-                                Some(me),
-                            )
-                            .map(|d| d as u32);
-                        self.shop_sel = 0;
-                        self.open_shop();
-                    } else if self.cup_sel < self.career.unlocked {
-                        self.career.active = Some(self.cup_sel);
-                        self.career.race = 0;
-                        self.career.points = [0; 4];
-                        // The shop shows who you will be racing against.
-                        let me = self.player_strength();
-                        self.career.field = self
-                            .drivers
-                            .pick_field(
-                                career::shifted_ranks(
-                                    career::FIELD_RANKS[self.cup_sel],
-                                    self.career.difficulty,
-                                ),
-                                Some(me),
-                            )
-                            .map(|d| d as u32);
-                        self.shop_sel = 0;
-                        self.save_career();
-                        self.open_shop();
-                    }
-                }
-            }
+            State::CupSelect => self.update_dashboard(keys),
             State::Shop => {
                 self.drive_test(dt);
                 self.update_shop(keys);
@@ -1730,6 +2015,9 @@ impl Game {
     /// Show the shop, with every slot showing the part that is fitted. The next race's track is
     /// made now, picked for variety: the shop's test car drives round it and the race reuses it.
     pub fn open_shop(&mut self) {
+        if self.mode == Mode::Career {
+            self.set_race_field();
+        }
         self.state = State::Shop;
         self.shop_sel = 0;
         self.shop_cat = 0;
@@ -1737,7 +2025,8 @@ impl Game {
         self.shop_row = 0;
         self.shop_dial = 0;
         self.tune_view = self.tune.fitted.map(|f| f as usize);
-        self.track = Track::generate_varied(4);
+        // A career race is built from its own seed and properties; anything else is random.
+        self.track = self.career_race_track().unwrap_or_else(|| Track::generate_varied(4));
         self.track_ready = true;
         self.track_dirty = true;
         self.fx.clear();
@@ -1949,7 +2238,10 @@ impl Game {
             _ => self.shop_cat,
         };
         if back {
-            // Keep the parts bought and the dials set, and return to the cup dashboard.
+            // Keep the parts bought and the dials set, and return to the cup dashboard. The event
+            // stays booked for today.
+            self.career.unstart_event();
+            self.career.active = None;
             self.shop_sel = 0;
             self.state = State::CupSelect;
             self.save_career();
@@ -2267,13 +2559,24 @@ impl Game {
             // End once the player has finished; award cash by finish order.
             self.last_prize = career::base_prize(place);
             self.race_order = self.standings();
+            // An event pays by the tier of the rivals in this race.
+            let running = self.running_event();
+            if let (Mode::Career, Some((e, k))) = (self.mode, running) {
+                self.last_prize = e.race_prize(k, place);
+            }
             if let (Mode::Career, Some(cup)) = (self.mode, self.career.active) {
-                self.last_prize = career::prize(cup, place);
+                if running.is_none() {
+                    self.last_prize = career::prize(cup, place);
+                }
                 // Championship points for everyone by their current race order.
                 for (rank, &car) in self.race_order.clone().iter().enumerate() {
                     self.career.points[car] += career::POINTS[rank.min(career::POINTS.len() - 1)];
                 }
                 self.career.race += 1;
+            }
+            if self.mode == Mode::Career {
+                // Every career race takes a day.
+                self.career.advance_day();
             }
             self.money += self.last_prize;
             self.state = State::Results;

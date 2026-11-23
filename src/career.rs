@@ -1,6 +1,8 @@
 //! Career mode: four cups of increasing difficulty, points per race, cup standings, progress saved to disk.
 
-/// Marketing look of a cup's banner.
+/// Marketing look of a cup's banner. The dashboard now lists events and only uses the accent
+/// colour; the rest is kept for a cup detail view.
+#[allow(dead_code)]
 pub struct Banner {
     /// Big title line.
     pub title: &'static str,
@@ -92,8 +94,263 @@ mod store {
     }
 }
 
+/// Calendar date of day 0 of every career (a Monday).
+pub const START_DATE: (i32, u32, u32) = (2027, 3, 1);
+
+/// Days since 1970-01-01 for a civil date (proleptic Gregorian).
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y } as i64;
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Civil date `(year, month 1..=12, day 1..=31)` for a day count since 1970-01-01.
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = (yoe + era * 400) as i32 + if m <= 2 { 1 } else { 0 };
+    (y, m, d)
+}
+
+fn epoch_day(day: u32) -> i64 {
+    days_from_civil(START_DATE.0, START_DATE.1, START_DATE.2) + day as i64
+}
+
+/// Calendar date `(year, month, day-of-month)` of career day `day`.
+pub fn date(day: u32) -> (i32, u32, u32) {
+    civil_from_days(epoch_day(day))
+}
+
+/// Weekday of career day `day`, 0 = Monday.
+pub fn weekday(day: u32) -> usize {
+    // 1970-01-01 was a Thursday.
+    ((epoch_day(day) + 3).rem_euclid(7)) as usize
+}
+
+pub const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+pub const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// "Mon 1 Mar 2027".
+pub fn date_text(day: u32) -> String {
+    let (y, m, d) = date(day);
+    format!("{} {} {} {}", WEEKDAYS[weekday(day)], d, MONTHS[m as usize - 1], y)
+}
+
+/// "Mon 1 Mar".
+pub fn weekday_date(day: u32) -> String {
+    format!("{} {}", WEEKDAYS[weekday(day)], short_date(day))
+}
+
+/// One month of the calendar: where it starts and how long it is.
+pub struct MonthView {
+    pub year: i32,
+    /// 1..=12.
+    pub month: u32,
+    /// Career day of the 1st (negative before the career began).
+    pub first: i64,
+    pub days: u32,
+    /// Weekday of the 1st, 0 = Monday.
+    pub weekday: usize,
+}
+
+/// The month `offset` months from the one containing career day `day`.
+pub fn month_view(day: u32, offset: i32) -> MonthView {
+    let (y, m, _) = date(day);
+    let idx = y * 12 + (m as i32 - 1) + offset;
+    let (y, m) = (idx.div_euclid(12), (idx.rem_euclid(12) + 1) as u32);
+    let first = days_from_civil(y, m, 1);
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    MonthView {
+        year: y,
+        month: m,
+        first: first - epoch_day(0),
+        days: (days_from_civil(ny, nm, 1) - first) as u32,
+        weekday: (first + 3).rem_euclid(7) as usize,
+    }
+}
+
+/// "1 Mar" – for tight spots.
+pub fn short_date(day: u32) -> String {
+    let (_, m, d) = date(day);
+    format!("{} {}", d, MONTHS[m as usize - 1])
+}
+
+/// A scheduled event on the calendar: a cup (several consecutive days) or a single race (one day).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Event {
+    /// The cup (index into `CUPS`), or `None` for a single race.
+    pub cup: Option<usize>,
+    /// First day of the event.
+    pub start: u32,
+    /// The day it was announced.
+    pub appears: u32,
+    /// The player has joined: the event is full and its days are booked.
+    pub full: bool,
+    /// The player has begun racing it.
+    pub started: bool,
+}
+
+/// Driver tiers, weakest first: the 20 drivers (and the player) are ranked by strength and cut into
+/// four bands of five.
+pub const TIERS: [&str; 4] = ["Rookie", "Amateur", "Pro", "Elite"];
+/// Prize multiplier in percent for beating a field of each tier.
+pub const TIER_PAY: [u32; 4] = [70, 100, 160, 250];
+
+/// The tier of a driver at `rank` (0 = best) among `of` drivers.
+pub fn tier_of_rank(rank: usize, of: usize) -> usize {
+    3 - (rank * 4 / of.max(1)).min(3)
+}
+
+/// The rank window (as `Drivers::pick_field` takes it) holding the drivers of `tier`.
+pub fn tier_window(tier: usize) -> (usize, usize) {
+    let lo = (3 - tier.min(3)) * 5;
+    (lo, lo + 5)
+}
+
+/// What one race's track is built from, fixed in advance: the same seed and properties give the
+/// same map every time.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RaceMap {
+    /// Seed for the map generator (1..=999_999, so it can be shown and typed).
+    pub seed: u64,
+    /// Theme index (see `track::spec::THEME_NAMES`).
+    pub theme: usize,
+    /// Crossing: 0 none, 1 flat, 2 jump, 3 bridge.
+    pub cross: usize,
+    /// How much of each there is, 0 (none) to 3 (lots).
+    pub puddles: usize,
+    pub mud: usize,
+    pub hills: usize,
+}
+
+/// Wanted counts for each level of puddles, mud patches and hills.
+pub const PUDDLE_COUNTS: [usize; 4] = [0, 4, 12, 30];
+pub const MUD_COUNTS: [usize; 4] = [0, 2, 5, 10];
+pub const HILL_COUNTS: [usize; 4] = [0, 3, 8, 16];
+
+impl Event {
+    /// The map of race `k` (0-based) of the event. Decided by the event alone, so it never changes.
+    pub fn race_map(&self, k: u32) -> RaceMap {
+        let k = if self.cup.is_some() { k } else { 0 };
+        let h = self.mix(1000 + k as u64);
+        let pick = |shift: u32, n: u64| ((h >> shift) % n) as usize;
+        RaceMap {
+            seed: 1 + (h >> 20) % 999_999,
+            theme: pick(0, 5),
+            cross: [0, 0, 1, 2, 2, 3][pick(8, 6)],
+            puddles: pick(12, 4),
+            mud: pick(14, 4),
+            hills: pick(16, 4),
+        }
+    }
+
+    /// A number that is the same for the same event every time, so its entry rules and rivals need
+    /// no saving.
+    fn mix(&self, salt: u64) -> u64 {
+        let mut z = (self.start as u64) << 32 | (self.appears as u64) << 8 | self.cup.map_or(7, |c| c as u64);
+        z = z.wrapping_add(salt.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Which tiers may enter, `(lowest, highest)`: half the events are open to all.
+    pub fn entry(&self) -> (usize, usize) {
+        let h = self.mix(99);
+        match h % 6 {
+            0..=2 => (0, 3),
+            3 => (0, 1),
+            4 => (2, 3),
+            _ => {
+                let t = (h >> 8) as usize % 4;
+                (t, t)
+            }
+        }
+    }
+
+    /// Whether a driver of `tier` may enter.
+    pub fn allows(&self, tier: usize) -> bool {
+        let (lo, hi) = self.entry();
+        (lo..=hi).contains(&tier)
+    }
+
+    /// "Open to all", "Pro-Elite only", "Rookie only"...
+    pub fn entry_text(&self) -> String {
+        match self.entry() {
+            (0, 3) => "Open to all".to_string(),
+            (a, b) if a == b => format!("{} only", TIERS[a]),
+            (a, b) => format!("{}-{} only", TIERS[a], TIERS[b]),
+        }
+    }
+
+    /// The tier of the rivals in race `k` of the event (0-based); each race can differ.
+    pub fn race_tier(&self, k: u32) -> usize {
+        let k = if self.cup.is_some() { k } else { 0 };
+        let (lo, hi) = self.entry();
+        // Rivals are never far from the entry class, and the later races of a cup lean harder.
+        let spread = (hi - lo + 1).max(2);
+        let bias = self.cup.map_or(0, |c| c / 2);
+        (lo + self.mix(k as u64) as usize % spread + bias).min(3)
+    }
+
+    /// Cash for finishing race `k` (0-based) in `place` (1-based).
+    pub fn race_prize(&self, k: u32, place: usize) -> u32 {
+        let base = match self.cup {
+            Some(c) => prize(c, place),
+            None => base_prize(place),
+        };
+        base * TIER_PAY[self.race_tier(k)] / 100
+    }
+
+    /// Everything a clean sweep pays: each race won plus the cup bonus.
+    pub fn top_prize(&self) -> u32 {
+        let wins: u32 = (0..self.races()).map(|k| self.race_prize(k, 1)).sum();
+        wins + self.cup.map_or(0, |c| cup_bonus(c, 1))
+    }
+
+    /// Days (and races) the event takes.
+    pub fn races(&self) -> u32 {
+        self.cup.map_or(1, |c| CUPS[c].races)
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.cup.map_or("Single Race", |c| CUPS[c].name)
+    }
+
+    /// The last day of the event.
+    pub fn end(&self) -> u32 {
+        self.start + self.races() - 1
+    }
+
+    /// Whether two events share a day.
+    pub fn overlaps(&self, o: &Event) -> bool {
+        self.start <= o.end() && o.start <= self.end()
+    }
+}
+
+/// Events listed at the start of a career and the pool the generator keeps topped up.
+const OPEN_EVENTS: usize = 26;
+
 #[derive(Clone, Default)]
 pub struct Career {
+    /// Days since the career began (see `START_DATE`).
+    pub day: u32,
+    /// Announced events, in the order they were made (see `Career::sorted_events`).
+    pub events: Vec<Event>,
+    /// State of the event generator's own random numbers (kept apart from `gfx::rng`).
+    pub ev_rng: u64,
     /// Number of cups open to enter (at least 1).
     pub unlocked: usize,
     /// Best final cup rank per cup (0 = never completed).
@@ -119,13 +376,174 @@ pub struct Career {
 
 impl Career {
     pub fn new() -> Self {
-        Career {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos() as u64);
+        let mut c = Career {
             difficulty: 1,
             unlocked: 1,
             field: [0, 1, 2],
             tune: crate::car::Tune::default().to_array(),
+            ev_rng: seed | 1,
             ..Default::default()
+        };
+        c.seed_events();
+        c
+    }
+
+    /// Next event-generator random number (SplitMix64, like `drivers.rs`).
+    fn next_rand(&mut self) -> u64 {
+        self.ev_rng = self.ev_rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.ev_rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Random number in `lo..=hi`.
+    fn rand_in(&mut self, lo: u32, hi: u32) -> u32 {
+        lo + (self.next_rand() % (hi - lo + 1) as u64) as u32
+    }
+
+    /// Announce one new event today, starting 3..=14 days from now.
+    fn add_event(&mut self) {
+        let cup = if self.rand_in(0, 99) < 35 {
+            None
+        } else {
+            Some(self.rand_in(0, self.unlocked as u32 - 1) as usize)
+        };
+        let start = self.day + self.rand_in(3, 14);
+        self.events.push(Event {
+            cup,
+            start,
+            appears: self.day,
+            full: false,
+            started: false,
+        });
+    }
+
+    /// Events the player can still join.
+    pub fn open_count(&self) -> usize {
+        self.events.iter().filter(|e| !e.full && e.start > self.day).count()
+    }
+
+    /// Fill the calendar with a first batch of events (new careers, old saves without any).
+    pub fn seed_events(&mut self) {
+        self.events.clear();
+        while self.open_count() < OPEN_EVENTS {
+            self.add_event();
         }
+    }
+
+    /// Move to the next day: events nobody raced in time expire, finished ones go, and 3..=5
+    /// new ones are announced (up to the pool size).
+    pub fn advance_day(&mut self) {
+        self.day += 1;
+        let day = self.day;
+        // Open events close on their start day and go a day later; booked ones stay till they end.
+        self.events
+            .retain(|e| e.started || e.start >= day || (e.full && e.end() >= day));
+        for _ in 0..self.rand_in(3, 5) {
+            if self.open_count() < OPEN_EVENTS + 4 {
+                self.add_event();
+            }
+        }
+    }
+
+    /// Events as the dashboard lists them (indices into `events`): the booked event happening
+    /// today always first, then open ones, closed ones awaiting removal, ones locked to other
+    /// driver tiers, and the other booked events at the very bottom; each group earliest start
+    /// date first, then by cup.
+    pub fn sorted_events(&self, tier: usize) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..self.events.len()).collect();
+        v.sort_by_key(|&i| {
+            let e = &self.events[i];
+            let group = if e.full && e.start <= self.day && self.day <= e.end() {
+                // Booked and happening today: always first.
+                0
+            } else if e.full {
+                4
+            } else if e.start <= self.day {
+                2
+            } else if !e.allows(tier) {
+                3
+            } else {
+                1
+            };
+            (group, e.start, e.cup.map_or(9, |c| c))
+        });
+        v
+    }
+
+    /// Why event `i` can't be joined now, or `None` if it can.
+    pub fn join_problem(&self, i: usize, tier: Option<usize>) -> Option<&'static str> {
+        let e = self.events.get(i)?;
+        if e.full {
+            return Some("Event is full");
+        }
+        if tier.is_some_and(|t| !e.allows(t)) {
+            return Some("Your driver tier cannot enter this event");
+        }
+        if e.start <= self.day {
+            return Some("Too late to join");
+        }
+        if self.events.iter().any(|o| o.full && o.overlaps(e)) {
+            return Some("Clashes with a booked event");
+        }
+        None
+    }
+
+    /// Join event `i`: it becomes full and its days are booked. False if it can't be joined.
+    pub fn join(&mut self, i: usize, tier: Option<usize>) -> bool {
+        if self.join_problem(i, tier).is_some() {
+            return false;
+        }
+        self.events[i].full = true;
+        true
+    }
+
+    /// Give up a booked event that has not begun: it opens again (if its start is still ahead).
+    pub fn leave(&mut self, i: usize) -> bool {
+        match self.events.get_mut(i) {
+            Some(e) if e.full && !e.started => {
+                e.full = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The booked event that starts today and has not been started yet.
+    pub fn today_event(&self) -> Option<usize> {
+        self.events
+            .iter()
+            .position(|e| e.full && !e.started && e.start == self.day)
+    }
+
+    /// Mark event `i` as begun.
+    pub fn start_event(&mut self, i: usize) {
+        if let Some(e) = self.events.get_mut(i) {
+            e.started = true;
+        }
+    }
+
+    /// The player backed out before the first race: the event is booked but not begun.
+    pub fn unstart_event(&mut self) {
+        for e in &mut self.events {
+            e.started = false;
+        }
+    }
+
+    /// The event the player has started is over: take it off the calendar.
+    pub fn finish_event(&mut self) {
+        self.events.retain(|e| !e.started);
+    }
+
+    /// The booked event covering `day`, if any.
+    pub fn booked_on(&self, day: u32) -> Option<&Event> {
+        self.events
+            .iter()
+            .find(|e| e.full && e.start <= day && day <= e.end())
     }
 
     pub fn exists() -> bool {
@@ -147,7 +565,7 @@ impl Career {
                 .join(",")
         };
         format!(
-            "unlocked={}\nbest={}\nactive={}\nrace={}\npoints={}\nfield={}\nmoney={}\nraces={}\nwins={}\nlivery={}\ntune={}\ndifficulty={}\n",
+            "unlocked={}\nbest={}\nactive={}\nrace={}\npoints={}\nfield={}\nmoney={}\nraces={}\nwins={}\nlivery={}\ntune={}\ndifficulty={}\nday={}\nev_rng={}\nevents={}\n",
             self.unlocked,
             list(&self.best),
             self.active.map_or(-1, |c| c as i32),
@@ -159,7 +577,23 @@ impl Career {
             self.wins,
             list(&self.livery),
             list(&self.tune),
-            self.difficulty
+            self.difficulty,
+            self.day,
+            self.ev_rng,
+            self.events
+                .iter()
+                .map(|e| {
+                    format!(
+                        "{}:{}:{}:{}:{}",
+                        e.cup.map_or(-1, |c| c as i32),
+                        e.start,
+                        e.appears,
+                        e.full as u8,
+                        e.started as u8
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",")
         )
     }
 
@@ -172,7 +606,8 @@ impl Career {
     /// rejects the whole save.
     fn parse(text: &str) -> Option<Career> {
         let mut c = Career::new();
-        let arr = |v: &str| -> Option<[u32; 4]> {
+        let mut saw_events = false;
+        let arr =|v: &str| -> Option<[u32; 4]> {
             let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
             n.try_into().ok()
         };
@@ -213,6 +648,29 @@ impl Career {
                     }
                 }
                 "difficulty" => c.difficulty = v.parse::<usize>().ok()?.min(2),
+                "day" => c.day = v.parse().ok()?,
+                "ev_rng" => c.ev_rng = v.parse::<u64>().ok()? | 1,
+                "events" => {
+                    saw_events = true;
+                    c.events = v
+                        .split(',')
+                        .filter_map(|s| {
+                            let n: Vec<i64> =
+                                s.split(':').filter_map(|x| x.trim().parse().ok()).collect();
+                            let [cup, start, appears, full, started] = n.try_into().ok()?;
+                            if cup >= CUPS.len() as i64 || start < 0 || appears < 0 {
+                                return None;
+                            }
+                            Some(Event {
+                                cup: (cup >= 0).then_some(cup as usize),
+                                start: start as u32,
+                                appears: appears as u32,
+                                full: full != 0,
+                                started: started != 0,
+                            })
+                        })
+                        .collect();
+                }
                 "money" => c.money = v.parse().ok()?,
                 "races" => c.races = v.parse().ok()?,
                 "wins" => c.wins = v.parse().ok()?,
@@ -222,6 +680,10 @@ impl Career {
         // A race count past the end of the active cup would never finish it.
         if let Some(cup) = c.active {
             c.race = c.race.min(CUPS[cup].races);
+        }
+        // Events can only be of unlocked cups' kind; a save with no event line gets a fresh pool.
+        if !saw_events {
+            c.seed_events();
         }
         Some(c)
     }
@@ -244,6 +706,7 @@ impl Career {
 
 /// Which part of the driver ranking (best = 0, as `start..end`) each cup's rivals come from:
 /// Bronze meets the weaker half of the world, the Champion Cup the best.
+#[allow(dead_code)] // events now pick rivals by tier (`tier_window`)
 pub const FIELD_RANKS: [(usize, usize); 4] = [(11, 20), (7, 16), (3, 12), (0, 9)];
 
 /// The same for quick play, by difficulty (easy, normal, hard).
@@ -251,6 +714,7 @@ pub const QUICK_RANKS: [(usize, usize); 3] = [(10, 20), (5, 15), (0, 10)];
 
 /// A rank window moved by the career difficulty: Easy meets weaker drivers (higher ranks),
 /// Hard meets the cup's own window. The width stays the same and the window stays inside the 20 drivers.
+#[allow(dead_code)]
 pub fn shifted_ranks(window: (usize, usize), difficulty: usize) -> (usize, usize) {
     let shift = [8isize, 4, 0][difficulty.min(2)];
     let width = window.1 - window.0;
@@ -303,6 +767,12 @@ mod tests {
             wins: 4,
             livery: [4, 7, 2, 1, 3, 5],
             tune: [1, 0, 2, 0, 1, 2, 3, 1, 7, 1, 5, 7, 2, 5, 3, 3, 3, 3, 3],
+            day: 12,
+            ev_rng: 99,
+            events: vec![
+                Event { cup: Some(1), start: 15, appears: 10, full: true, started: false },
+                Event { cup: None, start: 20, appears: 12, full: false, started: false },
+            ],
         };
         let back = Career::parse(&c.to_save_text()).expect("parses");
         assert_eq!(back.unlocked, 3);
@@ -315,6 +785,133 @@ mod tests {
         assert_eq!((back.races, back.wins), (9, 4));
         assert_eq!(back.livery, [4, 7, 2, 1, 3, 5]);
         assert_eq!(back.tune, c.tune);
+        assert_eq!(back.day, 12);
+        assert_eq!(back.events, c.events);
+    }
+
+    #[test]
+    fn dates_roll_over_months_and_years() {
+        assert_eq!(date(0), (2027, 3, 1));
+        assert_eq!(weekday(0), 0, "1 Mar 2027 is a Monday");
+        assert_eq!(date(31), (2027, 4, 1));
+        assert_eq!(date(306), (2028, 1, 1));
+        assert_eq!(date(306 + 31 + 28), (2028, 3, 1), "2028 is a leap year");
+        assert_eq!(date_text(0), "Mon 1 Mar 2027");
+    }
+
+    #[test]
+    fn month_views_line_up_with_the_calendar() {
+        let m = month_view(0, 0);
+        assert_eq!((m.year, m.month, m.days), (2027, 3, 31));
+        assert_eq!(m.first, 0,"March 2027 starts on career day 0");
+        assert_eq!(m.weekday, 0);
+        let feb = month_view(0, -1);
+        assert_eq!((feb.month, feb.days, feb.first), (2, 28, -28));
+        assert_eq!(month_view(0, 10).year, 2028);
+        assert_eq!(month_view(0, 11).days, 29, "Feb 2028 is a leap month");
+    }
+
+    #[test]
+    fn tiers_cut_the_ranking_into_bands_of_five() {
+        assert_eq!(tier_of_rank(0, 20), 3);
+        assert_eq!(tier_of_rank(4, 20), 3);
+        assert_eq!(tier_of_rank(5, 20), 2);
+        assert_eq!(tier_of_rank(19, 20), 0);
+        assert_eq!(tier_of_rank(20, 21), 0, "the player ranked last of 21");
+        for t in 0..4 {
+            let (lo, hi) = tier_window(t);
+            assert_eq!(hi - lo, 5);
+            assert_eq!(tier_of_rank(lo, 20), t);
+        }
+    }
+
+    #[test]
+    fn events_pay_more_against_stronger_fields_and_some_are_restricted() {
+        let mut restricted = 0;
+        for start in 3..60 {
+            for cup in [None, Some(0), Some(3)] {
+                let e = Event { cup, start, appears: 0, full: false, started: false };
+                let (lo, hi) = e.entry();
+                assert!(lo <= hi && hi <= 3);
+                restricted += (e.entry() != (0, 3)) as u32;
+                for k in 0..e.races() {
+                    assert!(e.race_tier(k) <= 3);
+                    assert!(e.race_prize(k, 1) > e.race_prize(k, 4));
+                }
+                assert!(e.top_prize() >= e.race_prize(0, 1));
+            }
+        }
+        assert!(restricted > 20, "plenty of events are for certain tiers only");
+        let e = Event { cup: Some(1), start: 10, appears: 0, full: false, started: false };
+        let tiers: Vec<usize> = (0..4).map(|k| e.race_tier(k)).collect();
+        assert_eq!(tiers, (0..4).map(|k| e.race_tier(k)).collect::<Vec<_>>(), "stable");
+        let weak = (0..4).find(|&t| !e.allows(t));
+        if let Some(t) = weak {
+            let mut c = Career::new();
+            c.events = vec![e];
+            assert!(c.join_problem(0, Some(t)).is_some());
+            assert!(!c.join(0, Some(t)));
+        }
+    }
+
+    #[test]
+    fn every_race_has_a_fixed_map() {
+        let e = Event { cup: Some(2), start: 9, appears: 1, full: false, started: false };
+        for k in 0..e.races() {
+            let m = e.race_map(k);
+            assert_eq!(m, e.race_map(k), "same every time");
+            assert!((1..=999_999).contains(&m.seed));
+            assert!(m.theme < 5 && m.cross < 4 && m.puddles < 4 && m.mud < 4 && m.hills < 4);
+        }
+        let seeds: std::collections::HashSet<u64> = (0..e.races()).map(|k| e.race_map(k).seed).collect();
+        assert_eq!(seeds.len(), e.races() as usize, "each race has its own seed");
+    }
+
+    #[test]
+    fn new_careers_have_many_events() {
+        let c = Career::new();
+        assert!(c.open_count() >= OPEN_EVENTS);
+        assert!(c.events.iter().all(|e| e.start > c.day && e.cup.is_none_or(|k| k < c.unlocked)));
+    }
+
+    #[test]
+    fn old_saves_get_events() {
+        let c = Career::parse("money=5\n").expect("parses");
+        assert!(c.open_count() >= OPEN_EVENTS);
+    }
+
+    #[test]
+    fn joining_fills_the_event_and_rejects_clashes() {
+        let mut c = Career::new();
+        c.events = vec![
+            Event { cup: Some(0), start: 5, appears: 0, full: false, started: false },
+            Event { cup: None, start: 6, appears: 0, full: false, started: false },
+            Event { cup: None, start: 8, appears: 0, full: false, started: false },
+        ];
+        assert!(c.join(0, None));
+        assert!(c.events[0].full);
+        assert!(!c.join(0, None), "already full");
+        assert!(!c.join(1, None), "clashes with the 3-day cup (days 5..=7)");
+        assert!(c.join(2, None));
+        assert_eq!(c.booked_on(7).map(|e| e.start), Some(5));
+        assert!(c.leave(0), "a booked event can be left");
+        assert!(!c.events[0].full && !c.leave(0));
+        assert!(c.join(1, None), "its days are free again");
+    }
+
+    #[test]
+    fn advancing_expires_missed_events_and_keeps_the_pool_full() {
+        let mut c = Career::new();
+        c.events = vec![
+            Event { cup: None, start: 1, appears: 0, full: true, started: false },
+            Event { cup: None, start: 1, appears: 0, full: false, started: false },
+        ];
+        c.advance_day();
+        assert_eq!(c.today_event(), Some(0), "booked race is today");
+        assert!(c.join_problem(1, None).is_some(), "unjoined event starts today: too late");
+        c.advance_day();
+        assert!(c.events.iter().all(|e| e.start >= 2), "missed events are gone");
+        assert!(c.open_count() > 0);
     }
 
     #[test]

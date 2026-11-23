@@ -68,9 +68,12 @@ pub fn hud(
                     ));
             }
             Hud::CenterAt { s, y, size, col } => {
+                // Stacked in push order too, so a title pushed after a panel is drawn above it.
+                layer += 1;
                 commands
                     .spawn((
                         HudItem,
+                        GlobalZIndex(layer),
                         Node {
                             position_type: PositionType::Absolute,
                             width: Val::Percent(100.0),
@@ -89,8 +92,10 @@ pub fn hud(
                     ));
             }
             Hud::Text { s, x, y, size, col } => {
+                layer += 1;
                 commands.spawn((
                     HudItem,
+                    GlobalZIndex(layer),
                     Text::new(s),
                     TextFont {
                         font_size: size.into(),
@@ -115,10 +120,17 @@ pub fn hud(
                 selected,
             } => {
                 let k = if selected { 1.0 } else { 0.7 };
-                let fill = Color::new(col.r * k, col.g * k, col.b * k, 1.0);
+                // A button colour with alpha below 1 is drawn faded (nothing to press).
+                let a = col.a;
+                let fill = Color::new(col.r * k, col.g * k, col.b * k, a);
+                let fade = |c: Color| Color::new(c.r, c.g, c.b, c.a * a);
+                // Stack in order with the rects, so a button pushed after a panel (a dialog's Join
+                // and Close) is drawn on top of it instead of hiding behind it.
+                layer += 1;
                 commands
                     .spawn((
                         HudItem,
+                        GlobalZIndex(layer),
                         Node {
                             position_type: PositionType::Absolute,
                             left: Val::Percent(50.0),
@@ -133,7 +145,7 @@ pub fn hud(
                             ..default()
                         },
                         BackgroundColor(fill.bevy()),
-                        BorderColor::all(if selected { WHITE } else { LIGHTGRAY }.bevy()),
+                        BorderColor::all(fade(if selected { WHITE } else { LIGHTGRAY }).bevy()),
                     ))
                     .with_child((
                         Text::new(&label),
@@ -144,7 +156,7 @@ pub fn hud(
                                 .into(),
                             ..default()
                         },
-                        TextColor(if selected { YELLOW } else { WHITE }.bevy()),
+                        TextColor(fade(if selected { YELLOW } else { WHITE }).bevy()),
                     ));
             }
             Hud::Preview { y, w, h, caption } => {

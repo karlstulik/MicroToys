@@ -5,7 +5,6 @@ mod screens;
 
 pub use draw::{hud, SplashImage};
 
-use crate::career::CUPS;
 use crate::gfx::Color;
 use crate::track::UI_W;
 use bevy::prelude::*;
@@ -262,29 +261,151 @@ pub fn garage_hit(p: Vec2) -> Option<(usize, i32)> {
     panel_hit(p, GARAGE_PANEL.0, GARAGE_PANEL.1)
 }
 
-/// The career dashboard's left column: one card per cup, then the single race (`CUPS.len()`), then
-/// the Main Menu button (`CUPS.len() + 1`). Left edge, width, first card's top, pitch and height.
+/// The career dashboard's left column: a list of calendar events (`DASH_ROWS` visible at a time),
+/// the career summary under it and a row of buttons. Left edge, width, first row's top, pitch and height.
 pub const DASH_X: f32 = 12.0;
 pub const DASH_W: f32 = 480.0;
 pub const DASH_Y: f32 = 122.0;
 pub const DASH_PITCH: f32 = 90.0;
 pub const DASH_H: f32 = 84.0;
-/// Top of the Main Menu button (56 high); the career summary ends above it.
+/// Event cards visible in the list.
+pub const DASH_ROWS: usize = 5;
+/// Top of the button row (56 high); the career summary ends above it.
 pub const DASH_MENU_Y: f32 = 740.0;
+/// The four dashboard buttons, left to right, and their width and gap.
+pub const DASH_BTN_W: f32 = 114.0;
+pub const DASH_BTN_GAP: f32 = 8.0;
 
-/// Which dashboard item (a cup, the single race or the Main Menu button) is under `p`.
-pub fn cup_hit(p: Vec2) -> Option<usize> {
+/// What on the career dashboard is under the pointer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DashHit {
+    /// A visible event row (0 = the top one shown).
+    Row(usize),
+    /// Race today's booked event.
+    Race,
+    Calendar,
+    SkipDay,
+    Menu,
+}
+
+/// Which dashboard item is under `p`.
+pub fn cup_hit(p: Vec2) -> Option<DashHit> {
     if p.x < DASH_X || p.x > DASH_X + DASH_W {
         return None;
     }
-    for i in 0..=CUPS.len() {
+    for i in 0..DASH_ROWS {
         let y = DASH_Y + i as f32 * DASH_PITCH;
         if p.y >= y && p.y <= y + DASH_H {
-            return Some(i);
+            return Some(DashHit::Row(i));
         }
     }
-    (p.y >= DASH_MENU_Y && p.y <= DASH_MENU_Y + 56.0).then_some(CUPS.len() + 1)
+    if p.y >= DASH_MENU_Y && p.y <= DASH_MENU_Y + 56.0 {
+        let i = ((p.x - DASH_X) / (DASH_BTN_W + DASH_BTN_GAP)) as usize;
+        let inside = (p.x - DASH_X) - i as f32 * (DASH_BTN_W + DASH_BTN_GAP) <= DASH_BTN_W;
+        if inside {
+            return [DashHit::Race, DashHit::Calendar, DashHit::SkipDay, DashHit::Menu]
+                .get(i)
+                .copied();
+        }
+    }
+    None
 }
+
+/// The event dialog on the dashboard: left edge, top, width and height.
+pub const DLG: (f32, f32, f32, f32) = (110.0, 14.0, UI_W - 220.0, 870.0);
+/// Its Join and Close buttons: top, width, height, and the offset of each centre from the middle.
+pub const DLG_BTN: (f32, f32, f32, f32, f32) = (820.0, 200.0, 56.0, -120.0, 120.0);
+/// Top of the first race card in the dialog, the distance between cards and a card's height.
+pub const DLG_ROW0: f32 = 14.0 + 256.0 - 14.0;
+pub const DLG_ROW_PITCH: f32 = 80.0;
+pub const DLG_ROW_H: f32 = 72.0;
+/// Where the track picture sits when a race's track is shown: left, top, width, height.
+pub const TRACK_VIEW: (f32, f32, f32, f32) = (192.0, 150.0, 640.0, 564.0);
+
+/// The race card under `p` in the event dialog (0-based), for an event of `races` races.
+pub fn dlg_row_hit(p: Vec2, races: u32) -> Option<usize> {
+    if p.x < DLG.0 + 20.0 || p.x > DLG.0 + DLG.2 - 20.0 {
+        return None;
+    }
+    (0..races as usize).find(|&k| {
+        let y = DLG_ROW0 + k as f32 * DLG_ROW_PITCH;
+        p.y >= y && p.y <= y + DLG_ROW_H
+    })
+}
+
+/// A dialog button.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DlgHit {
+    Join,
+    Close,
+}
+
+/// Whether `p` is inside the event dialog.
+/// The calendar panel: left, top, width, height.
+pub const CAL_PANEL: (f32, f32, f32, f32) = (130.0, 80.0, UI_W - 260.0, 740.0);
+/// The calendar's month buttons (width, height, top) and its Close button (width, height, top).
+pub const CAL_NAV: (f32, f32, f32) = (130.0, 48.0, 96.0);
+pub const CAL_CLOSE: (f32, f32, f32) = (180.0, 40.0, 774.0);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CalHit {
+    Prev,
+    Next,
+    Close,
+}
+
+/// Left edges of the previous / next month buttons.
+pub fn cal_nav_x() -> (f32, f32) {
+    let (px, _, pw, _) = CAL_PANEL;
+    (px + 20.0, px + pw - 20.0 - CAL_NAV.0)
+}
+
+/// The calendar button under `p`.
+pub fn cal_hit(p: Vec2) -> Option<CalHit> {
+    let (w, h, y) = CAL_NAV;
+    let (lx, rx) = cal_nav_x();
+    let on = |x: f32, y: f32, w: f32, h: f32| p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
+    if on(lx, y, w, h) {
+        Some(CalHit::Prev)
+    } else if on(rx, y, w, h) {
+        Some(CalHit::Next)
+    } else if in_centered_rect(p, CAL_CLOSE.2, CAL_CLOSE.0, CAL_CLOSE.1) {
+        Some(CalHit::Close)
+    } else {
+        None
+    }
+}
+
+/// Whether `p` is inside the calendar panel.
+pub fn in_calendar(p: Vec2) -> bool {
+    let (x, y, w, h) = CAL_PANEL;
+    p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h
+}
+
+pub fn in_dialog(p: Vec2) -> bool {
+    p.x >= DLG.0 && p.x <= DLG.0 + DLG.2 && p.y >= DLG.1 && p.y <= DLG.1 + DLG.3
+}
+
+/// The dialog button under `p`.
+pub fn dlg_hit(p: Vec2) -> Option<DlgHit> {
+    let (y, w, h, jx, cx) = DLG_BTN;
+    let mid = UI_W / 2.0;
+    if p.y < y || p.y > y + h {
+        return None;
+    }
+    if (p.x - (mid + jx)).abs() <= w / 2.0 {
+        Some(DlgHit::Join)
+    } else if (p.x - (mid + cx)).abs() <= w / 2.0 {
+        Some(DlgHit::Close)
+    } else {
+        None
+    }
+}
+
+/// TESTING: show the Skip Race button (and the K key) in career races. Set to false to remove it.
+pub const SKIP_RACE: bool = true;
+/// Testing aid: the Skip Race button during a career race (top y, width, height; centred).
+pub const SKIP_BTN: (f32, f32, f32) = (56.0, 200.0, 44.0);
 pub const DIFFICULTIES: [&str; 3] = ["Easy", "Normal", "Hard"];
 /// Options > Graphics: how far (pixels of driving, per car) tyre tracks stay on the road. Lower
 /// is cheaper to draw on slower computers. Adjusted in steps of `TRACK_DIST_STEP`.
@@ -463,16 +584,25 @@ mod tests {
 
     #[test]
     fn every_dashboard_card_hits_itself() {
-        for i in 0..=CUPS.len() {
+        for i in 0..DASH_ROWS {
             let p = Vec2::new(DASH_X + 10.0, DASH_Y + i as f32 * DASH_PITCH + DASH_H / 2.0);
-            assert_eq!(cup_hit(p), Some(i));
+            assert_eq!(cup_hit(p), Some(DashHit::Row(i)));
         }
-        let back = Vec2::new(DASH_X + DASH_W / 2.0, DASH_MENU_Y + 10.0);
-        assert_eq!(cup_hit(back), Some(CUPS.len() + 1));
+        let btn = |i: usize| {
+            Vec2::new(
+                DASH_X + i as f32 * (DASH_BTN_W + DASH_BTN_GAP) + DASH_BTN_W / 2.0,
+                DASH_MENU_Y + 10.0,
+            )
+        };
+        assert_eq!(cup_hit(btn(0)), Some(DashHit::Race));
+        assert_eq!(cup_hit(btn(1)), Some(DashHit::Calendar));
+        assert_eq!(cup_hit(btn(2)), Some(DashHit::SkipDay));
+        assert_eq!(cup_hit(btn(3)), Some(DashHit::Menu));
         assert_eq!(cup_hit(Vec2::new(2.0, 2.0)), None);
         assert_eq!(cup_hit(Vec2::new(900.0, 300.0)), None, "the driver table is not a button");
-        let last = DASH_Y + CUPS.len() as f32 * DASH_PITCH + DASH_H;
-        assert!(last + 10.0 < DASH_MENU_Y, "the career summary fits between");
+        let last = DASH_Y + (DASH_ROWS - 1) as f32 * DASH_PITCH + DASH_H;
+        assert!(last < 576.0, "the career summary (top 576) fits below the list");
+        assert!(DASH_X + 3.0 * (DASH_BTN_W + DASH_BTN_GAP) + DASH_BTN_W <= DASH_X + DASH_W);
     }
 
     #[test]

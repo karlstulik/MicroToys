@@ -743,6 +743,24 @@ impl Game {
             }
         }
 
+        if SKIP_RACE
+            && self.mode == Mode::Career
+            && self.net.is_none()
+            && matches!(self.state, State::Countdown(_) | State::Race)
+        {
+            // TESTING: finish the race at once (also the K key).
+            out.push(Hud::Button {
+                dx: 0.0,
+                y: SKIP_BTN.0,
+                w: SKIP_BTN.1,
+                h: SKIP_BTN.2,
+                label: "Skip race (K)".into(),
+                col: Color::new(0.55, 0.2, 0.2, 1.0),
+                selected: self.mouse.is_some_and(|p| {
+                    in_centered_rect(p, SKIP_BTN.0, SKIP_BTN.1, SKIP_BTN.2)
+                }),
+            });
+        }
         match &self.state {
             State::Countdown(c) => {
                 out.push(Hud::Center {
@@ -992,70 +1010,146 @@ impl Game {
             size: 44.0,
             col: YELLOW,
         });
-        out.push(label(DASH_X, 80.0, DASH_W, 24.0, -1, "TOURNAMENTS AND RACES", 18.0, LIGHTGRAY));
+        out.push(label(DASH_X, 80.0, DASH_W, 24.0, -1, "EVENTS - JOIN ONE TO BOOK ITS DAYS", 18.0, LIGHTGRAY));
 
-        // --- Left: one card per cup, then the single race ---
-        for i in 0..=CUPS.len() {
-            let y = DASH_Y + i as f32 * DASH_PITCH;
-            let selected = self.cup_sel == i;
-            let (title, tagline, status, badge, emblem, bg, accent, text, open);
-            if i < CUPS.len() {
-                let b = &CUPS[i].banner;
-                open = i < self.career.unlocked;
-                let best = self.career.best[i];
-                let k = if open { 1.0 } else { 0.45 };
-                let tone = |c: [f32; 3]| Color::new(c[0] * k, c[1] * k, c[2] * k, 1.0);
-                (bg, accent, text) = (tone(b.bg), tone(b.accent), tone(b.text));
-                title = b.title.to_string();
-                tagline = b.tagline.to_string();
-                status = if !open {
-                    "LOCKED - finish top 2 in the previous cup".to_string()
-                } else if best > 0 {
-                    format!("Best finish: {}", crate::career::ordinal(best))
-                } else {
-                    "Not yet raced".to_string()
-                };
-                badge = format!("{} RACES", CUPS[i].races);
-                emblem = if open { b.emblem } else { "?" };
+        // --- Left: the calendar's events as promo cards, soonest first, in a scrolling list ---
+        let career = &self.career;
+        let my_tier = self.player_tier();
+        let list = career.sorted_events(my_tier);
+        let green = Color::new(0.5, 1.0, 0.6, 1.0);
+        for r in 0..DASH_ROWS {
+            let Some(&ei) = list.get(self.dash_top + r) else {
+                break;
+            };
+            let e = career.events[ei];
+            let y = DASH_Y + r as f32 * DASH_PITCH;
+            let selected = self.cup_sel == self.dash_top + r;
+            let closed = !e.full && e.start <= career.day;
+            let locked = !e.full && !closed && !e.allows(my_tier);
+            let (title, _tagline, emblem, bg, accent, text) = match e.cup {
+                Some(c) => {
+                    let b = &CUPS[c].banner;
+                    let col = |v: [f32; 3]| Color::new(v[0], v[1], v[2], 1.0);
+                    (b.title, b.tagline, b.emblem, col(b.bg), col(b.accent), col(b.text))
+                }
+                None => {
+                    // Single races rotate through a few promo lines.
+                    const SINGLES: [(&str, &str); 4] = [
+                        ("SPRINT SHOWDOWN", "One lap-dash, three rivals, no mercy"),
+                        ("CRUMB DASH", "Fast, loose and full of biscuit dust"),
+                        ("CARPET CLASH", "Winner takes the shag pile"),
+                        ("SOFA SLALOM", "Short, sharp and over in a flash"),
+                    ];
+                    let (t, g) = SINGLES[e.start as usize % SINGLES.len()];
+                    (
+                        t,
+                        g,
+                        "R",
+                        Color::new(0.07, 0.24, 0.17, 1.0),
+                        Color::new(0.45, 0.95, 0.55, 1.0),
+                        Color::new(0.9, 1.0, 0.92, 1.0),
+                    )
+                }
+            };
+            let k = if closed || locked { 0.45 } else { 1.0 };
+            let tone = |c: Color| Color::new(c.r * k, c.g * k, c.b * k, 1.0);
+            let (bg, accent, text) = (tone(bg), tone(accent), tone(text));
+            let lift = if selected { 1.3 } else { 0.85 };
+            let border = if selected {
+                (WHITE, 4.0)
+            } else if e.full {
+                (YELLOW, 3.0)
             } else {
-                (bg, accent, text) = (
-                    Color::new(0.07, 0.24, 0.17, 1.0),
-                    Color::new(0.45, 0.95, 0.55, 1.0),
-                    Color::new(0.9, 1.0, 0.92, 1.0),
-                );
-                open = true;
-                title = "SINGLE RACE".to_string();
-                tagline = "One race against three rivals".to_string();
-                status = "Prize money only, no points".to_string();
-                badge = "1 RACE".to_string();
-                emblem = "R";
-            }
-            let lift = if selected { 1.25 } else { 0.8 };
-            out.push(Hud::Rect {
-                x: DASH_X,
+                (accent, 2.0)
+            };
+            out.push(boxed(
+                DASH_X,
                 y,
-                w: DASH_W,
-                h: DASH_H,
-                fill: Color::new(bg.r * lift, bg.g * lift, bg.b * lift, 1.0),
-                border: Some(if selected { (WHITE, 4.0) } else { (accent, 2.0) }),
-                radius: 14.0,
-                align: 0,
-                lines: vec![],
-            });
+                DASH_W,
+                DASH_H,
+                Color::new(bg.r * lift, bg.g * lift, bg.b * lift, 1.0),
+                Some(border),
+                14.0,
+            ));
+            // A compact promo card: emblem, title and dates; the rest is in the event's dialog.
             out.push(boxed(DASH_X + 12.0, y + 14.0, 56.0, 56.0, bg, Some((accent, 3.0)), 28.0));
             out.push(label(DASH_X + 12.0, y + 14.0, 56.0, 56.0, 0, emblem, 26.0, accent));
-            out.push(label(DASH_X + 80.0, y + 6.0, 290.0, 28.0, -1, &title, 22.0, text));
-            let dim = Color::new(text.r * 0.85, text.g * 0.85, text.b * 0.85, 1.0);
-            out.push(label(DASH_X + 80.0, y + 34.0, 390.0, 20.0, -1, &tagline, 14.0, dim));
-            out.push(label(DASH_X + 80.0, y + 57.0, 390.0, 20.0, -1, &status, 14.0, accent));
-            let bc = if open { YELLOW } else { LIGHTGRAY };
-            out.push(label(DASH_X + DASH_W - 110.0, y + 8.0, 100.0, 24.0, 1, &badge, 17.0, bc));
+            out.push(label(DASH_X + 80.0, y + 12.0, 290.0, 30.0, -1, title, 23.0, text));
+            let when = if e.races() == 1 {
+                crate::career::weekday_date(e.start)
+            } else {
+                format!(
+                    "{} - {}",
+                    crate::career::weekday_date(e.start),
+                    crate::career::weekday_date(e.end())
+                )
+            };
+            out.push(label(DASH_X + 80.0, y + 48.0, 260.0, 22.0, -1, &when, 15.0, accent));
+            // Right: length on top, a status pill under it.
+            let races = e.races();
+            let len = format!("{} RACE{}", races, if races == 1 { "" } else { "S" });
+            let bc = if closed { LIGHTGRAY } else { YELLOW };
+            out.push(label(DASH_X + DASH_W - 130.0, y + 10.0, 118.0, 24.0, 1, &len, 17.0, bc));
+            let (status, fill, scol) = if e.full {
+                (
+                    if e.start == career.day { "TODAY!" } else { "BOOKED" },
+                    Color::new(0.35, 0.28, 0.02, 1.0),
+                    YELLOW,
+                )
+            } else if closed {
+                ("CLOSED", Color::new(0.2, 0.2, 0.22, 1.0), LIGHTGRAY)
+            } else if locked {
+                ("TIER LOCKED", Color::new(0.3, 0.06, 0.06, 1.0), Color::new(1.0, 0.45, 0.4, 1.0))
+            } else {
+                ("OPEN", Color::new(0.04, 0.3, 0.12, 1.0), green)
+            };
+            out.push(boxed(DASH_X + DASH_W - 130.0, y + 46.0, 118.0, 26.0, fill, Some((scol, 2.0)), 13.0));
+            out.push(label(DASH_X + DASH_W - 130.0, y + 46.0, 118.0, 26.0, 0, status, 14.0, scol));
+        }
+        // A scroll bar beside the list: the thumb shows which part of the events is in view.
+        if list.len() > DASH_ROWS {
+            let track = DASH_ROWS as f32 * DASH_PITCH - 6.0;
+            let thumb = (track * DASH_ROWS as f32 / list.len() as f32).max(24.0);
+            let off = (track - thumb) * self.dash_top as f32 / (list.len() - DASH_ROWS) as f32;
+            let bx = DASH_X + DASH_W + 4.0;
+            out.push(boxed(bx, DASH_Y, 6.0, track, Color::new(0.15, 0.16, 0.2, 1.0), None, 3.0));
+            out.push(boxed(bx, DASH_Y + off, 6.0, thumb, LIGHTGRAY, None, 3.0));
+            out.push(label(
+                DASH_X,
+                80.0,
+                DASH_W,
+                24.0,
+                1,
+                &format!("{} events - scroll", list.len()),
+                14.0,
+                LIGHTGRAY,
+            ));
         }
 
         // --- Left: your career at a glance ---
         let board = self.scoreboard();
         let rank = board.iter().position(|r| r.player).map_or(1, |p| p + 1);
         let won = self.career.best.iter().filter(|&&b| b == 1).count();
+        let booked = match career.today_event() {
+            Some(i) => (format!("Race today: {}!", career.events[i].name()), Color::new(0.5, 1.0, 0.6, 1.0)),
+            None => match career
+                .events
+                .iter()
+                .filter(|e| e.full && e.start > career.day)
+                .min_by_key(|e| e.start)
+            {
+                Some(e) => (
+                    format!(
+                        "Next: {} on {} (in {} days)",
+                        e.name(),
+                        crate::career::short_date(e.start),
+                        e.start - career.day
+                    ),
+                    WHITE,
+                ),
+                None => ("Nothing booked - join an event".to_string(), LIGHTGRAY),
+            },
+        };
         out.push(Hud::Rect {
             x: DASH_X,
             y: 576.0,
@@ -1066,25 +1160,49 @@ impl Game {
             radius: 12.0,
             align: -1,
             lines: vec![
-                ("YOUR CAREER".to_string(), 16.0, LIGHTGRAY),
-                (format!("Cash ${}", self.money), 24.0, YELLOW),
-                (format!("Ranked {} of {} drivers", rank, board.len()), 20.0, WHITE),
+                (format!("TODAY  {}", crate::career::date_text(career.day)), 22.0, YELLOW),
+                (booked.0, 19.0, booked.1),
+                (format!("Cash ${}   Ranked {} of {}", self.money, rank, board.len()), 19.0, WHITE),
                 (
                     format!("{} races   {} wins   {} cups won", self.career.races, self.career.wins, won),
-                    18.0,
-                    WHITE,
+                    17.0,
+                    LIGHTGRAY,
                 ),
             ],
         });
-        out.push(Hud::Button {
-            dx: DASH_X + DASH_W / 2.0 - UI_W / 2.0,
-            y: DASH_MENU_Y,
-            w: DASH_W,
-            h: 56.0,
-            label: "Main Menu".into(),
-            col: Color::new(0.3, 0.3, 0.4, 1.0),
-            selected: self.cup_sel == CUPS.len() + 1,
-        });
+        let has_race = career.today_event().is_some();
+        for (i, (name, col, sel)) in [
+            // Faded while nothing is booked for today.
+            (
+                "Race",
+                if has_race {
+                    Color::new(0.2, 0.55, 0.25, 1.0)
+                } else {
+                    Color::new(0.2, 0.3, 0.22, 0.4)
+                },
+                has_race,
+            ),
+            ("Calendar", Color::new(0.25, 0.4, 0.6, 1.0), false),
+            ("Skip Day", Color::new(0.55, 0.4, 0.15, 1.0), false),
+            ("Menu", Color::new(0.3, 0.3, 0.4, 1.0), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cx = DASH_X + i as f32 * (DASH_BTN_W + DASH_BTN_GAP) + DASH_BTN_W / 2.0;
+            let hover = self.mouse.and_then(cup_hit).is_some_and(|h| {
+                h == [DashHit::Race, DashHit::Calendar, DashHit::SkipDay, DashHit::Menu][i]
+            }) && (i != 0 || has_race);
+            out.push(Hud::Button {
+                dx: cx - UI_W / 2.0,
+                y: DASH_MENU_Y,
+                w: DASH_BTN_W,
+                h: 56.0,
+                label: name.into(),
+                col,
+                selected: sel || hover,
+            });
+        }
 
         // --- Right: all the drivers, most wins first ---
         let (px, pw) = (504.0, UI_W - 12.0 - 504.0);
@@ -1113,12 +1231,381 @@ impl Game {
                 out.push(label(c.0, y, c.1, 26.0, c.2, s, 20.0, col));
             }
         }
+        if !self.dash_msg.is_empty() {
+            out.push(Hud::CenterAt {
+                s: self.dash_msg.clone(),
+                y: 822.0,
+                size: 22.0,
+                col: YELLOW,
+            });
+        }
         out.push(Hud::CenterAt {
-            s: "Up / Down or mouse: choose   Enter / click: start   Drivers ranked by wins, then cash".into(),
-            y: 848.0,
-            size: 18.0,
+            s: "Up / Down / wheel: scroll   Enter / click: join   R: race today   N: skip day   C: calendar   M: menu".into(),
+            y: 852.0,
+            size: 17.0,
             col: LIGHTGRAY,
         });
+        if self.cal_open {
+            self.calendar_hud(out);
+        }
+        if let Some(i) = self.ev_dialog {
+            self.event_dialog_hud(out, i);
+        }
+    }
+
+    /// The dialog for one event: its promo banner, who may enter and what each race pays by place,
+    /// which depends on the tier of the rivals in that race.
+    fn event_dialog_hud(&self, out: &mut Vec<Hud>, i: usize) {
+        let Some(&e) = self.career.events.get(i) else {
+            return;
+        };
+        let career = &self.career;
+        let (x0, y0, w, h) = DLG;
+        let tier_col = [
+            Color::new(0.65, 0.75, 0.85, 1.0),
+            Color::new(0.5, 0.9, 0.55, 1.0),
+            Color::new(1.0, 0.65, 0.25, 1.0),
+            Color::new(0.95, 0.45, 0.85, 1.0),
+        ];
+        let col = |v: [f32; 3]| Color::new(v[0], v[1], v[2], 1.0);
+        let (title, tagline, emblem, bg, accent, text) = match e.cup {
+            Some(c) => {
+                let b = &CUPS[c].banner;
+                (b.title, b.tagline, b.emblem, col(b.bg), col(b.accent), col(b.text))
+            }
+            None => (
+                "SINGLE RACE",
+                "One race against three rivals - prize money, no points",
+                "R",
+                Color::new(0.07, 0.24, 0.17, 1.0),
+                Color::new(0.45, 0.95, 0.55, 1.0),
+                Color::new(0.9, 1.0, 0.92, 1.0),
+            ),
+        };
+        let panel = Color::new(0.05, 0.06, 0.10, 0.98);
+        out.push(boxed(x0, y0, w, h, panel, Some((accent, 4.0)), 18.0));
+        // Promo banner.
+        out.push(boxed(x0 + 16.0, y0 + 16.0, w - 32.0, 128.0, bg, Some((accent, 3.0)), 14.0));
+        out.push(boxed(x0 + 34.0, y0 + 36.0, 88.0, 88.0, panel, Some((accent, 4.0)), 44.0));
+        out.push(label(x0 + 34.0, y0 + 36.0, 88.0, 88.0, 0, emblem, 40.0, accent));
+        out.push(label(x0 + 146.0, y0 + 22.0, w - 180.0, 48.0, -1, title, 38.0, text));
+        out.push(label(x0 + 146.0, y0 + 70.0, w - 180.0, 26.0, -1, tagline, 18.0, accent));
+        let when = if e.races() == 1 {
+            crate::career::weekday_date(e.start)
+        } else {
+            format!("{} - {}", crate::career::weekday_date(e.start), crate::career::weekday_date(e.end()))
+        };
+        out.push(label(
+            x0 + 146.0,
+            y0 + 98.0,
+            w - 180.0,
+            26.0,
+            -1,
+            &format!("{}   |   {} race{}", when, e.races(), if e.races() == 1 { "" } else { "s" }),
+            18.0,
+            text,
+        ));
+        // Who may enter.
+        let tier = self.player_tier();
+        let ok = e.allows(tier);
+        let (yes, no) = (Color::new(0.5, 1.0, 0.6, 1.0), Color::new(1.0, 0.45, 0.4, 1.0));
+        out.push(label(x0 + 30.0, y0 + 156.0, 360.0, 28.0, -1, &format!("ENTRY: {}", e.entry_text()), 20.0, YELLOW));
+        out.push(label(
+            x0 + 400.0,
+            y0 + 156.0,
+            w - 430.0,
+            28.0,
+            1,
+            &format!("You are {} tier{}", crate::career::TIERS[tier], if ok { "" } else { " - cannot enter" }),
+            20.0,
+            if ok { yes } else { no },
+        ));
+        // When it is announced, joinable and starts, and how long its races are.
+        let left = e.start.saturating_sub(career.day);
+        let starts = match left {
+            0 => "starts today".to_string(),
+            1 => "starts tomorrow".to_string(),
+            n => format!("starts in {n} days"),
+        };
+        let info = format!(
+            "Announced {}   |   Join until {}   |   {}   |   {} laps per race",
+            crate::career::short_date(e.appears),
+            crate::career::short_date(e.start.saturating_sub(1)),
+            starts,
+            crate::car::LAPS
+        );
+        out.push(label(x0 + 30.0, y0 + 186.0, w - 60.0, 24.0, -1, &info, 16.0, LIGHTGRAY));
+        // Winnings table: one roomy card per race. Click one to see its track.
+        let ty = y0 + 218.0;
+        let cols = [(34.0, 44.0, -1), (84.0, 150.0, -1), (240.0, 190.0, 0), (446.0, 78.0, 1), (526.0, 78.0, 1), (606.0, 78.0, 1), (686.0, 78.0, 1)];
+        for (c, hd) in cols.iter().zip(["Race", "Day", "Rivals", "1st", "2nd", "3rd", "4th"]) {
+            out.push(label(x0 + c.0, ty, c.1, 20.0, c.2, hd, 15.0, LIGHTGRAY));
+        }
+        let hover_row = self.mouse.and_then(|p| dlg_row_hit(p, e.races()));
+        for k in 0..e.races() {
+            let y = DLG_ROW0 + k as f32 * DLG_ROW_PITCH;
+            let t = e.race_tier(k);
+            let tc = tier_col[t];
+            let lit = hover_row == Some(k as usize);
+            out.push(boxed(
+                x0 + 20.0,
+                y,
+                w - 40.0,
+                DLG_ROW_H,
+                blend(Color::new(0.11, 0.12, 0.17, 1.0), tc, if lit { 0.22 } else { 0.06 }),
+                Some((if lit { WHITE } else { tc }, if lit { 3.0 } else { 1.0 })),
+                12.0,
+            ));
+            // First line: race number, day, rivals and the prizes.
+            let line1 = y + 8.0;
+            out.push(label(x0 + cols[0].0, line1, cols[0].1, 32.0, -1, &format!("{}", k + 1), 24.0, YELLOW));
+            out.push(label(x0 + cols[1].0, line1, cols[1].1, 32.0, -1, &crate::career::weekday_date(e.start + k), 19.0, WHITE));
+            out.push(boxed(
+                x0 + cols[2].0,
+                line1,
+                cols[2].1,
+                32.0,
+                Color::new(tc.r * 0.25, tc.g * 0.25, tc.b * 0.25, 1.0),
+                Some((tc, 2.0)),
+                16.0,
+            ));
+            out.push(label(
+                x0 + cols[2].0,
+                line1,
+                cols[2].1,
+                32.0,
+                0,
+                &format!("{}  x{:.1}", crate::career::TIERS[t], crate::career::TIER_PAY[t] as f32 / 100.0),
+                16.0,
+                tc,
+            ));
+            for (p, c) in cols[3..].iter().enumerate() {
+                let c1 = if p == 0 { YELLOW } else { WHITE };
+                out.push(label(x0 + c.0, line1, c.1, 32.0, c.2, &format!("${}", e.race_prize(k, p + 1)), 19.0, c1));
+            }
+            // Second line: the race's theme.
+            {
+                let m = e.race_map(k);
+                let theme = crate::track::spec::THEME_NAMES[m.theme];
+                out.push(label(x0 + 34.0, y + 46.0, 360.0, 22.0, -1, &format!("Theme: {theme}"), 15.0, LIGHTGRAY));
+                out.push(label(x0 + 400.0, y + 46.0, w - 440.0, 22.0, 1, "Click to view the track >", 14.0, YELLOW));
+            }
+        }
+        // Totals and rules.
+        let by = DLG_ROW0 + e.races() as f32 * DLG_ROW_PITCH + 6.0;
+        let pts = crate::career::POINTS;
+        let lines = match e.cup {
+            Some(c) => vec![
+                format!(
+                    "Championship points per race: 1st {}   2nd {}   3rd {}   4th {}",
+                    pts[0], pts[1], pts[2], pts[3]
+                ),
+                format!(
+                    "Cup bonus: 1st ${}   2nd ${}   (top two unlocks the next cup)",
+                    crate::career::cup_bonus(c, 1),
+                    crate::career::cup_bonus(c, 2)
+                ),
+                format!("Win every race and the cup for ${}", e.top_prize()),
+            ],
+            None => vec![format!("Win it for ${}  -  no championship points", e.top_prize())],
+        };
+        for (n, l) in lines.iter().enumerate() {
+            out.push(label(x0 + 30.0, by + n as f32 * 26.0, w - 60.0, 24.0, -1, l, 17.0, WHITE));
+        }
+        out.push(label(
+            x0 + 30.0,
+            DLG_BTN.0 - 70.0,
+            w - 60.0,
+            22.0,
+            -1,
+            "Joining books these days. A booked event you do not start on its first day is missed.",
+            15.0,
+            LIGHTGRAY,
+        ));
+        // Why it cannot be joined (or what just went wrong), and the buttons.
+        let problem = if e.full { None } else { career.join_problem(i, Some(tier)) };
+        let msg = if !self.dlg_msg.is_empty() {
+            self.dlg_msg.clone()
+        } else {
+            problem.map(String::from).unwrap_or_default()
+        };
+        if !msg.is_empty() {
+            out.push(label(x0 + 30.0, DLG_BTN.0 - 44.0, w - 60.0, 28.0, 0, &msg, 20.0, no));
+        }
+        let hover = self.mouse.and_then(dlg_hit);
+        out.push(Hud::Button {
+            dx: DLG_BTN.3,
+            y: DLG_BTN.0,
+            w: DLG_BTN.1,
+            h: DLG_BTN.2,
+            label: if e.full { "Leave Event" } else { "Join Event" }.into(),
+            col: if e.full {
+                Color::new(0.6, 0.2, 0.2, 1.0)
+            } else if problem.is_some() {
+                Color::new(0.3, 0.3, 0.32, 1.0)
+            } else {
+                Color::new(0.2, 0.55, 0.25, 1.0)
+            },
+            selected: (e.full && !e.started) || problem.is_none() || hover == Some(DlgHit::Join),
+        });
+        out.push(Hud::Button {
+            dx: DLG_BTN.4,
+            y: DLG_BTN.0,
+            w: DLG_BTN.1,
+            h: DLG_BTN.2,
+            label: "Close".into(),
+            col: Color::new(0.3, 0.3, 0.4, 1.0),
+            selected: hover == Some(DlgHit::Close),
+        });
+        if let Some(k) = self.ev_preview {
+            // The chosen race's track, over the whole dialog (the picture itself is an image node
+            // the minimap plugin places at `TRACK_VIEW`).
+            let m = e.race_map(k);
+            let t = e.race_tier(k);
+            out.push(boxed(x0, y0, w, h, panel, Some((accent, 4.0)), 18.0));
+            out.push(label(
+                x0 + 30.0,
+                y0 + 22.0,
+                w - 60.0,
+                48.0,
+                0,
+                &format!("RACE {} - {}", k + 1, title),
+                34.0,
+                accent,
+            ));
+            let theme = crate::track::spec::THEME_NAMES[m.theme];
+            let details = format!("Theme: {theme}");
+            out.push(label(x0 + 30.0, y0 + 80.0, w - 60.0, 28.0, 0, &details, 18.0, LIGHTGRAY));
+            let (vx, vy, vw, vh) = TRACK_VIEW;
+            out.push(boxed(vx - 6.0, vy - 6.0, vw + 12.0, vh + 12.0, Color::new(0.02, 0.02, 0.04, 1.0), Some((accent, 3.0)), 8.0));
+            let below = vy + vh + 22.0;
+            out.push(label(
+                x0 + 30.0,
+                below,
+                w - 60.0,
+                28.0,
+                0,
+                &format!(
+                    "Rivals: {} tier   |   1st ${}   2nd ${}   3rd ${}   4th ${}",
+                    crate::career::TIERS[t],
+                    e.race_prize(k, 1),
+                    e.race_prize(k, 2),
+                    e.race_prize(k, 3),
+                    e.race_prize(k, 4)
+                ),
+                19.0,
+                WHITE,
+            ));
+            out.push(label(
+                x0 + 30.0,
+                DLG_BTN.0 + 14.0,
+                w - 60.0,
+                28.0,
+                0,
+                "Click anywhere or press Backspace to go back",
+                18.0,
+                YELLOW,
+            ));
+        }
+    }
+
+    /// The calendar overlay: one month as a grid with the booked events marked.
+    fn calendar_hud(&self, out: &mut Vec<Hud>) {
+        use crate::career::{month_view, MONTHS, WEEKDAYS};
+        let career = &self.career;
+        let mv = month_view(career.day, self.cal_month);
+        let (x0, y0, w, h) = CAL_PANEL;
+        out.push(boxed(x0, y0, w, h, Color::new(0.05, 0.06, 0.10, 0.98), Some((YELLOW, 3.0)), 16.0));
+        out.push(Hud::CenterAt {
+            s: format!("{} {}", MONTHS[mv.month as usize - 1], mv.year),
+            y: y0 + 52.0,
+            size: 40.0,
+            col: YELLOW,
+        });
+        let (cw, ch, gx, gy) = ((w - 40.0) / 7.0, 88.0, x0 + 20.0, y0 + 130.0);
+        for (i, d) in WEEKDAYS.iter().enumerate() {
+            out.push(label(gx + i as f32 * cw, gy - 28.0, cw, 24.0, 0, d, 16.0, LIGHTGRAY));
+        }
+        for d in 0..mv.days {
+            let cell = mv.weekday + d as usize;
+            let (col, row) = (cell % 7, cell / 7);
+            let (x, y) = (gx + col as f32 * cw, gy + row as f32 * ch);
+            let day = mv.first + d as i64;
+            let ev = (day >= 0).then(|| career.booked_on(day as u32)).flatten();
+            let past = day < career.day as i64;
+            let today = day == career.day as i64;
+            let fill = match ev {
+                Some(e) => {
+                    let a = event_color(e);
+                    Color::new(a.r * 0.6, a.g * 0.6, a.b * 0.6, 1.0)
+                }
+                None => Color::new(0.12, 0.13, 0.18, 1.0),
+            };
+            let border = if today { (WHITE, 4.0) } else { (Color::new(0.25, 0.27, 0.35, 1.0), 1.0) };
+            out.push(boxed(x + 2.0, y + 2.0, cw - 4.0, ch - 4.0, fill, Some(border), 8.0));
+            let dim = if past { LIGHTGRAY } else { WHITE };
+            out.push(label(x + 8.0, y + 4.0, 40.0, 24.0, -1, &(d + 1).to_string(), 18.0, dim));
+            if let Some(e) = ev {
+                let name = e.name().split(' ').next().unwrap_or("");
+                out.push(label(x + 2.0, y + 34.0, cw - 4.0, 22.0, 0, name, 15.0, WHITE));
+                let k = day as u32 - e.start + 1;
+                out.push(label(x + 2.0, y + 56.0, cw - 4.0, 22.0, 0, &format!("{}/{}", k, e.races()), 15.0, YELLOW));
+            }
+        }
+        // The booked events still to come, soonest first.
+        let mut next: Vec<_> = career.events.iter().filter(|e| e.full && e.end() >= career.day).collect();
+        next.sort_by_key(|e| e.start);
+        let text = if next.is_empty() {
+            "No races booked yet".to_string()
+        } else {
+            let list: Vec<String> = next
+                .iter()
+                .take(4)
+                .map(|e| format!("{} {}", crate::career::short_date(e.start), e.name()))
+                .collect();
+            format!("Coming up: {}", list.join("   "))
+        };
+        out.push(label(x0 + 20.0, y0 + h - 70.0, w - 40.0, 28.0, 0, &text, 18.0, WHITE));
+        let hit = self.mouse.and_then(cal_hit);
+        let (nw, nh, ny) = CAL_NAV;
+        let (lx, rx) = cal_nav_x();
+        let blue = Color::new(0.25, 0.4, 0.6, 1.0);
+        for (x, name, which) in [(lx, "< Prev", CalHit::Prev), (rx, "Next >", CalHit::Next)] {
+            out.push(Hud::Button {
+                dx: x + nw / 2.0 - UI_W / 2.0,
+                y: ny,
+                w: nw,
+                h: nh,
+                label: name.into(),
+                col: blue,
+                selected: hit == Some(which),
+            });
+        }
+        out.push(Hud::Button {
+            dx: 0.0,
+            y: CAL_CLOSE.2,
+            w: CAL_CLOSE.0,
+            h: CAL_CLOSE.1,
+            label: "Close".into(),
+            col: Color::new(0.3, 0.3, 0.4, 1.0),
+            selected: hit == Some(CalHit::Close),
+        });
+    }
+}
+
+/// `a` moved `t` of the way towards `b`.
+fn blend(a: Color, b: Color, t: f32) -> Color {
+    Color::new(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1.0)
+}
+
+/// An event's colour: its cup's accent, or green for a single race.
+fn event_color(e: &crate::career::Event) -> Color {
+    match e.cup {
+        Some(c) => {
+            let a = CUPS[c].banner.accent;
+            Color::new(a[0], a[1], a[2], 1.0)
+        }
+        None => Color::new(0.45, 0.95, 0.55, 1.0),
     }
 }
 

@@ -62,6 +62,35 @@ pub fn minimap_image(t: &Track) -> Image {
     )
 }
 
+/// A full-colour, opaque top-down picture of a circuit for the event dialog: width, height and
+/// RGBA bytes, the same part of the world as the aerial map at half size.
+pub fn track_view_rgba(t: &Track) -> (u32, u32, Vec<u8>) {
+    const DOWN: usize = 2;
+    let off = (MINI_LO - LAND_ORIGIN).as_uvec2();
+    let size = (MINI_HI - MINI_LO).as_uvec2() / DOWN as u32;
+    let mut bytes = Vec::with_capacity((size.x * size.y * 4) as usize);
+    for y in 0..size.y as usize {
+        for x in 0..size.x as usize {
+            let mut sum = [0u32; 3];
+            for dy in 0..DOWN {
+                for dx in 0..DOWN {
+                    let (gx, gy) = (
+                        off.x as usize + x * DOWN + dx,
+                        off.y as usize + y * DOWN + dy,
+                    );
+                    let px = t.map[gy.min(LAND_H - 1) * LAND_W + gx.min(LAND_W - 1)];
+                    for c in 0..3 {
+                        sum[c] += px[c] as u32;
+                    }
+                }
+            }
+            let n = (DOWN * DOWN) as u32;
+            bytes.extend([(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255]);
+        }
+    }
+    (size.x, size.y, bytes)
+}
+
 /// Show the aerial map while racing and move the car markers.
 pub fn minimap(
     game: Res<Game>,

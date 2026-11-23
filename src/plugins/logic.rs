@@ -20,6 +20,7 @@ fn game_update(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
     pads: Query<&Gamepad>,
     mut merged: Local<input::Merged>,
     mut exit: MessageWriter<AppExit>,
@@ -72,6 +73,7 @@ fn game_update(
     game.mouse_moved = cursor.is_some() && cursor != game.mouse;
     game.mouse = cursor;
     game.click = click;
+    game.wheel = wheel.read().map(|w| w.y).sum();
     // Gamepads drive the car while racing and navigate everywhere else.
     // (The split-screen car choice reads each player's own keys, like racing does.)
     let racing = game.menu.is_none()
