@@ -632,8 +632,8 @@ mod tests {
     #[test]
     fn fields_match_the_players_strength() {
         let mut w = Drivers::new();
-        let ranks = w.ranking();
-        let at = |i: usize| w.list[ranks[i]].overall_strength();
+        let strength: Vec<f32> = w.ranking().iter().map(|&r| w.list[r].overall_strength()).collect();
+        let at = |i: usize| strength[i];
         assert!(at(0) >= at(19), "ranking runs from best to weakest");
         let weak = at(17);
         let f = w.pick_field((0, 20), Some(weak));

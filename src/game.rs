@@ -2600,10 +2600,13 @@ impl Game {
                 }
             }
         }
+        self.cars[i].handbrake = false;
         if self.menu.is_none() && self.cars[i].place.is_none() && down {
-            // Brake while rolling forward; once stopped, keep holding to back up.
+            // Brake while rolling forward; once stopped, keep holding to back up. A stab of the
+            // brake while steering flicks the car into a drift (`Car::handbrake`).
             if self.cars[i].speed > 0.0 {
                 self.cars[i].brake(dt);
+                self.cars[i].handbrake = true;
                 used.brake = true;
             } else {
                 self.cars[i].reverse(dt);
@@ -3557,7 +3560,7 @@ mod tests {
     #[test]
     fn no_two_cars_share_a_paint() {
         for player in 0..PAINTS.len() {
-            let r = rival_paints(player);
+            let r = rival_paints(player, [1, 2, 3]);
             let mut all = vec![player, r[0], r[1], r[2]];
             all.sort();
             all.dedup();
@@ -3572,7 +3575,7 @@ mod tests {
                 if a == b {
                     continue;
                 }
-                let r = split_rival_paints(a, b);
+                let r = split_rival_paints(a, b, [1, 2, 3]);
                 let mut all = vec![a, b, r[0], r[1]];
                 all.sort();
                 all.dedup();
@@ -3583,6 +3586,6 @@ mod tests {
 
     #[test]
     fn rivals_keep_their_colours_when_free() {
-        assert_eq!(rival_paints(0), [1, 2, 3]);
+        assert_eq!(rival_paints(0, [1, 2, 3]), [1, 2, 3]);
     }
 }

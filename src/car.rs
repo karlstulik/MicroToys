@@ -173,8 +173,8 @@ pub const DIAL_HINTS: [&str; DIALS] = [
     "Sharp steering turns in fast but is twitchy; stable is calmer.",
     "Soft tyres bite on loose ground; hard ones are quicker on tarmac.",
     "A high car rides bumps and jumps better but grips less.",
-    "Brake bias shifts braking between the front and rear wheels.",
-    "A locked diff pulls out of slippery corners but resists turning.",
+    "Rear bias rotates the car into corners and helps it drift, at a cost in stability.",
+    "A locked diff pulls out of slippery corners and holds a drift, but resists turning.",
 ];
 
 /// How the car's performance is scaled by its parts and dials (1.0 / 0.0 when stock).
@@ -195,6 +195,9 @@ pub struct Mods {
     pub boost: f32,
     /// Size of the nitro tank.
     pub nitro: f32,
+    /// How readily the tail steps out (0 = neutral, below zero the car understeers). Rear brake
+    /// bias, a locked diff, hard tyres and little downforce loosen it; `drift_quality` rates it.
+    pub loose: f32,
 }
 
 impl Default for Mods {
@@ -209,9 +212,15 @@ impl Default for Mods {
             susp: 0.0,
             boost: 0.0,
             nitro: 1.0,
+            loose: 0.0,
         }
     }
 }
+
+/// `Mods::loose` at which a car drifts best, and how far either side of it the drift still holds
+/// up (a stock car sits at 0; turning every drift dial to its end gives about 0.8).
+pub const DRIFT_SWEET: f32 = 0.5;
+pub const DRIFT_WIDTH: f32 = 0.25;
 
 /// Number of things an AI driver can be good or bad at.
 pub const ASPECTS: usize = 6;
@@ -229,7 +238,7 @@ pub const OFFROAD: usize = 4;
 /// Picking the right moment for nitro.
 pub const NITRO: usize = 5;
 /// Names of the bars `Mods::stats` fills in the shop.
-pub const STAT_NAMES: [&str; 7] = [
+pub const STAT_NAMES: [&str; 8] = [
     "Acceleration",
     "Top speed",
     "Grip",
@@ -237,6 +246,7 @@ pub const STAT_NAMES: [&str; 7] = [
     "Toughness",
     "Off-road",
     "Nitro",
+    "Drift",
 ];
 
 impl Mods {
@@ -251,6 +261,7 @@ impl Mods {
                 self.armor += 4.0;
                 self.susp += 5.0;
                 self.traction += 3.0;
+                self.loose += 0.05;
             }
             // Hatchback: light and nimble, but short of top speed and fragile.
             2 => {
@@ -258,6 +269,7 @@ impl Mods {
                 self.top *= 0.92;
                 self.turn *= 1.15;
                 self.armor -= 2.0;
+                self.loose -= 0.05;
             }
             // Open-wheel: quick and glued to the road, but fragile and hates rough ground.
             3 => {
@@ -267,6 +279,7 @@ impl Mods {
                 self.turn *= 1.10;
                 self.armor -= 4.0;
                 self.susp -= 3.0;
+                self.loose -= 0.10;
             }
             // Muscle: big engine and a big nitro tank, but a handful in the corners.
             4 => {
@@ -276,14 +289,25 @@ impl Mods {
                 self.grip *= 0.88;
                 self.turn *= 0.92;
                 self.armor += 2.0;
+                // (all that torque through the rear wheels kicks the tail out)
+                self.loose += 0.15;
             }
             _ => {}
         }
         self
     }
 
-    /// How good the car is at each of `STAT_NAMES`, 0..=1, with the stock car at 0.5.
-    pub fn stats(&self) -> [f32; 7] {
+    /// How well this car holds a drift, 0..=1: best when the tail is loose enough to swing out
+    /// and stay out on the power (`loose` near `DRIFT_SWEET`), poor when it grips like a rail
+    /// (stock) or spins round at the slightest touch.
+    pub fn drift_quality(&self) -> f32 {
+        let off = (self.loose - DRIFT_SWEET) / DRIFT_WIDTH;
+        (-off * off).exp()
+    }
+
+    /// How good the car is at each of `STAT_NAMES`, 0..=1, with the stock car at 0.5 (except
+    /// Drift, which is the raw `drift_quality`: a stock car hardly drifts at all).
+    pub fn stats(&self) -> [f32; 8] {
         // Scaled so one good part moves its bar about a quarter of the way and a fully built car
         // fills it.
         let at = |v: f32| (0.5 + v).clamp(0.0, 1.0);
@@ -295,6 +319,7 @@ impl Mods {
             at(self.armor / 10.0),
             at((self.susp + self.traction) / 16.0),
             at((self.nitro * (1.0 + 0.15 * self.boost) - 1.0) / 2.4),
+            self.drift_quality(),
         ]
     }
 }
@@ -395,11 +420,13 @@ impl Tune {
             1 => {
                 m.traction += 7.0;
                 m.grip *= 0.93;
+                m.loose += 0.05;
             }
             2 => {
                 m.grip *= 1.50;
                 m.turn *= 1.10;
                 m.traction -= 3.0;
+                m.loose -= 0.12;
             }
             _ => {}
         }
@@ -412,6 +439,7 @@ impl Tune {
                 m.turn *= 1.18;
                 m.grip *= 1.10;
                 m.susp -= 2.0;
+                m.loose += 0.05;
             }
             _ => {}
         }
@@ -419,11 +447,13 @@ impl Tune {
             1 => {
                 m.grip *= 1.28;
                 m.top *= 0.97;
+                m.loose -= 0.05;
             }
             2 => {
                 m.grip *= 1.55;
                 m.turn *= 1.10;
                 m.top *= 0.92;
+                m.loose -= 0.10;
             }
             _ => {}
         }
@@ -470,6 +500,10 @@ impl Tune {
         m.traction += 0.8 * d(6);
         m.accel *= 1.0 + 0.02 * d(6);
         m.turn *= 1.0 - 0.03 * d(6);
+        // Drift balance: rear bias, a locked diff, hard tyres, little downforce and sharp
+        // steering all let the tail swing out. Every dial helps, but only a car set up near
+        // `DRIFT_SWEET` holds a drift well; past it the car spins.
+        m.loose += 0.09 * d(5) + 0.07 * d(6) + 0.04 * d(3) - 0.04 * d(1) + 0.03 * d(2);
         m
     }
 
@@ -807,6 +841,16 @@ pub struct Car {
     pub burble: f32,
     pub trail: Option<[Vec2; 2]>,
     pub landed: bool,
+    /// Brake held by a human driver this frame. Stabbing it while steering at speed flicks the
+    /// tail out into a drift (the AI brakes through `brake` alone and never flicks).
+    pub handbrake: bool,
+    /// Whether `handbrake` was held in the last update (a flick needs a fresh press).
+    handbrake_was: bool,
+    /// 0..1, how hard the car is drifting right now (eased). Smoke, tyre marks and the HUD use it.
+    pub drift: f32,
+    /// Seconds into the current drift, and the nitro (seconds of burn) it has earned so far.
+    pub drift_t: f32,
+    pub drift_gain: f32,
     /// How hard the car struck a barrier in the last update (px/s into the wall; 0 if it did not).
     pub wall_hit: f32,
     /// Speed (px/s) while the car was touching a barrier in the last update, 0 if it was clear of it.
@@ -913,6 +957,11 @@ impl Car {
             burble: 0.0,
             trail: None,
             landed: false,
+            handbrake: false,
+            handbrake_was: false,
+            drift: 0.0,
+            drift_t: 0.0,
+            drift_gain: 0.0,
             wall_hit: 0.0,
             wall_rub: 0.0,
             pitch: 0.0,
@@ -1088,11 +1137,23 @@ impl Car {
         let h = dt / n;
         let (mut landed, mut wall_hit, mut wall_rub) = (false, 0.0f32, 0.0f32);
         let speed_before = self.speed;
+        self.flick(steer);
+        let mut drifting = 0.0f32;
         for _ in 0..n as usize {
-            self.step(h, throttle, steer, track);
+            drifting += self.step(h, throttle, steer, track) / n;
             landed |= self.landed;
             wall_hit = wall_hit.max(self.wall_hit);
             wall_rub = wall_rub.max(self.wall_rub);
+        }
+        // The drift meter swells quickly and dies away a little slower, so a drift that
+        // wobbles for a frame does not flicker the smoke or the HUD.
+        let rate = if drifting > self.drift { 10.0 } else { 4.0 };
+        self.drift += (drifting - self.drift) * (1.0 - (-rate * dt).exp());
+        if drifting > 0.0 {
+            self.drift_t += dt;
+        } else if self.drift < 0.05 {
+            self.drift_t = 0.0;
+            self.drift_gain = 0.0;
         }
         // Accelerating: foot down, wheels on the ground and the speed climbing (not already held
         // at top speed). The target follows how hard the car is pulling rather than switching on
@@ -1121,8 +1182,21 @@ impl Car {
         self.wall_rub = wall_rub;
     }
 
-    /// One physics step of `update`.
-    fn step(&mut self, dt: f32, throttle: f32, steer: f32, track: &Track) {
+    /// A fresh stab of the brake while steering hard at speed throws the tail out: the body
+    /// swings round into the turn while the momentum carries on, starting a drift. A loose car
+    /// swings further.
+    fn flick(&mut self, steer: f32) {
+        let fresh = self.handbrake && !self.handbrake_was;
+        self.handbrake_was = self.handbrake;
+        if fresh && !self.air && steer.abs() > 0.3 && self.speed > crate::tuning::drift_min_speed()
+        {
+            let kick = crate::tuning::drift_flick() * (1.0 + self.mods.loose.clamp(-0.5, 1.0));
+            self.spin = (self.spin + steer.signum() * kick).clamp(-3.0, 3.0);
+        }
+    }
+
+    /// One physics step of `update`. Returns how hard the car is drifting (0..1).
+    fn step(&mut self, dt: f32, throttle: f32, steer: f32, track: &Track) -> f32 {
         let speed_before = self.speed;
         let angle_before = self.angle;
         let boosting = self.nitro_timer > 0.0;
@@ -1245,6 +1319,7 @@ impl Car {
         self.angle += self.spin * dt;
         self.spin *= (-4.0 * dt).exp();
         self.set_velocity(v);
+        let mut drifting = 0.0;
         if !self.air {
             // Tyres scrub off sideways motion, up to their grip: past it the car slides, and a
             // sliding tyre grips less, so a slide holds until the car straightens up.
@@ -1252,7 +1327,25 @@ impl Car {
             if self.knock.length() > limit * dt {
                 limit *= crate::tuning::slide_grip();
             }
+            // Drifting: sliding fast at a good angle, but not spun round. Slip is the angle from
+            // the way the car points to the way it moves.
+            let fwd = vec2(self.angle.cos(), self.angle.sin());
+            let side = vec2(-fwd.y, fwd.x);
+            let slip = self.knock.dot(side).atan2(self.speed.max(1.0));
+            let drift = self.speed > crate::tuning::drift_min_speed()
+                && slip.abs() > crate::tuning::drift_min_angle()
+                && slip.abs() < crate::tuning::drift_max_angle();
+            let power = throttle.clamp(0.0, 1.0);
+            if drift {
+                // On the power the rear wheels spin and keep the tail out; lifting off lets them
+                // bite again and the car straightens up.
+                limit *= 1.0 - (1.0 - crate::tuning::drift_grip()) * power;
+            }
+            let v_before = self.velocity();
             self.knock = shrink(self.knock, limit * dt);
+            if drift {
+                drifting = self.drift_step(dt, slip, power, v_before);
+            }
         }
         self.pos += self.velocity() * dt;
         if self.speed >= 0.0 {
@@ -1441,6 +1534,35 @@ impl Car {
                 self.next_wp = (self.next_wp + 1) % n;
             }
         }
+        drifting
+    }
+
+    /// What a drift does once the tyres have scrubbed this step's slide: carries speed, swings
+    /// a loose tail and charges the nitro, each as well as the car's setup allows
+    /// (`Mods::drift_quality`). `slip` is the slide angle, `power` the throttle and `v_before`
+    /// the velocity before the scrub. Returns how hard the car is drifting (0..1).
+    fn drift_step(&mut self, dt: f32, slip: f32, power: f32, v_before: Vec2) -> f32 {
+        let q = self.mods.drift_quality();
+        // A well set-up car turns the slide into drive instead of scrubbing it off: its
+        // momentum swings round to the nose with little loss (never more than it had).
+        let lat = self.knock.length();
+        let keep = (v_before.length_squared() - lat * lat).max(0.0).sqrt();
+        let carry = crate::tuning::drift_carry() * (0.3 + 0.7 * q) * power;
+        if keep > self.speed {
+            self.speed += (keep - self.speed) * carry;
+        }
+        // A loose tail keeps swinging out on the power; the driver holds the angle with
+        // opposite lock or by easing off.
+        let loose = self.mods.loose.max(0.0);
+        self.angle -= slip * crate::tuning::drift_yaw() * loose * power * dt;
+        // A good drift charges the nitro, more for a big, fast, well-held slide.
+        let angle = (slip.abs() / 0.5).min(1.0);
+        let pace = (self.speed / self.top_speed()).min(1.0);
+        let gain = crate::tuning::drift_nitro() * (0.15 + 0.85 * q) * angle * pace * power * dt;
+        let gain = gain.min((self.nitro_capacity() - self.nitro_fuel).max(0.0));
+        self.nitro_fuel += gain;
+        self.drift_gain += gain;
+        angle
     }
 
     /// True once the car has been driving the wrong way for a moment (show a warning).
@@ -3008,7 +3130,7 @@ mod tests {
 
     #[test]
     fn stock_stats_sit_in_the_middle() {
-        assert_eq!(Mods::default().stats(), [0.5; 7]);
+        assert_eq!(Mods::default().stats()[..7], [0.5; 7]);
         let mut t = Tune::default();
         t.buy(4, 2); // roll cage: tougher, slower to accelerate
         let s = t.mods().stats();
@@ -3061,6 +3183,92 @@ mod tests {
         assert!(at(5, 2).turn > 1.0 && at(5, 2).grip < 1.0);
         // Locked differential: traction up, turning down.
         assert!(at(6, 2).traction > 0.0 && at(6, 2).turn < 1.0);
+    }
+
+    /// A tune with the drift dials (brake bias, differential) turned `steps` towards loose.
+    fn drift_tune(steps: i32) -> Tune {
+        let mut t = Tune::default();
+        t.turn_dial(5, steps);
+        t.turn_dial(6, steps);
+        t
+    }
+
+    #[test]
+    fn drift_setup_has_a_sweet_spot() {
+        let stock = Tune::default().mods().drift_quality();
+        let sweet = drift_tune(3).mods().drift_quality();
+        assert!(stock < 0.1, "a stock car hardly drifts ({stock})");
+        assert!(sweet > 0.9, "rear bias and a locked diff drift well ({sweet})");
+        // Everything turned loose on a muscle car is past the sweet spot: it spins instead.
+        let mut wild = drift_tune(3);
+        wild.turn_dial(1, -3);
+        wild.turn_dial(2, 3);
+        wild.turn_dial(3, 3);
+        let wild = wild.mods_for(4);
+        assert!(wild.loose > DRIFT_SWEET && wild.drift_quality() < sweet);
+        // The shop shows it as its own bar.
+        assert_eq!(drift_tune(3).mods().stats()[7], sweet);
+    }
+
+    #[test]
+    fn a_tuned_car_carries_speed_and_earns_nitro_in_a_drift() {
+        // The same slide, scrubbed down to the same sideways speed, on a stock and a tuned car.
+        let run = |t: Tune| {
+            let mut c = car_at(Vec2::ZERO, 0.0);
+            t.apply(&mut c);
+            c.nitro_fuel = 0.0;
+            c.speed = 150.0;
+            c.knock = vec2(0.0, 30.0);
+            let before = vec2(150.0, 70.0);
+            let slip = 70.0f32.atan2(150.0);
+            let hard = c.drift_step(0.1, slip, 1.0, before);
+            (c.speed, c.nitro_fuel, hard)
+        };
+        let (stock_v, stock_n, stock_d) = run(Tune::default());
+        let (tuned_v, tuned_n, tuned_d) = run(drift_tune(3));
+        assert!(stock_v > 150.0 && tuned_v > stock_v, "{stock_v} {tuned_v}");
+        // Never faster than the slide's own momentum.
+        assert!(tuned_v <= vec2(150.0, 70.0).length());
+        assert!(tuned_n > 2.0 * stock_n && stock_n > 0.0);
+        assert!(stock_d > 0.0 && stock_d == tuned_d);
+        // Off the throttle there is no carry and no nitro.
+        let mut c = car_at(Vec2::ZERO, 0.0);
+        drift_tune(3).apply(&mut c);
+        c.nitro_fuel = 0.0;
+        c.speed = 150.0;
+        c.drift_step(0.1, 0.4, 0.0, vec2(150.0, 70.0));
+        assert_eq!((c.speed, c.nitro_fuel), (150.0, 0.0));
+    }
+
+    #[test]
+    fn a_brake_stab_while_steering_flicks_the_tail_out() {
+        let mut c = car_at(Vec2::ZERO, 0.0);
+        c.speed = 180.0;
+        c.flick(1.0);
+        assert_eq!(c.spin, 0.0, "no brake, no flick");
+        c.handbrake = true;
+        c.flick(1.0);
+        let kick = c.spin;
+        assert!(kick > 0.0, "swings into the turn");
+        c.flick(1.0);
+        assert_eq!(c.spin, kick, "holding the brake does not flick again");
+        // Too slow, or not steering: just a brake.
+        let mut slow = car_at(Vec2::ZERO, 0.0);
+        slow.speed = 40.0;
+        slow.handbrake = true;
+        slow.flick(-1.0);
+        let mut straight = car_at(Vec2::ZERO, 0.0);
+        straight.speed = 180.0;
+        straight.handbrake = true;
+        straight.flick(0.0);
+        assert_eq!((slow.spin, straight.spin), (0.0, 0.0));
+        // A loose car swings further.
+        let mut loose = car_at(Vec2::ZERO, 0.0);
+        drift_tune(3).apply(&mut loose);
+        loose.speed = 180.0;
+        loose.handbrake = true;
+        loose.flick(-1.0);
+        assert!(-loose.spin > kick);
     }
 
     #[test]

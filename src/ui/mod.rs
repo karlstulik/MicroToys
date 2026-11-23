@@ -606,7 +606,8 @@ mod tests {
         for o in 0..OPTIONS {
             let c = option_pos(o) + Vec2::new(OPTION_CARD.0, CONTENT_H) / 2.0;
             assert_eq!(shop_hit(c, 0, 3), Some(ShopHit::Option(o)));
-            assert_eq!(shop_hit(c, 1, 3), None, "hidden on the tuning tab");
+            // (the tuning tab's dials may sit where the cards were; the card itself never hits)
+            assert_ne!(shop_hit(c, 1, 3), Some(ShopHit::Option(o)), "hidden on the tuning tab");
         }
         for d in 0..DIALS {
             let y = dial_y(d) + DIAL_Y.2 / 2.0;

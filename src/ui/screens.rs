@@ -823,6 +823,22 @@ impl Game {
                         ));
                     }
                 }
+                // A drift held for a moment: how much nitro it has earned so far.
+                if !split && !player.wrong_way() && player.drift_t > 0.4 && player.drift > 0.2 {
+                    let share = player.drift_gain / player.nitro_capacity().max(0.01);
+                    let glow = 0.6 + 0.4 * player.drift.min(1.0);
+                    for (dy, col) in [
+                        (2.0, Color::new(0.0, 0.0, 0.0, 0.8)),
+                        (0.0, Color::new(1.0, 0.55 * glow + 0.25, 0.15, 1.0)),
+                    ] {
+                        out.push(Hud::CenterAt {
+                            s: format!("DRIFT  +{:.0}% nitro", 100.0 * share),
+                            y: 200.0 + dy,
+                            size: 34.0,
+                            col,
+                        });
+                    }
+                }
                 if !split && player.wrong_way() && (player.wrong_way_t * 3.0) as i32 % 3 != 2 {
                     for (dy, col) in [
                         (3.0, Color::new(0.0, 0.0, 0.0, 0.9)),
@@ -1856,7 +1872,7 @@ impl Game {
             12.0,
         ));
         for (i, name) in STAT_NAMES.iter().enumerate() {
-            let y = PREVIEW.0 + 6.0 + 28.0 * i as f32;
+            let y = PREVIEW.0 + 6.0 + 24.0 * i as f32;
             out.push(label(14.0, y - 3.0, 122.0, 24.0, -1, name, 16.0, LIGHTGRAY));
             out.push(boxed(
                 bx,

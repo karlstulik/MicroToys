@@ -1662,7 +1662,10 @@ mod tests {
             for i in 0..n {
                 let j = (i + 1) % n;
                 let slope = (r.h[j] - r.h[i]).abs() / r.pos[i].distance(r.pos[j]).max(1.0);
-                assert!(slope < 0.45, "seed {seed}: slope {slope} at sample {i}");
+                // A bridge approach is a designed smooth curve whose steepest point is a little
+                // over the road's limit (`bridge_slope` is its average gradient).
+                let max = if r.lift[i] > 0.0 || r.lift[j] > 0.0 { 0.5 } else { 0.45 };
+                assert!(slope < max, "seed {seed}: slope {slope} at sample {i}");
             }
         }
         assert!(checked > 0);
@@ -1715,12 +1718,15 @@ mod tests {
                     "seed {seed}: deck passes over more than one road"
                 );
             }
-            // The deck is level and the ramps are not steeper than the road elsewhere.
-            let top = r.lift.iter().copied().fold(0.0, f32::max);
-            assert!(
-                (top - bridge_h()).abs() < 0.01,
-                "seed {seed}: deck {top} high"
-            );
+            // The deck is level and the ramps are not steeper than the road elsewhere. (An
+            // approach's lift also makes up the ground it climbs from, so it may top the deck's.)
+            for &i in &deck {
+                assert!(
+                    (r.lift[i] - bridge_h()).abs() < 0.01,
+                    "seed {seed}: deck {} high",
+                    r.lift[i]
+                );
+            }
             for i in 0..n {
                 let j = (i + 1) % n;
                 assert!(

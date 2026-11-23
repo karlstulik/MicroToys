@@ -827,7 +827,8 @@ mod tests {
         assert_eq!(weekday(0), 0, "1 Mar 2027 is a Monday");
         assert_eq!(date(31), (2027, 4, 1));
         assert_eq!(date(306), (2028, 1, 1));
-        assert_eq!(date(306 + 31 + 28), (2028, 3, 1), "2028 is a leap year");
+        assert_eq!(date(306 + 31 + 28), (2028, 2, 29), "2028 is a leap year");
+        assert_eq!(date(306 + 31 + 29), (2028, 3, 1));
         assert_eq!(date_text(0), "Mon 1 Mar 2027");
     }
 

@@ -232,7 +232,7 @@ tunables! {
     gen_roll_margin, "Rolling stretch margin (samples)", "Map generator/Jumps/Rolling", 6.0, 0.0, 20.0, true;
     gen_roll_wave_min, "Gap between mounds, least (samples)", "Map generator/Jumps/Rolling", 14.0, 4.0, 60.0, true;
     gen_roll_wave_max, "Gap between mounds, most (samples)", "Map generator/Jumps/Rolling", 24.0, 4.0, 60.0, true;
-    gen_lump_straight, "Lump road straightness (1 = dead straight)", "Map generator/Jumps/Mounds", 0.75, 0.8, 1.0, true;
+    gen_lump_straight, "Lump road straightness (1 = dead straight)", "Map generator/Jumps/Mounds", 0.75, 0.5, 1.0, true;
     gen_lump_horizontal, "Lump road direction (1 = dead horizontal)", "Map generator/Jumps/Mounds", 0.75, 0.0, 1.0, true;
     gen_lump_stride, "Lump straight length (samples per step)", "Map generator/Jumps/Mounds", 2.0, 1.0, 4.0, true;
     gen_lump_apart_dirt, "Chain start spacing on dirt (x lump spacing)", "Map generator/Jumps/Mounds", 1.0, 0.0, 4.0, true;
@@ -276,6 +276,14 @@ tunables! {
     wall_bounce, "Wall bounce", "Car", 0.3, 0.0, 1.0, false;
     wall_drag, "Wall scrape drag", "Car", 0.15, 0.0, 1.0, false;
     takeoff_min_vz, "Min rise to take off", "Car", 30.0, 0.0, 120.0, false;
+    drift_min_speed, "Slowest drift", "Car/Drift", 90.0, 20.0, 250.0, false;
+    drift_min_angle, "Smallest drift angle", "Car/Drift", 0.12, 0.02, 0.6, false;
+    drift_max_angle, "Spin-out angle", "Car/Drift", 1.1, 0.5, 1.6, false;
+    drift_grip, "Grip share on the power", "Car/Drift", 0.5, 0.1, 1.0, false;
+    drift_carry, "Speed carried through a drift", "Car/Drift", 0.6, 0.0, 1.0, false;
+    drift_yaw, "Tail swing of a loose car", "Car/Drift", 4.0, 0.0, 12.0, false;
+    drift_flick, "Brake flick swing", "Car/Drift", 1.6, 0.0, 3.0, false;
+    drift_nitro, "Nitro earned drifting", "Car/Drift", 0.35, 0.0, 2.0, false;
 }
 
 /// One-line explanation of the value `name` (shown by the feature bench window).
@@ -304,6 +312,14 @@ pub fn help(name: &str) -> &'static str {
         "slide_grip" => "Share of its grip the tyres keep once they are sliding.",
         "slide_turn" => "How much faster the wheel swings the nose round on slippery ground.",
         "reverse_max" => "Top speed when backing up (px/s).",
+        "drift_min_speed" => "Below this speed (px/s) a slide is just a skid, not a drift.",
+        "drift_min_angle" => "Angle (rad) between where the car points and where it goes before a slide counts as a drift.",
+        "drift_max_angle" => "Past this slide angle (rad) the car has spun: no drift help until it straightens up.",
+        "drift_grip" => "Share of their sideways grip the tyres keep in a drift with the throttle down (lifting off restores it).",
+        "drift_carry" => "How much of the speed a drift would scrub off is swung round to the nose instead (scaled by the drift setup).",
+        "drift_yaw" => "How hard a loose car's tail keeps swinging out on the power, per unit of looseness (rad/s per rad of slide).",
+        "drift_flick" => "Spin (rad/s) a fresh stab of the brake while steering gives the car, to start a drift.",
+        "drift_nitro" => "Seconds of nitro a full-angle, top-speed, perfectly set-up drift earns per second.",
         "wall_bounce" => "Share of the speed into a wall that comes back out of it.",
         "wall_drag" => "Share of the speed into a wall that is also lost scraping along it.",
         "crest_height" => "How tall the road-ramp crests are (1 = usual).",

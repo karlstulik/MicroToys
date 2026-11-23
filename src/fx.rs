@@ -1143,7 +1143,7 @@ impl Fx {
             }
 
             // How hard the tyres are working: sliding round corners, or pulling away.
-            let slide = (car.steer.abs() * car.speed / 200.0).clamp(0.0, 1.0);
+            let slide = (car.steer.abs() * car.speed / 200.0).clamp(0.0, 1.0).max(car.drift);
             let boost = if car.boosting { 0.5 } else { 0.0 };
             let off_road = if track.on_track(car.pos) { 0.0 } else { 0.4 };
             let work = (slide + boost + off_road).min(1.0);
@@ -1387,7 +1387,14 @@ impl Fx {
             // How much and what kind depends on how dry it is: dry ground rolls up big, slow,
             // lingering clouds with streaming plumes; damp ground only short, heavy specks.
             let dry = dryness(track, car.pos, surf);
-            let rate = 45.0 * (car.speed / 230.0) * if loose { 0.6 + work } else { work * 0.15 };
+            // (a drift on tarmac lays down a proper cloud of tyre smoke)
+            let rate = 45.0
+                * (car.speed / 230.0)
+                * if loose {
+                    0.6 + work
+                } else {
+                    work * 0.15 + 0.6 * car.drift
+                };
             let rate = rate * (0.35 + 1.1 * dry);
             let n = rate * dt;
             let count = n.floor() as usize + (rand::gen_range(0.0, 1.0) < n.fract()) as usize;

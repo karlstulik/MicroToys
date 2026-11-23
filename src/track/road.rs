@@ -868,6 +868,10 @@ pub(super) fn build_road(
     };
     // A circuit that is all tar only ever rolls gently: a lower slope limit and a longer smooth.
     let all_tar = parts.iter().all(|p| p.surface.is_paved());
+    // How far along the road over the crossing it is held level. On tar a bridge's whole
+    // approach is: it climbs from the crossing's own level, never from a dip or a rise in the
+    // ground that would steepen it.
+    let flat_over = if all_tar && kind == Cross::Bridge { reach } else { flat_to } + 16.0;
     let slope = if all_tar { 0.12 } else { 0.27 };
     for _ in 0..80 {
         for i in 0..n {
@@ -888,7 +892,7 @@ pub(super) fn build_road(
     if let (true, Some(x), Some((ia, ib))) = (all_tar, cross, hubs) {
         let floor = 0.5 * (h[ia] + h[ib]);
         for &i in &over {
-            if (pos[i].x - x.x).abs() < flat_to + 16.0 {
+            if (pos[i].x - x.x).abs() < flat_over {
                 h[i] = floor;
             }
         }
@@ -899,7 +903,7 @@ pub(super) fn build_road(
         // rest of the lap into it (the zone itself stays pinned) so tar never has a sudden dip.
         let mut pinned = vec![false; n];
         for &i in &over {
-            pinned[i] = (pos[i].x - x.x).abs() < flat_to + 16.0;
+            pinned[i] = (pos[i].x - x.x).abs() < flat_over;
         }
         for &i in &under {
             pinned[i] = true;
@@ -919,22 +923,53 @@ pub(super) fn build_road(
     //     hidden behind its own near barrier. Wherever a step along the road moves backwards
     //     (or forwards) it may not drop (or climb); sideways steps are free. The two ends of a
     //     step that breaks this are pulled level, repeatedly, until none are left.
+    //     Tarmac is also kept from climbing or dropping steeply (`TAR_SLOPE`): the levelling can
+    //     otherwise leave a stair of flat bits and sharp steps on it. Both rules only ever pull
+    //     a step's ends towards each other, so they never fight.
+    //     The flat roads at the crossing (`pinned_x`) stay put: the road next to them gives way.
+    const TAR_SLOPE: f32 = 0.4;
+    let mut pinned_x = vec![false; n];
+    if let Some(x) = cross {
+        for &i in &over {
+            pinned_x[i] = (pos[i].x - x.x).abs() < flat_over;
+        }
+        for &i in &under {
+            pinned_x[i] = true;
+        }
+    }
+    let paved = |k: usize| parts[part[k]].surface.is_paved();
     let level_back = |h: &mut Vec<f32>| {
-        for _ in 0..400 {
+        // (a slope cap spreads a steep climb along the road slowly, so allow plenty of passes)
+        for _ in 0..3000 {
             let mut worst = 0.0f32;
             for i in 0..n {
                 let j = (i + 1) % n;
                 let d = pos[j] - pos[i];
-                let back = -d.y / d.length().max(1e-4); // >0 heading to the back, <0 to the front
-                if back.abs() < 0.2 {
-                    continue;
-                }
+                let len = d.length().max(1e-4);
+                let back = -d.y / len; // >0 heading to the back, <0 to the front
                 let rise = h[j] - h[i];
-                if rise * back < 0.0 {
-                    h[i] += rise * 0.5;
-                    h[j] -= rise * 0.5;
-                    worst = worst.max(rise.abs());
-                }
+                let (pull, share) = if back.abs() >= 0.2 && rise * back < 0.0 {
+                    (rise, 0.5)
+                } else if paved(i)
+                    && paved(j)
+                    && !(pinned_x[i] && pinned_x[j])
+                    && rise.abs() > TAR_SLOPE * len
+                {
+                    // (all of the pull goes to the free end when the other is pinned)
+                    let share = if pinned_x[i] {
+                        0.0
+                    } else if pinned_x[j] {
+                        1.0
+                    } else {
+                        0.5
+                    };
+                    (rise - rise.signum() * TAR_SLOPE * len, share)
+                } else {
+                    continue;
+                };
+                h[i] += pull * share;
+                h[j] -= pull * (1.0 - share);
+                worst = worst.max(pull.abs());
             }
             if worst < 0.01 {
                 break;
@@ -945,15 +980,6 @@ pub(super) fn build_road(
     // Levelling leaves sharp kinks (steep dips) where a corner turns from heading backwards to
     // sideways. Spread them over a long stretch of road: smooth, then re-level, a few times, so
     // the road eases into and out of every dip. The crossing roads stay pinned.
-    let mut pinned_x = vec![false; n];
-    if let Some(x) = cross {
-        for &i in &over {
-            pinned_x[i] = (pos[i].x - x.x).abs() < flat_to + 16.0;
-        }
-        for &i in &under {
-            pinned_x[i] = true;
-        }
-    }
     for _ in 0..4 {
         for _ in 0..40 {
             let old = h.clone();
@@ -1558,6 +1584,15 @@ pub(super) fn build_road(
             if !paved || tarmac_puddles >= damp(crate::tuning::count(crate::tuning::gen_puddle_tarmac())) {
                 continue;
             }
+            // The pool's stretch of road is flattened, so on a climb the slope either side
+            // would steepen into a step: tarmac puddles only lie where the road is nearly level.
+            let sloped = (-9i32..=9).any(|k| {
+                let idx = (i as i32 + k).rem_euclid(n as i32) as usize;
+                k != 0 && (h[idx] - h[i]).abs() > 0.12 * STEP * k.unsigned_abs() as f32
+            });
+            if sloped {
+                continue;
+            }
         }
         // Puddles may lie among the mounds (they settle into the hollows later), but never
         // start out on top of one.
@@ -1844,12 +1879,22 @@ pub(super) fn build_road(
             let amp = crate::tuning::between(crate::tuning::gen_roll_amp_min(), crate::tuning::gen_roll_amp_max())
                 * if dirt { crate::tuning::gen_roll_dirt_scale() / 100.0 } else { 1.0 }
                 * crate::tuning::rolling_height();
+            // Tarmac only rolls gently: a mound's steepest bit stays a mild slope (for a wave of
+            // `wave` samples it is `amp * PI / (wave * STEP)`), so tar never gets a sudden step.
+            let amp = if parts[part[i]].surface.is_paved() {
+                amp.min(0.25 * wave as f32 * STEP / std::f32::consts::PI)
+            } else {
+                amp
+            };
             let len = mounds * wave;
             let ok = (0..=len + 2 * margin).all(|j| {
                 let k = (i + n + j - margin) % n;
                 part[k] != 0
                     && (on_tarmac || unpaved(k))
                     && !rolling[k]
+                    // (on tarmac only where the road is nearly level, so the mounds do not
+                    // stack on its own climb)
+                    && (unpaved(k) || (h[(k + 1) % n] - h[k]).abs() < 0.1 * STEP)
                     && !by_crossing(k)
                     && !gap[k]
                     && lift[k] == 0.0
@@ -1942,6 +1987,9 @@ pub(super) fn build_road(
                 let k = (i + n + j - margin) % n;
                 part[k] != 0
                     && (on_tarmac || unpaved(k))
+                    // (on tarmac only where the road is nearly level, or the crest would stack
+                    // on the road's own climb into a step)
+                    && (unpaved(k) || (h[(k + 1) % n] - h[k]).abs() < 0.1 * STEP)
                     && !near_rolling[k]
                     && !by_crossing(k)
                     && !gap[k]
