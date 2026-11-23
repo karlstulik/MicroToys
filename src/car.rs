@@ -236,13 +236,13 @@ impl Mods {
         // fills it.
         let at = |v: f32| (0.5 + v).clamp(0.0, 1.0);
         [
-            at((self.accel - 1.0) / 0.6),
-            at((self.top - 1.0) / 0.35),
-            at((self.grip - 1.0) / 1.0),
-            at((self.turn - 1.0) / 0.45),
-            at(self.armor / 8.0),
-            at((self.susp + self.traction) / 12.0),
-            at((self.nitro * (1.0 + 0.15 * self.boost) - 1.0) / 1.6),
+            at((self.accel - 1.0) / 0.9),
+            at((self.top - 1.0) / 0.5),
+            at((self.grip - 1.0) / 1.5),
+            at((self.turn - 1.0) / 0.6),
+            at(self.armor / 10.0),
+            at((self.susp + self.traction) / 16.0),
+            at((self.nitro * (1.0 + 0.15 * self.boost) - 1.0) / 2.4),
         ]
     }
 }
@@ -319,73 +319,74 @@ impl Tune {
     /// Everything the fitted parts and dial settings do to the car's performance.
     pub fn mods(&self) -> Mods {
         let mut m = Mods::default();
-        // Every bought part is a clear step up in what it is for, with a smaller cost elsewhere,
-        // so a car that has been to the shop feels (and races) quicker than a stock one.
+        // Stock parts are the weak baseline. Every bought part is a big step up in what it is for
+        // (much larger than a dial step), with a smaller cost elsewhere, so a car that has been to
+        // the shop is clearly quicker than a stock one and tuning only fine-trims the result.
         match self.fitted[0] {
             1 => {
-                m.top *= 1.15;
-                m.accel *= 0.97;
+                m.top *= 1.30;
+                m.accel *= 0.95;
             }
             2 => {
-                m.accel *= 1.22;
-                m.top *= 1.10;
-                m.nitro *= 0.75;
+                m.accel *= 1.45;
+                m.top *= 1.22;
+                m.nitro *= 0.7;
             }
             _ => {}
         }
         match self.fitted[1] {
             1 => {
-                m.traction += 4.0;
-                m.grip *= 0.95;
+                m.traction += 7.0;
+                m.grip *= 0.93;
             }
             2 => {
-                m.grip *= 1.30;
-                m.turn *= 1.06;
-                m.traction -= 2.0;
+                m.grip *= 1.50;
+                m.turn *= 1.10;
+                m.traction -= 3.0;
             }
             _ => {}
         }
         match self.fitted[2] {
             1 => {
-                m.susp += 4.0;
-                m.turn *= 0.97;
+                m.susp += 7.0;
+                m.turn *= 0.96;
             }
             2 => {
-                m.turn *= 1.10;
-                m.grip *= 1.05;
+                m.turn *= 1.18;
+                m.grip *= 1.10;
                 m.susp -= 2.0;
             }
             _ => {}
         }
         match self.fitted[3] {
             1 => {
-                m.grip *= 1.15;
-                m.top *= 0.98;
+                m.grip *= 1.28;
+                m.top *= 0.97;
             }
             2 => {
-                m.grip *= 1.30;
-                m.turn *= 1.06;
-                m.top *= 0.95;
+                m.grip *= 1.55;
+                m.turn *= 1.10;
+                m.top *= 0.92;
             }
             _ => {}
         }
         match self.fitted[4] {
             1 => {
-                m.accel *= 1.18;
-                m.top *= 1.02;
-                m.armor -= 2.0;
+                m.accel *= 1.32;
+                m.top *= 1.04;
+                m.armor -= 3.0;
             }
             2 => {
-                m.armor += 4.0;
-                m.accel *= 0.95;
+                m.armor += 6.0;
+                m.accel *= 0.92;
             }
             _ => {}
         }
         match self.fitted[5] {
-            1 => m.nitro *= 1.8,
+            1 => m.nitro *= 2.4,
             2 => {
-                m.boost += 5.0;
-                m.nitro *= 0.85;
+                m.boost += 8.0;
+                m.nitro *= 0.8;
             }
             _ => {}
         }
