@@ -231,30 +231,53 @@ pub const MENU_Y: (f32, f32) = (440.0, 60.0); // first baseline, pitch
 pub const MENU_SIZE: f32 = 44.0;
 
 /// First baseline, pitch and text size for a menu of `n` entries: long lists (the key bindings)
-/// are packed tighter to fit the screen.
+/// are packed tighter to fit the screen, and a lone entry (Help's Back) sits under the page's text.
 pub fn menu_layout(n: usize) -> (f32, f32, f32) {
     if n > 6 {
         (420.0, 40.0, 30.0)
+    } else if n == 1 {
+        (720.0, MENU_Y.1, MENU_SIZE)
     } else {
         (MENU_Y.0, MENU_Y.1, MENU_SIZE)
     }
 }
 
+/// The button of menu entry `i` of `n`: top, width and height (centred across the window). It
+/// fills its row of the `menu_layout` less a small gap, so the pointer is always on one entry.
+pub fn menu_button(i: usize, n: usize) -> (f32, f32, f32) {
+    let (y0, pitch, size) = menu_layout(n);
+    let h = pitch - if n > 6 { 6.0 } else { 10.0 };
+    let w = if n > 6 { 560.0 } else { 480.0 };
+    // Centre the button on the text's band (baseline - 0.8 size .. baseline + 0.3 size).
+    let mid = y0 + pitch * i as f32 - size * 0.25;
+    (mid - h / 2.0, w, h)
+}
+
 /// Which of the `n` menu entries is under the point, if any.
 pub fn menu_hit(p: Vec2, n: usize) -> Option<usize> {
-    let (y0, pitch, size) = menu_layout(n);
     (0..n).find(|&i| {
-        let y = y0 + pitch * i as f32;
-        p.y >= y - size * 0.8 && p.y <= y + size * 0.3 && (p.x - UI_W / 2.0).abs() < 300.0
+        let (y, w, h) = menu_button(i, n);
+        in_centered_rect(p, y, w, h)
     })
+}
+
+/// The button of pause menu entry `i`: top, width and height (centred across the window).
+pub fn pause_button(i: usize) -> (f32, f32, f32) {
+    let (y, size) = PAUSE_ITEMS[i];
+    let h = 46.0;
+    (y - size * 0.25 - h / 2.0, 420.0, h)
 }
 
 /// Which pause menu entry is under the point, if any.
 pub fn pause_hit(p: Vec2) -> Option<usize> {
-    PAUSE_ITEMS.iter().position(|&(y, size)| {
-        p.y >= y - size * 0.8 && p.y <= y + size * 0.3 && (p.x - UI_W / 2.0).abs() < 260.0
+    (0..PAUSE_ITEMS.len()).find(|&i| {
+        let (y, w, h) = pause_button(i);
+        in_centered_rect(p, y, w, h)
     })
 }
+
+/// Top of the Continue button on the cup results screen.
+pub const CUP_BTN_Y: f32 = 640.0;
 
 pub const MENU_ITEMS: [&str; 6] = [
     "Quick Play",
@@ -471,10 +494,6 @@ pub fn dlg_hit(p: Vec2) -> Option<DlgHit> {
     }
 }
 
-/// TESTING: show the Skip Race button (and the K key) in career races. Set to false to remove it.
-pub const SKIP_RACE: bool = true;
-/// Testing aid: the Skip Race button during a career race (top y, width, height; centred).
-pub const SKIP_BTN: (f32, f32, f32) = (56.0, 200.0, 44.0);
 pub const DIFFICULTIES: [&str; 3] = ["Easy", "Normal", "Hard"];
 /// Options > Graphics: how far (pixels of driving, per car) tyre tracks stay on the road. Lower
 /// is cheaper to draw on slower computers. Adjusted in steps of `TRACK_DIST_STEP`.
@@ -519,11 +538,6 @@ pub enum Hud {
         y: f32,
         size: f32,
         col: Color,
-    },
-    /// Text centred across the window at a fixed height.
-    Center {
-        s: String,
-        size: f32,
     },
     /// A big filled button centred horizontally, top at `y`. Brighter with a white border when selected.
     Button {

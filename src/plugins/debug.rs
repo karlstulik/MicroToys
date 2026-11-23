@@ -50,7 +50,7 @@ fn shot(mut commands: Commands, cfg: Res<Shot>, mut frame: Local<u32>) {
     }
 }
 
-/// Debug start-ups: MICROTOYS_START=career|split|multiplayer|menu|controls|graphics|help|shop|race|results|cupresults jumps straight to
+/// Debug start-ups: MICROTOYS_START=career|calendar|event|split|title|main|multiplayer|menu|controls|graphics|help|shop|race|results|cupresults jumps straight to
 /// that screen, MICROTOYS_BUY=i replays the purchase animation in the shop, and MICROTOYS_LEVEL=n
 /// gives the player's car every upgrade at level n.
 pub fn apply_debug_start(game: &mut Game) {
@@ -60,6 +60,16 @@ pub fn apply_debug_start(game: &mut Game) {
     }
     match env("MICROTOYS_START").as_deref() {
         Some("career") => game.new_career(),
+        // The career dashboard with the calendar, or the first listed event's dialog, open.
+        Some("calendar") => {
+            game.new_career();
+            game.cal_open = true;
+        }
+        Some("event") => {
+            game.new_career();
+            let tier = game.player_tier();
+            game.ev_dialog = game.career.sorted_events(tier).first().copied();
+        }
         Some("split") => {
             game.new_split();
             if env("MICROTOYS_AUTO").is_some() {
@@ -85,6 +95,10 @@ pub fn apply_debug_start(game: &mut Game) {
             game.menu_open = true;
             game.page = Page::Graphics;
             game.menu = Some(0);
+        }
+        Some("main") => {
+            game.menu_open = true;
+            game.page = Page::Main;
         }
         Some("menu") => {
             game.menu_open = true;
@@ -130,6 +144,7 @@ pub fn apply_debug_start(game: &mut Game) {
             game.career.race = 1;
             game.career.points = [16, 12, 6, 3];
             game.cars[0].place = Some(2);
+            game.race_order = vec![1, 0, 2, 3];
             game.last_prize = 600;
             game.state = State::Results;
             if env("MICROTOYS_START").as_deref() == Some("cupresults") {
@@ -138,6 +153,12 @@ pub fn apply_debug_start(game: &mut Game) {
             }
         }
         _ => {}
+    }
+    // The menu screens (and `title`, the press-any-key screen) start without the icon splash.
+    if let Some("main" | "menu" | "help" | "controls" | "graphics" | "multiplayer" | "title") =
+        env("MICROTOYS_START").as_deref()
+    {
+        game.splash = false;
     }
     // Debug: MICROTOYS_DIRT=0..1 covers the player's car in mud.
     if let Some(d) = env("MICROTOYS_DIRT").and_then(|s| s.parse::<f32>().ok()) {

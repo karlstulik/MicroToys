@@ -152,7 +152,7 @@ pub fn hud(
                         TextFont {
                             // Long labels shrink to fit inside the button.
                             font_size: (h * 0.55)
-                                .min((w - 40.0) / (label.chars().count().max(1) as f32 * 0.55))
+                                .min((w - 28.0) / (label.chars().count().max(1) as f32 * 0.6))
                                 .into(),
                             ..default()
                         },
@@ -238,6 +238,9 @@ pub fn hud(
                 lines,
             } => {
                 let (bcol, bw) = border.unwrap_or((fill, 0.0));
+                // A box gets an inner margin; plain text (no fill, no border) sits exactly in its
+                // cell, so columns of labels line up with what they were placed against.
+                let pad = if fill.a > 0.0 || bw > 0.0 { (8.0, 2.0) } else { (0.0, 0.0) };
                 layer += 1;
                 commands
                     .spawn((
@@ -257,7 +260,7 @@ pub fn hud(
                                 0 => AlignItems::Center,
                                 _ => AlignItems::FlexEnd,
                             },
-                            padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
+                            padding: UiRect::axes(Val::Px(pad.0), Val::Px(pad.1)),
                             border: UiRect::all(Val::Px(bw)),
                             border_radius: BorderRadius::all(Val::Px(radius)),
                             ..default()
@@ -424,38 +427,34 @@ pub fn hud(
                             },
                             BackgroundColor(Color::new(0.3, 0.6, 1.0, 0.75).bevy()),
                         ));
-                        for s in lines {
-                            u.spawn((
-                                Text::new(s),
-                                TextFont {
-                                    font_size: 20.0.into(),
-                                    ..default()
-                                },
-                                TextColor(WHITE.bevy()),
-                            ));
-                        }
+                        // Lap and place on a dark card the width of the dial, so they read over
+                        // any ground; the first line (the place) is the big one.
+                        u.spawn((
+                            Node {
+                                width: Val::Px(2.0 * r),
+                                flex_direction: FlexDirection::Column,
+                                align_items: AlignItems::Center,
+                                padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
+                                border: UiRect::all(Val::Px(2.0)),
+                                border_radius: BorderRadius::all(Val::Px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::new(0.06, 0.07, 0.10, 0.85).bevy()),
+                            BorderColor::all(Color::new(0.3, 0.32, 0.4, 1.0).bevy()),
+                        ))
+                        .with_children(|card| {
+                            for (k, s) in lines.into_iter().enumerate() {
+                                card.spawn((
+                                    Text::new(s),
+                                    TextFont {
+                                        font_size: (if k == 0 { 30.0 } else { 18.0 }).into(),
+                                        ..default()
+                                    },
+                                    TextColor(if k == 0 { YELLOW } else { WHITE }.bevy()),
+                                ));
+                            }
+                        });
                     });
-            }
-            Hud::Center { s, size } => {
-                commands
-                    .spawn((
-                        HudItem,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            width: Val::Percent(100.0),
-                            top: Val::Px(200.0 - size * 0.8),
-                            justify_content: JustifyContent::Center,
-                            ..default()
-                        },
-                    ))
-                    .with_child((
-                        Text::new(s),
-                        TextFont {
-                            font_size: size.into(),
-                            ..default()
-                        },
-                        TextColor(WHITE.bevy()),
-                    ));
             }
         }
     }

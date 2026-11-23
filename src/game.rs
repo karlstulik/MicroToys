@@ -1150,31 +1150,6 @@ impl Game {
         Some((e, if e.cup.is_some() { self.career.race } else { 0 }))
     }
 
-    /// Testing aid: finish the career race right now. Cars that have not finished get places by
-    /// strength plus some luck, then the normal end-of-race handling runs (points, prize, day).
-    fn skip_race(&mut self) {
-        let mut score: Vec<(usize, f32)> = (0..self.cars.len())
-            .filter(|&c| self.cars[c].place.is_none())
-            .map(|c| {
-                let base = if c == 0 {
-                    self.player_strength()
-                } else {
-                    self.field
-                        .get(c - 1)
-                        .and_then(|&d| self.drivers.list.get(d))
-                        .map_or(0.5, |d| d.overall_strength())
-                };
-                (c, base + (crate::gfx::rng::gen_range(0.0f32, 1.0) - 0.5) * 0.3)
-            })
-            .collect();
-        score.sort_by(|a, b| b.1.total_cmp(&a.1));
-        for (c, _) in score {
-            self.cars[c].place = Some(self.next_place);
-            self.next_place += 1;
-        }
-        self.race_after(false, false);
-    }
-
     /// Menu input plus the demo race. Returns true when the player chose Quit.
     pub fn update_menu(&mut self, sel: usize, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
         let n = self.menu_len();
@@ -1966,21 +1941,6 @@ impl Game {
             }
             return false;
         }
-        // TESTING: skip the career race with the button or K.
-        if SKIP_RACE
-            && self.mode == Mode::Career
-            && self.net.is_none()
-            && self.menu.is_none()
-            && matches!(self.state, State::Countdown(_) | State::Race)
-            && (keys.just_pressed(KeyCode::KeyK)
-                || (self.click
-                    && self.mouse.is_some_and(|p| {
-                        in_centered_rect(p, SKIP_BTN.0, SKIP_BTN.1, SKIP_BTN.2)
-                    })))
-        {
-            self.skip_race();
-            return false;
-        }
         match self.state {
             State::Countdown(t) => {
                 // The player can line up the camera before the start.
@@ -2040,7 +2000,7 @@ impl Game {
                 let clicked = self.click
                     && self
                         .mouse
-                        .is_some_and(|p| in_centered_rect(p, 560.0, NEXT_BTN.1, NEXT_BTN.2));
+                        .is_some_and(|p| in_centered_rect(p, CUP_BTN_Y, NEXT_BTN.1, NEXT_BTN.2));
                 if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) || clicked
                 {
                     self.state = State::CupSelect;

@@ -64,7 +64,9 @@ The map generator tuner's theme cards (`cargo tune -- mapgen`, Themes tab) use s
 
 | Type | Image |
 | --- | --- |
+| Title (press any key) | [screen-title.png](screen-title.png) |
 | Main menu | [screen-menu.png](screen-menu.png) |
+| Career menu (continue / new) | [screen-career-menu.png](screen-career-menu.png) |
 | Career / cup select | [screen-career.png](screen-career.png) |
 | Multiplayer menu | [screen-multiplayer.png](screen-multiplayer.png) |
 | Split screen race | [screen-split.png](screen-split.png) |

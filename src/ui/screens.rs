@@ -168,15 +168,13 @@ impl Game {
         } else {
             format!("${} - not enough cash", CAR_PRICES[k])
         };
-        let mut lines = vec![
-            (KIND_NAMES[k].to_uppercase(), 34.0, Color::new(0.45, 0.8, 1.0, 1.0)),
-            (action, 19.0, WHITE),
-        ];
+        let mut lines = vec![(KIND_NAMES[k].to_uppercase(), 34.0, Color::new(0.45, 0.8, 1.0, 1.0))];
+        // Long lines are broken to fit the box (about 42 characters at 18-19 px).
+        lines.extend(wrap(&action, 42).into_iter().map(|l| (l, 19.0, WHITE)));
         if self.career.fleet.is_empty() {
             lines.push(("You have no car yet - buy one to start".to_string(), 18.0, YELLOW));
-        }
-        if !self.dash_msg.is_empty() {
-            lines.push((self.dash_msg.clone(), 18.0, YELLOW));
+        } else if !self.dash_msg.is_empty() {
+            lines.extend(wrap(&self.dash_msg, 42).into_iter().map(|l| (l, 18.0, YELLOW)));
         }
         out.push(Hud::Rect {
             x: (UI_W - PREVIEW.1) / 2.0,
@@ -191,46 +189,41 @@ impl Game {
         });
     }
 
-    /// Cup standings table: one row per driver, best first, starting at baseline `y0`.
-    pub fn career_table(&self, out: &mut Vec<Hud>, y0: f32) {
-        let names = self.car_names();
-        let cols = self.car_colors();
-        for (row, &car) in self.career.order().iter().enumerate() {
-            let s = format!(
-                "{}.  {:<10} {:>3} pts",
-                row + 1,
-                names[car],
-                self.career.points[car]
-            );
-            out.push(Hud::CenterAt {
-                s,
-                y: y0 + 40.0 * row as f32,
-                size: 32.0,
-                col: cols[car],
-            });
-        }
+    /// Whether `car` is driven by a person on this machine (split screen has two).
+    fn is_player(&self, car: usize) -> bool {
+        car == 0 || (car == 1 && self.mode == Mode::Split)
     }
 
-    /// Results of the race just finished: one row per car in finishing order, left edge at `x`.
-    pub fn race_table(&self, out: &mut Vec<Hud>, x: f32, y0: f32) {
+    /// Cup standings table: one card per driver, best first, `w` wide at (`x`, `y`).
+    pub fn career_table(&self, out: &mut Vec<Hud>, x: f32, y: f32, w: f32) {
+        let names = self.car_names();
+        let cols = self.car_colors();
+        let rows: Vec<_> = self
+            .career
+            .order()
+            .iter()
+            .map(|&car| {
+                let pts = format!("{} pts", self.career.points[car]);
+                (names[car].to_string(), cols[car], pts, self.is_player(car))
+            })
+            .collect();
+        table(out, x, y, w, &rows);
+    }
+
+    /// Results of the race just finished: one card per car in finishing order, `w` wide at
+    /// (`x`, `y`).
+    pub fn race_table(&self, out: &mut Vec<Hud>, x: f32, y: f32, w: f32) {
         let names = self.car_names();
         let cols = self.car_colors();
         // Online, while others are still racing, only the cars that have finished are listed.
         let partial = self.mode == Mode::Online && !self.net_over;
-        let finished = self
+        let rows: Vec<_> = self
             .race_order
             .iter()
-            .filter(|&&c| !partial || self.cars[c].place.is_some());
-        for (row, &car) in finished.enumerate() {
-            let s = format!("{}.  {}", row + 1, names[car]);
-            out.push(Hud::Text {
-                s,
-                x,
-                y: y0 + 40.0 * row as f32,
-                size: 32.0,
-                col: cols[car],
-            });
-        }
+            .filter(|&&c| !partial || self.cars[c].place.is_some())
+            .map(|&car| (names[car].to_string(), cols[car], String::new(), self.is_player(car)))
+            .collect();
+        table(out, x, y, w, &rows);
     }
 
     /// The online lobby: everyone's car on a turntable, this player's car panel on the left (like
@@ -460,206 +453,150 @@ impl Game {
                 return out;
             }
             if !self.menu_open {
-                return out; // just the race until a key is pressed
+                // Title screen: the demo race, the name and a prompt.
+                title(&mut out, "MicroToys", 200.0, 110.0, YELLOW);
+                out.push(chip_center(UI_H - 120.0, "Press any key to start", 26.0, WHITE, YELLOW));
+                return out;
             }
-            out.push(Hud::Dim(0.75));
-            out.push(Hud::CenterAt {
-                s: "MicroToys".into(),
-                y: 280.0,
-                size: 110.0,
-                col: YELLOW,
-            });
+            out.push(Hud::Dim(0.6));
+            title(&mut out, "MicroToys", 280.0, 110.0, YELLOW);
             let items = self.menu_items();
+            let n = items.len();
+            let heading: Option<String> = match self.page {
+                Page::Main => None,
+                Page::Options => Some("Options".into()),
+                Page::Display => Some("Display".into()),
+                Page::Controls => Some("Controls".into()),
+                Page::Keyboard => Some("Keyboard".into()),
+                Page::Graphics => Some("Graphics".into()),
+                Page::Difficulty => Some("Difficulty".into()),
+                Page::Multiplayer => Some("Multiplayer".into()),
+                Page::Join => Some("Join Online Game".into()),
+                Page::Career if self.save_exists => Some(self.save_info.clone()),
+                Page::Career => Some("Race through four cups to become champion".into()),
+                Page::Help => Some("How to drive".into()),
+            };
+            // One card holds the heading, the page's own text and the buttons.
+            let (first, bw, _) = menu_button(0, n);
+            let (last, _, bh) = menu_button(n - 1, n);
+            let top = if heading.is_some() { 316.0 } else { first - 18.0 };
+            // Help's lines of keys are wider than the buttons.
+            let pw = if self.page == Page::Help { 680.0 } else { bw + 56.0 };
+            let px = (UI_W - pw) / 2.0;
+            out.push(boxed(px, top, pw, last + bh + 18.0 - top, PANEL, Some((PANEL_EDGE, 2.0)), 18.0));
+            if let Some(h) = heading {
+                // The heading is the card's title row, with a rule under it. Long headings (the
+                // career's save summary) are set smaller to stay inside the card.
+                let size = if text_w(&h, 26.0) > pw - 48.0 { 20.0 } else { 26.0 };
+                out.push(label(px, top + 8.0, pw, 38.0, 0, &h, size, YELLOW));
+                out.push(boxed(px + 24.0, top + 50.0, pw - 48.0, 2.0, PANEL_EDGE, None, 1.0));
+            }
+            let note = |out: &mut Vec<Hud>, s: &str, y: f32, col: Color| {
+                out.push(Hud::CenterAt {
+                    s: s.to_string(),
+                    y,
+                    size: 21.0,
+                    col,
+                })
+            };
+            let warn = Color::new(1.0, 0.45, 0.35, 1.0);
             match self.page {
-                Page::Options => out.push(Hud::CenterAt {
-                    s: "Options".into(),
-                    y: 380.0,
-                    size: 36.0,
-                    col: YELLOW,
-                }),
-                Page::Display => out.push(Hud::CenterAt {
-                    s: "Display".into(),
-                    y: 380.0,
-                    size: 36.0,
-                    col: YELLOW,
-                }),
-                Page::Controls => out.push(Hud::CenterAt {
-                    s: "Controls".into(),
-                    y: 380.0,
-                    size: 36.0,
-                    col: YELLOW,
-                }),
                 Page::Keyboard => {
-                    out.push(Hud::CenterAt {
-                        s: "Keyboard".into(),
-                        y: 380.0,
-                        size: 36.0,
-                        col: YELLOW,
-                    });
-                    out.push(Hud::CenterAt {
-                        s: "Player 1 and 2 are two key sets; both drive your car".into(),
-                        y: 836.0,
-                        size: 20.0,
-                        col: WHITE,
-                    });
-                    out.push(Hud::CenterAt {
-                        s: "Enter on a key row, then press the new key (Esc cancels)".into(),
-                        y: 860.0,
-                        size: 20.0,
-                        col: WHITE,
-                    });
+                    note(&mut out, "Player 1 and 2 are two key sets; both drive your car", 836.0, WHITE);
+                    note(&mut out, "Enter on a key row, then press the new key (Esc cancels)", 862.0, MUTED);
                 }
                 Page::Graphics => {
-                    out.push(Hud::CenterAt {
-                        s: "Graphics".into(),
-                        y: 380.0,
-                        size: 36.0,
-                        col: YELLOW,
-                    });
-                    out.push(Hud::CenterAt {
-                        s: "Left / Right to change. Tyre tracks: pixels of driving (0 = none)"
-                            .into(),
-                        y: 800.0,
-                        size: 22.0,
-                        col: WHITE,
-                    });
+                    note(&mut out, "Left / Right to change. Tyre tracks: pixels of driving (0 = none)", 800.0, MUTED);
                 }
-                Page::Difficulty => out.push(Hud::CenterAt {
-                    s: "Difficulty".into(),
-                    y: 380.0,
-                    size: 36.0,
-                    col: YELLOW,
-                }),
                 Page::Multiplayer => {
-                    out.push(Hud::CenterAt {
-                        s: "Multiplayer".into(),
-                        y: 380.0,
-                        size: 36.0,
-                        col: YELLOW,
-                    });
-                    out.push(Hud::CenterAt {
-                        s: "Split screen: Player 1 arrows, Right Shift nitro   Player 2 WASD, Left Shift nitro"
-                            .into(),
-                        y: 730.0,
-                        size: 22.0,
-                        col: WHITE,
-                    });
+                    note(&mut out, "Split screen: Player 1 arrows + Right Shift nitro", 700.0, WHITE);
+                    note(&mut out, "Player 2 WASD + Left Shift nitro", 728.0, WHITE);
                     if !self.net_msg.is_empty() {
-                        out.push(Hud::CenterAt {
-                            s: self.net_msg.clone(),
-                            y: 790.0,
-                            size: 26.0,
-                            col: Color::new(1.0, 0.45, 0.35, 1.0),
-                        });
+                        note(&mut out, &self.net_msg, 780.0, warn);
                     }
                 }
                 Page::Join => {
-                    out.push(Hud::CenterAt {
-                        s: "Join Online Game".into(),
-                        y: 380.0,
-                        size: 36.0,
-                        col: YELLOW,
-                    });
-                    out.push(Hud::CenterAt {
-                        s: "Type the host's address (digits, . and :), Enter to connect".into(),
-                        y: 730.0,
-                        size: 22.0,
-                        col: WHITE,
-                    });
-                    out.push(Hud::CenterAt {
-                        s: format!("The port is optional (default {})", crate::net::PORT),
-                        y: 760.0,
-                        size: 22.0,
-                        col: LIGHTGRAY,
-                    });
+                    note(&mut out, "Type the host's address (digits, . and :), Enter to connect", 700.0, WHITE);
+                    note(&mut out, &format!("The port is optional (default {})", crate::net::PORT), 728.0, MUTED);
                     if !self.net_msg.is_empty() {
-                        out.push(Hud::CenterAt {
-                            s: self.net_msg.clone(),
-                            y: 810.0,
-                            size: 26.0,
-                            col: Color::new(1.0, 0.45, 0.35, 1.0),
-                        });
+                        note(&mut out, &self.net_msg, 780.0, warn);
                     }
                 }
-                Page::Career if self.save_exists => {
-                    out.push(Hud::CenterAt {
-                        s: self.save_info.clone(),
-                        y: 380.0,
-                        size: 30.0,
-                        col: YELLOW,
-                    });
-                }
-                Page::Career => out.push(Hud::CenterAt {
-                    s: "Race through four cups to become champion".into(),
-                    y: 380.0,
-                    size: 30.0,
-                    col: YELLOW,
-                }),
                 Page::Help => {
-                    out.push(Hud::CenterAt {
-                        s: "Controls".into(),
-                        y: 380.0,
-                        size: 36.0,
-                        col: YELLOW,
-                    });
                     for (i, line) in HELP_LINES.iter().enumerate() {
-                        out.push(Hud::CenterAt {
-                            s: line.to_string(),
-                            y: 505.0 + 26.0 * i as f32,
-                            size: 22.0,
-                            col: WHITE,
-                        });
+                        // The long line of extra keys is split so it fits in the card.
+                        for (j, part) in line.split("   ").enumerate() {
+                            let row = i + j + (i > 3) as usize * 2;
+                            let col = if i >= 4 { MUTED } else { WHITE };
+                            note(&mut out, part, 400.0 + 34.0 * row as f32, col);
+                        }
                     }
                 }
-                Page::Main => {}
+                _ => {}
             }
-            let (y0, pitch, size) = menu_layout(items.len());
+            // Rows that change with Left / Right show arrows when chosen.
+            let adjustable = |i: usize| match self.page {
+                Page::Graphics => i + 1 < n,
+                Page::Keyboard => i == 0,
+                _ => false,
+            };
             for (i, item) in items.iter().enumerate() {
-                let y = y0 + pitch * i as f32;
-                let (s, col) = if i == sel {
-                    (format!("> {} <", item), WHITE)
+                let (y, w, h) = menu_button(i, n);
+                let back = matches!(item.as_str(), "Back" | "Quit");
+                let label = if i == sel && adjustable(i) {
+                    format!("<  {item}  >")
                 } else {
-                    (item.to_string(), LIGHTGRAY)
+                    item.clone()
                 };
-                out.push(Hud::CenterAt { s, y, size, col });
+                out.push(Hud::Button {
+                    dx: 0.0,
+                    y,
+                    w,
+                    h,
+                    label,
+                    col: if back { BTN_BACK } else { BTN },
+                    selected: i == sel,
+                });
+            }
+            if self.page != Page::Keyboard {
+                note(&mut out, "Arrows / mouse: choose     Enter / click: select     Esc: back", UI_H - 20.0, MUTED);
             }
             return out;
         }
         let t = |s: String, x: f32, y: f32, size: f32, col: Color| Hud::Text { s, x, y, size, col };
         if self.paused {
-            out.push(Hud::Dim(0.75));
-            out.push(Hud::CenterAt {
-                s: "PAUSED".into(),
-                y: 360.0,
-                size: 90.0,
-                col: YELLOW,
-            });
-            for (i, label) in ["Resume", "Options", "Quit to main menu"]
-                .iter()
-                .enumerate()
-            {
-                let (y, size) = PAUSE_ITEMS[i];
-                let (s, col) = if i == self.pause_sel {
-                    (format!("> {} <", label), WHITE)
-                } else {
-                    (label.to_string(), LIGHTGRAY)
-                };
-                out.push(Hud::CenterAt { s, y, size, col });
+            out.push(Hud::Dim(0.6));
+            title(&mut out, "PAUSED", 340.0, 90.0, YELLOW);
+            let (first, bw, _) = pause_button(0);
+            let (last, _, bh) = pause_button(PAUSE_ITEMS.len() - 1);
+            let pw = bw + 56.0;
+            out.push(boxed((UI_W - pw) / 2.0, first - 22.0, pw, last + bh - first + 44.0, PANEL, Some((PANEL_EDGE, 2.0)), 18.0));
+            for (i, label) in ["Resume", "Options", "Quit to main menu"].iter().enumerate() {
+                let (y, w, h) = pause_button(i);
+                out.push(Hud::Button {
+                    dx: 0.0,
+                    y,
+                    w,
+                    h,
+                    label: label.to_string(),
+                    col: if i == 2 { BTN_BACK } else { BTN },
+                    selected: i == self.pause_sel,
+                });
             }
-            out.push(Hud::CenterAt {
-                s: "Up/Down or mouse: choose   Enter/click: select   Esc: resume".into(),
-                y: 640.0,
-                size: 20.0,
-                col: LIGHTGRAY,
-            });
             if self.mode == Mode::Career {
                 out.push(Hud::CenterAt {
                     s: "Career progress is saved after every race".into(),
-                    y: 600.0,
-                    size: 22.0,
-                    col: LIGHTGRAY,
+                    y: 620.0,
+                    size: 21.0,
+                    col: MUTED,
                 });
             }
+            out.push(Hud::CenterAt {
+                s: "Arrows / mouse: choose     Enter / click: select     Esc: resume".into(),
+                y: 660.0,
+                size: 20.0,
+                col: MUTED,
+            });
             return out;
         }
         // The tuner can start with no cars on the map at all.
@@ -717,13 +654,8 @@ impl Game {
             });
         } else if self.solo {
             // Test drive: just the speed, no laps, places or cash.
-            out.push(t(
-                format!("Test drive  Speed {}", player.speed.max(0.0) as i32),
-                10.0,
-                24.0,
-                28.0,
-                WHITE,
-            ));
+            let s = format!("Test drive   Speed {}", player.speed.max(0.0) as i32);
+            out.push(chip(10.0, 8.0, &s, 22.0, WHITE, PANEL_EDGE));
         } else if split {
             if matches!(self.state, State::Race | State::Countdown(_)) {
                 for i in 0..2 {
@@ -737,13 +669,7 @@ impl Game {
             let race = (self.career.race + 1).min(CUPS[cup].races);
             info[0] = format!("{} {}/{}", CUPS[cup].name, race, CUPS[cup].races);
         } else if self.mode == Mode::Career {
-            out.push(t(
-                format!("Career  ${}", self.money),
-                10.0,
-                24.0,
-                28.0,
-                WHITE,
-            ));
+            out.push(chip(10.0, 8.0, &format!("Career   ${}", self.money), 22.0, YELLOW, PANEL_EDGE));
         } else if self.mode == Mode::Online {
             if matches!(
                 self.state,
@@ -770,42 +696,34 @@ impl Game {
             } else {
                 10.0
             };
-            out.push(t(
-                std::mem::take(&mut info[i]),
-                x,
-                24.0,
-                if split { 24.0 } else { 28.0 },
-                WHITE,
-            ));
+            let s = std::mem::take(&mut info[i]);
+            out.push(chip(x, 8.0, &s, if split { 20.0 } else { 22.0 }, WHITE, PANEL_EDGE));
             if racing {
                 // The minimap fills the bottom-left corner; the gauges sit at the right edge.
                 gauges(&mut out, &self.cars[i], split && i == 1, stat[i]);
             }
         }
 
-        if SKIP_RACE
-            && self.mode == Mode::Career
-            && self.net.is_none()
-            && matches!(self.state, State::Countdown(_) | State::Race)
-        {
-            // TESTING: finish the race at once (also the K key).
-            out.push(Hud::Button {
-                dx: 0.0,
-                y: SKIP_BTN.0,
-                w: SKIP_BTN.1,
-                h: SKIP_BTN.2,
-                label: "Skip race (K)".into(),
-                col: Color::new(0.55, 0.2, 0.2, 1.0),
-                selected: self.mouse.is_some_and(|p| {
-                    in_centered_rect(p, SKIP_BTN.0, SKIP_BTN.1, SKIP_BTN.2)
-                }),
-            });
-        }
         match &self.state {
             State::Countdown(c) => {
-                out.push(Hud::Center {
-                    s: format!("{}", c.ceil() as i32),
-                    size: 120.0,
+                // A start light: red, amber, then green on the last second.
+                let n = c.ceil() as i32;
+                let light = match n {
+                    1 => Color::new(0.15, 0.75, 0.3, 1.0),
+                    2 => Color::new(0.95, 0.6, 0.1, 1.0),
+                    _ => Color::new(0.85, 0.15, 0.15, 1.0),
+                };
+                let d = 160.0;
+                out.push(Hud::Rect {
+                    x: (UI_W - d) / 2.0,
+                    y: 110.0,
+                    w: d,
+                    h: d,
+                    fill: shade(light, 0.85),
+                    border: Some((WHITE, 5.0)),
+                    radius: d / 2.0,
+                    align: 0,
+                    lines: vec![(format!("{n}"), 110.0, WHITE)],
                 });
             }
             State::Race => {
@@ -863,70 +781,42 @@ impl Game {
                 let by = self.next_btn_y();
                 let winner = self.car_names()[self.race_order.first().copied().unwrap_or(0)];
                 let online = self.mode == Mode::Online;
-                out.push(Hud::Center {
-                    s: if split {
-                        format!("{winner} wins!")
-                    } else if online {
-                        let place = self
-                            .race_order
-                            .iter()
-                            .position(|&c| c == 0)
-                            .map_or(4, |p| p + 1);
-                        format!("Finished {place}!")
-                    } else {
-                        format!(
-                            "Finished {}!  +${}",
-                            self.cars[0].place.unwrap_or(4),
-                            self.last_prize
-                        )
-                    },
-                    size: 48.0,
-                });
-                let last = career_cup.is_some_and(|c| self.career.race >= CUPS[c].races);
-                if career_cup.is_some() {
-                    let mid = UI_W / 2.0;
-                    out.push(Hud::Text {
-                        s: "Race result".into(),
-                        x: mid - 400.0,
-                        y: 270.0,
-                        size: 30.0,
-                        col: YELLOW,
-                    });
-                    self.race_table(&mut out, mid - 400.0, 320.0);
-                    out.push(Hud::Text {
-                        s: "Cup standings".into(),
-                        x: mid + 20.0,
-                        y: 270.0,
-                        size: 30.0,
-                        col: YELLOW,
-                    });
-                    for (row, &car) in self.career.order().iter().enumerate() {
-                        let names = self.car_names();
-                        let cols = self.car_colors();
-                        let s = format!(
-                            "{}.  {:<10} {:>3} pts",
-                            row + 1,
-                            names[car],
-                            self.career.points[car]
-                        );
-                        out.push(Hud::Text {
-                            s,
-                            x: mid + 20.0,
-                            y: 320.0 + 40.0 * row as f32,
-                            size: 32.0,
-                            col: cols[car],
-                        });
-                    }
+                let place = if online {
+                    self.race_order.iter().position(|&c| c == 0).map_or(4, |p| p + 1) as u32
                 } else {
-                    out.push(Hud::CenterAt {
-                        s: "Race result".into(),
-                        y: 270.0,
-                        size: 30.0,
-                        col: YELLOW,
-                    });
-                    self.race_table(&mut out, UI_W / 2.0 - 100.0, 320.0);
+                    self.cars[0].place.unwrap_or(4) as u32
+                };
+                let (headline, col) = if split {
+                    (format!("{winner} wins!"), MEDALS[0])
+                } else {
+                    let col = MEDALS.get(place as usize - 1).copied().unwrap_or(WHITE);
+                    (format!("You finished {}!", crate::career::ordinal(place)), col)
+                };
+                let last = career_cup.is_some_and(|c| self.career.race >= CUPS[c].races);
+                let rows = self.race_order.len().max(4) as f32;
+                let cw = if career_cup.is_some() { 860.0 } else { 500.0 };
+                let x0 = (UI_W - cw) / 2.0;
+                let ty = 300.0;
+                out.push(boxed(x0, 110.0, cw, ty + 46.0 * rows + 14.0 - 110.0, PANEL, Some((col, 3.0)), 18.0));
+                title(&mut out, &headline, 180.0, 50.0, col);
+                if !split && !online && self.last_prize > 0 {
+                    out.push(chip_center(200.0, &format!("Prize  +${}", self.last_prize), 22.0, YELLOW, YELLOW));
+                }
+                let head = |out: &mut Vec<Hud>, x: f32, w: f32, s: &str| {
+                    out.push(label(x, ty - 42.0, w, 34.0, -1, s, 22.0, MUTED));
+                };
+                if career_cup.is_some() {
+                    let w = cw / 2.0 - 30.0;
+                    head(&mut out, x0 + 20.0, w, "RACE RESULT");
+                    self.race_table(&mut out, x0 + 20.0, ty, w);
+                    head(&mut out, x0 + cw / 2.0 + 10.0, w, "CUP STANDINGS");
+                    self.career_table(&mut out, x0 + cw / 2.0 + 10.0, ty, w);
+                } else {
+                    head(&mut out, x0 + 30.0, cw - 60.0, "RACE RESULT");
+                    self.race_table(&mut out, x0 + 30.0, ty, cw - 60.0);
                 }
                 let host = matches!(self.net, Some(crate::net::Net::Host(_)));
+                let waiting = online && (!self.net_over || !host);
                 let label = if online && !self.net_over {
                     "Waiting for the others..."
                 } else if online && !host {
@@ -944,38 +834,50 @@ impl Game {
                     w: NEXT_BTN.1,
                     h: NEXT_BTN.2,
                     label: label.into(),
-                    col: Color::new(0.15, 0.45, 0.9, 1.0),
+                    col: if waiting { BTN_BACK } else { Color::new(0.1, 0.6, 0.25, 1.0) },
+                    selected: !waiting,
+                });
+                if !waiting {
+                    out.push(Hud::CenterAt {
+                        s: "Enter / click".into(),
+                        y: by + NEXT_BTN.2 + 34.0,
+                        size: 20.0,
+                        col: MUTED,
+                    });
+                }
+            }
+            State::CupResults => {
+                let cw = 620.0;
+                let x0 = (UI_W - cw) / 2.0;
+                let accent = career_cup.or(self.career.active).map_or(YELLOW, |c| {
+                    let a = CUPS[c].banner.accent;
+                    Color::new(a[0], a[1], a[2], 1.0)
+                });
+                out.push(boxed(x0, 110.0, cw, CUP_BTN_Y - 30.0 - 110.0, PANEL, Some((accent, 3.0)), 18.0));
+                title(&mut out, "CUP RESULTS", 180.0, 50.0, YELLOW);
+                for (i, line) in self.cup_msg.iter().enumerate() {
+                    out.push(Hud::CenterAt {
+                        s: line.clone(),
+                        y: 236.0 + 34.0 * i as f32,
+                        size: if i == 0 { 28.0 } else { 24.0 },
+                        col: if i == 0 { accent } else { WHITE },
+                    });
+                }
+                self.career_table(&mut out, x0 + 40.0, 390.0, cw - 80.0);
+                out.push(Hud::Button {
+                    dx: 0.0,
+                    y: CUP_BTN_Y,
+                    w: NEXT_BTN.1,
+                    h: NEXT_BTN.2,
+                    label: "Continue".into(),
+                    col: Color::new(0.1, 0.6, 0.25, 1.0),
                     selected: true,
                 });
                 out.push(Hud::CenterAt {
                     s: "Enter / click".into(),
-                    y: by + NEXT_BTN.2 + 34.0,
-                    size: 22.0,
-                    col: LIGHTGRAY,
-                });
-            }
-            State::CupResults => {
-                out.push(Hud::Center {
-                    s: "CUP RESULTS".into(),
-                    size: 48.0,
-                });
-                for (i, line) in self.cup_msg.iter().enumerate() {
-                    out.push(Hud::CenterAt {
-                        s: line.clone(),
-                        y: 270.0 + 38.0 * i as f32,
-                        size: 32.0,
-                        col: if i == 0 { YELLOW } else { WHITE },
-                    });
-                }
-                self.career_table(&mut out, 420.0);
-                out.push(Hud::Button {
-                    dx: 0.0,
-                    y: 560.0,
-                    w: NEXT_BTN.1,
-                    h: NEXT_BTN.2,
-                    label: "Continue".into(),
-                    col: Color::new(0.15, 0.45, 0.9, 1.0),
-                    selected: true,
+                    y: CUP_BTN_Y + NEXT_BTN.2 + 34.0,
+                    size: 20.0,
+                    col: MUTED,
                 });
             }
             State::Garage => {
@@ -1066,7 +968,7 @@ impl Game {
             size: 44.0,
             col: YELLOW,
         });
-        out.push(label(DASH_X, 80.0, DASH_W, 24.0, -1, "EVENTS - JOIN ONE TO BOOK ITS DAYS", 18.0, LIGHTGRAY));
+        out.push(label(DASH_X + 4.0, 82.0, DASH_W, 24.0, -1, "EVENTS", 18.0, LIGHTGRAY));
 
         // --- Left: the calendar's events as promo cards, soonest first, in a scrolling list ---
         let career = &self.career;
@@ -1145,7 +1047,8 @@ impl Game {
             let races = e.races();
             let len = format!("{} RACE{}", races, if races == 1 { "" } else { "S" });
             let bc = if closed { LIGHTGRAY } else { YELLOW };
-            out.push(label(DASH_X + DASH_W - 130.0, y + 10.0, 118.0, 24.0, 1, &len, 17.0, bc));
+            // Level with the title, as the status pill is with the dates.
+            out.push(label(DASH_X + DASH_W - 130.0, y + 15.0, 118.0, 24.0, 0, &len, 17.0, bc));
             let (status, fill, scol) = if e.full {
                 (
                     if e.start == career.day { "TODAY!" } else { "BOOKED" },
@@ -1176,7 +1079,7 @@ impl Game {
                 DASH_W,
                 24.0,
                 1,
-                &format!("{} events - scroll", list.len()),
+                &format!("{} events - scroll for more", list.len()),
                 14.0,
                 LIGHTGRAY,
             ));
@@ -1250,14 +1153,23 @@ impl Game {
             let hover = self.mouse.and_then(cup_hit).is_some_and(|h| {
                 h == [DashHit::Race, DashHit::Calendar, DashHit::SkipDay, DashHit::Garage, DashHit::Menu][i]
             }) && (i != 0 || has_race);
-            out.push(Hud::Button {
-                dx: cx - UI_W / 2.0,
+            // Drawn as boxes rather than `Button`s so every label is the same size (a button
+            // shrinks a long label to fit, which made the row uneven).
+            let lit = sel || hover;
+            let k = if lit { 1.0 } else { 0.7 };
+            let fill = Color::new(col.r * k, col.g * k, col.b * k, col.a);
+            let edge = if lit { (WHITE, 3.0) } else { (Color::new(0.78, 0.78, 0.78, col.a), 2.0) };
+            let text = if lit { YELLOW } else { Color::new(1.0, 1.0, 1.0, col.a.max(0.5)) };
+            out.push(Hud::Rect {
+                x: cx - DASH_BTN_W / 2.0,
                 y: DASH_MENU_Y,
                 w: DASH_BTN_W,
                 h: 56.0,
-                label: name.into(),
-                col,
-                selected: sel || hover,
+                fill,
+                border: Some(edge),
+                radius: 28.0,
+                align: 0,
+                lines: vec![(name.to_string(), 14.0, text)],
             });
         }
 
@@ -1266,7 +1178,7 @@ impl Game {
         out.push(boxed(px, 80.0, pw, 712.0, panel, Some((Color::new(0.3, 0.32, 0.4, 1.0), 2.0)), 12.0));
         out.push(label(px + 12.0, 84.0, 300.0, 24.0, -1, "ALL DRIVERS", 18.0, LIGHTGRAY));
         // Left edge, width and alignment of the rank, name, level, races, wins and cash columns.
-        let cols = [(514.0, 34.0, 1), (556.0, 140.0, -1), (700.0, 46.0, 1), (750.0, 56.0, 1), (810.0, 50.0, 1), (866.0, 126.0, 1)];
+        let cols = [(514.0, 34.0, 1), (562.0, 134.0, -1), (700.0, 46.0, 1), (750.0, 56.0, 1), (810.0, 50.0, 1), (866.0, 126.0, 1)];
         for (c, h) in cols.iter().zip(["#", "Driver", "Lv", "Races", "Wins", "Cash"]) {
             out.push(label(c.0, 108.0, c.1, 20.0, c.2, h, 14.0, LIGHTGRAY));
         }
@@ -1297,11 +1209,15 @@ impl Game {
             });
         }
         out.push(Hud::CenterAt {
-            s: "Up / Down / wheel: scroll   Enter / click: join   R: race today   N: skip day   C: calendar   G: garage   M: menu".into(),
+            s: "Up/Down: scroll   Enter: join   R: race   N: skip day   C: calendar   G: garage   M: menu".into(),
             y: 852.0,
             size: 17.0,
             col: LIGHTGRAY,
         });
+        // A dialog shades the dashboard behind it, so its own text is the only text that reads.
+        if self.cal_open || self.ev_dialog.is_some() {
+            out.push(boxed(-2000.0, 0.0, UI_W + 4000.0, UI_H, Color::new(0.0, 0.0, 0.0, 0.7), None, 0.0));
+        }
         if self.cal_open {
             self.calendar_hud(out);
         }
@@ -1339,7 +1255,7 @@ impl Game {
                 Color::new(0.9, 1.0, 0.92, 1.0),
             ),
         };
-        let panel = Color::new(0.05, 0.06, 0.10, 0.98);
+        let panel = Color::new(0.05, 0.06, 0.10, 1.0);
         out.push(boxed(x0, y0, w, h, panel, Some((accent, 4.0)), 18.0));
         // Promo banner.
         out.push(boxed(x0 + 16.0, y0 + 16.0, w - 32.0, 128.0, bg, Some((accent, 3.0)), 14.0));
@@ -1385,7 +1301,7 @@ impl Game {
             n => format!("starts in {n} days"),
         };
         let info = format!(
-            "Announced {}   |   Join until {}   |   {}   |   {} laps per race",
+            "Announced {}  |  Join by {}  |  {}  |  {} laps a race",
             crate::career::short_date(e.appears),
             crate::career::short_date(e.start.saturating_sub(1)),
             starts,
@@ -1572,7 +1488,7 @@ impl Game {
         let career = &self.career;
         let mv = month_view(career.day, self.cal_month);
         let (x0, y0, w, h) = CAL_PANEL;
-        out.push(boxed(x0, y0, w, h, Color::new(0.05, 0.06, 0.10, 0.98), Some((YELLOW, 3.0)), 16.0));
+        out.push(boxed(x0, y0, w, h, Color::new(0.05, 0.06, 0.10, 1.0), Some((YELLOW, 3.0)), 16.0));
         out.push(Hud::CenterAt {
             s: format!("{} {}", MONTHS[mv.month as usize - 1], mv.year),
             y: y0 + 52.0,
@@ -1622,7 +1538,8 @@ impl Game {
                 .collect();
             format!("Coming up: {}", list.join("   "))
         };
-        out.push(label(x0 + 20.0, y0 + h - 70.0, w - 40.0, 28.0, 0, &text, 18.0, WHITE));
+        // Clear of the Close button under it.
+        out.push(label(x0 + 20.0, y0 + h - 104.0, w - 40.0, 28.0, 0, &text, 18.0, WHITE));
         let hit = self.mouse.and_then(cal_hit);
         let (nw, nh, ny) = CAL_NAV;
         let (lx, rx) = cal_nav_x();
@@ -1647,6 +1564,82 @@ impl Game {
             col: Color::new(0.3, 0.3, 0.4, 1.0),
             selected: hit == Some(CalHit::Close),
         });
+    }
+}
+
+/// The shared look of menus, dialogs and race cards: a dark card with a cool edge.
+const PANEL: Color = Color::new(0.06, 0.07, 0.10, 0.92);
+const PANEL_EDGE: Color = Color::new(0.3, 0.32, 0.4, 1.0);
+/// A row inside a panel, and the dim text of hints and secondary values.
+const ROW: Color = Color::new(0.12, 0.13, 0.18, 0.96);
+const MUTED: Color = Color::new(0.62, 0.65, 0.72, 1.0);
+/// Menu buttons: an ordinary entry, and Back / Quit / Leave.
+const BTN: Color = Color::new(0.16, 0.36, 0.78, 1.0);
+const BTN_BACK: Color = Color::new(0.32, 0.34, 0.42, 1.0);
+/// Gold, silver and bronze for the top three places.
+const MEDALS: [Color; 3] = [
+    Color::new(1.0, 0.82, 0.2, 1.0),
+    Color::new(0.8, 0.84, 0.9, 1.0),
+    Color::new(0.85, 0.55, 0.3, 1.0),
+];
+
+/// Width of `s` in the UI font (monospaced) at `size`.
+fn text_w(s: &str, size: f32) -> f32 {
+    s.chars().count() as f32 * size * 0.6
+}
+
+/// A big title centred across the window, baseline at `y`, with a drop shadow so it reads over
+/// any scenery.
+fn title(out: &mut Vec<Hud>, s: &str, y: f32, size: f32, col: Color) {
+    let off = (size * 0.06).max(2.0);
+    for (dy, c) in [(off, Color::new(0.0, 0.0, 0.0, 0.85)), (0.0, col)] {
+        out.push(Hud::CenterAt {
+            s: s.to_string(),
+            y: y + dy,
+            size,
+            col: c,
+        });
+    }
+}
+
+/// A rounded label sized to its text, top-left at `x`,`y`: the race info and page headings.
+fn chip(x: f32, y: f32, s: &str, size: f32, col: Color, edge: Color) -> Hud {
+    Hud::Rect {
+        x,
+        y,
+        w: text_w(s, size) + 28.0,
+        h: size * 1.5,
+        fill: PANEL,
+        border: Some((edge, 2.0)),
+        radius: size * 0.75,
+        align: 0,
+        lines: vec![(s.to_string(), size, col)],
+    }
+}
+
+/// `chip` centred across the window.
+fn chip_center(y: f32, s: &str, size: f32, col: Color, edge: Color) -> Hud {
+    chip((UI_W - text_w(s, size) - 28.0) / 2.0, y, s, size, col, edge)
+}
+
+/// A results table: one card per row from top `y`, `w` wide at `x`. Each row is (name, its car
+/// colour, the right-hand value, whether it is a player's car). The place number is gold, silver
+/// or bronze for the top three, and players' rows get a yellow edge.
+fn table(out: &mut Vec<Hud>, x: f32, y: f32, w: f32, rows: &[(String, Color, String, bool)]) {
+    let (h, pitch) = (40.0, 46.0);
+    for (i, (name, col, right, me)) in rows.iter().enumerate() {
+        let ry = y + pitch * i as f32;
+        let edge = if *me { Some((YELLOW, 2.0)) } else { None };
+        out.push(boxed(x, ry, w, h, ROW, edge, 10.0));
+        let place = MEDALS.get(i).copied().unwrap_or(LIGHTGRAY);
+        out.push(label(x + 6.0, ry, 40.0, h, 0, &format!("{}", i + 1), 26.0, place));
+        // The car's colour as a stripe, then the name.
+        out.push(boxed(x + 48.0, ry + 8.0, 8.0, h - 16.0, *col, None, 4.0));
+        let name_col = if *me { YELLOW } else { WHITE };
+        out.push(label(x + 64.0, ry, w - 170.0, h, -1, name, 24.0, name_col));
+        if !right.is_empty() {
+            out.push(label(x + w - 120.0, ry, 112.0, h, 1, right, 22.0, MUTED));
+        }
     }
 }
 
@@ -1774,7 +1767,7 @@ fn slot_icon(out: &mut Vec<Hud>, slot: usize, x: f32, y: f32, sz: f32, col: Colo
 }
 
 /// Race gauges: a round speedometer (scale runs to 1.6x top speed so nitro does not pin it, red
-/// past 1.2x) with the gear in it, the nitro tank bar under it, then lap and position.
+/// past 1.2x) with the gear in it, the nitro tank bar under it, then the place (big) and the lap.
 fn gauges(out: &mut Vec<Hud>, car: &Car, half: bool, (lap, place): (u32, u32)) {
     let cap = car.nitro_capacity();
     out.push(Hud::Gauges {
@@ -1782,7 +1775,10 @@ fn gauges(out: &mut Vec<Hud>, car: &Car, half: bool, (lap, place): (u32, u32)) {
         red: 0.75,
         gear: car.gear(),
         nitro: if cap > 0.0 { car.nitro_fuel / cap } else { 0.0 },
-        lines: vec![format!("Lap {}/{}", lap, LAPS), format!("Pos {}/4", place)],
+        lines: vec![
+            format!("{}", crate::career::ordinal(place)),
+            format!("Lap {}/{}", lap, LAPS),
+        ],
         half,
     });
 }
@@ -1873,7 +1869,7 @@ impl Game {
         ));
         for (i, name) in STAT_NAMES.iter().enumerate() {
             let y = PREVIEW.0 + 6.0 + 24.0 * i as f32;
-            out.push(label(14.0, y - 3.0, 122.0, 24.0, -1, name, 16.0, LIGHTGRAY));
+            out.push(label(22.0, y - 3.0, 108.0, 24.0, -1, name, 15.0, LIGHTGRAY));
             out.push(boxed(
                 bx,
                 y + 3.0,
@@ -2391,12 +2387,17 @@ impl Game {
                 selected: sel == TUNE_ROWS + 1,
             });
         }
-        out.push(Hud::CenterAt {
-            s: "Left / Right: browse   Up / Down: move   Enter / click: fit, buy or race".into(),
-            y: RACE_BTN_Y + RACE_BTN.1 + 34.0,
-            size: 20.0,
-            col: LIGHTGRAY,
-        });
+        // Centred in the space right of the minimap (bottom-left corner), so it never runs over it.
+        out.push(label(
+            226.0,
+            RACE_BTN_Y + RACE_BTN.1 + 12.0,
+            UI_W - 238.0,
+            26.0,
+            0,
+            "Left/Right: browse   Up/Down: move   Enter/click: fit, buy or race",
+            18.0,
+            MUTED,
+        ));
         if self.mode == Mode::Career && !self.shop_garage {
             self.rivals_strip(out);
         }

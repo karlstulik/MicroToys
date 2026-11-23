@@ -868,10 +868,11 @@ pub(super) fn build_road(
     };
     // A circuit that is all tar only ever rolls gently: a lower slope limit and a longer smooth.
     let all_tar = parts.iter().all(|p| p.surface.is_paved());
-    // How far along the road over the crossing it is held level. On tar a bridge's whole
-    // approach is: it climbs from the crossing's own level, never from a dip or a rise in the
-    // ground that would steepen it.
-    let flat_over = if all_tar && kind == Cross::Bridge { reach } else { flat_to } + 16.0;
+    // How far along the road over the crossing it is held level. A bridge's whole approach is:
+    // it climbs from the crossing's own level, never from a dip or a rise in the ground that
+    // would steepen it.
+    let bridge = kind == Cross::Bridge;
+    let flat_over = if bridge { reach } else { flat_to } + 16.0;
     let slope = if all_tar { 0.12 } else { 0.27 };
     for _ in 0..80 {
         for i in 0..n {
@@ -889,7 +890,7 @@ pub(super) fn build_road(
         }
     }
     // Keep the crossing roads level with each other after the smoothing.
-    if let (true, Some(x), Some((ia, ib))) = (all_tar, cross, hubs) {
+    if let (true, Some(x), Some((ia, ib))) = (all_tar || bridge, cross, hubs) {
         let floor = 0.5 * (h[ia] + h[ib]);
         for &i in &over {
             if (pos[i].x - x.x).abs() < flat_over {
@@ -1031,7 +1032,8 @@ pub(super) fn build_road(
     let mut saw_bump = false;
     for i in 0..n {
         // Paved stretches are smooth; loose surfaces stay bumpy.
-        let rough = if parts[part[i]].surface.is_paved() || !bump_on {
+        // (nor the levelled ground a bridge climbs from: the approach would carry the bumps)
+        let rough = if parts[part[i]].surface.is_paved() || !bump_on || (bridge && pinned_x[i]) {
             0.0
         } else {
             saw_bump = true;
