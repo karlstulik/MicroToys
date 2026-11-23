@@ -458,14 +458,52 @@ impl Layout {
                 pick < 0.0
             })
             .unwrap_or(0);
-        let ti = std::env::var("MICROTOYS_THEME")
+        // A second theme draw, used only when the request needs loose ground (below). Like every
+        // draw up to the loop search it is always made, so a fixed seed gives the same map
+        // whatever the settings.
+        let alt = rand::gen_range(0.0f32, 1.0);
+        let env_theme = std::env::var("MICROTOYS_THEME")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
-            .filter(|&i| i < spec::THEME_NAMES.len())
-            .unwrap_or(drawn);
-        // The map spec (tuner / MICROTOYS_MAP) can pin the theme, the crossing and element counts.
+            .filter(|&i| i < spec::THEME_NAMES.len());
+        // The map spec (tuner / MICROTOYS_MAP) can pin the theme, the crossing and element counts;
+        // its theme wins over MICROTOYS_THEME.
         let spec = spec::get();
-        let ti = spec.theme.filter(|&i| i < spec::THEME_NAMES.len()).unwrap_or(ti);
+        let pinned = spec
+            .theme
+            .filter(|&i| i < spec::THEME_NAMES.len())
+            .or(env_theme);
+        let cross_req = crossing_request(&spec);
+        let zigzag_req = spec.feature(spec::ZIGZAG).map(|n| n > 0);
+        // Jump and flat crossings and zigzag climbs need loose ground, so when one is asked for, a
+        // drawn tar circuit makes way for one of the other themes. A pinned theme stays put and
+        // the request gives way instead.
+        let needs_unpaved =
+            matches!(cross_req, Some(Some(Cross::Jump | Cross::Flat))) || zigzag_req == Some(true);
+        let ti = match pinned {
+            Some(t) => t,
+            None if needs_unpaved && THEMES[drawn].paved => {
+                let loose: Vec<f32> = weights
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &w)| if THEMES[i].paved { 0.0 } else { w.max(0.0) })
+                    .collect();
+                let total: f32 = loose.iter().sum();
+                if total > 0.0 {
+                    let mut p = alt * total;
+                    loose
+                        .iter()
+                        .position(|&w| {
+                            p -= w;
+                            p < 0.0 && w > 0.0
+                        })
+                        .unwrap_or(drawn)
+                } else {
+                    drawn
+                }
+            }
+            None => drawn,
+        };
         // A racetrack can lie in any land: it takes that land's colours, scenery and lakes, with
         // only its kerbs and verge nudged to suit.
         let land_pick = rand::gen_range(0, RACETRACKS.len());
@@ -495,97 +533,83 @@ impl Layout {
         // Crossings are fairly rare and never on a paved (tar) circuit. Most are flat (the two
         // roads just cross); only some have a jump ramp.
         // Tar circuits are figure-8s half the time; other maps only rarely.
-        let mut figure8 = tuning::chance(if th.paved {
+        let fig8_roll = tuning::chance(if th.paved {
             tuning::gen_fig8_paved()
         } else {
             tuning::gen_fig8_other()
         });
-        let roll = if figure8 {
-            rand::gen_range(0.0f32, 100.0)
-        } else {
-            100.0
-        };
+        let roll = rand::gen_range(0.0f32, 100.0);
+        // Some maps are a zigzag climb: stacked hairpins up a much steeper slope.
+        let zigzag_roll = tuning::chance(tuning::gen_zigzag_chance());
         let jump = tuning::gen_cross_jump();
-        let mut kind = if roll < jump {
+        // Tar circuits only cross on a bridge (no trench jumps, no flat junctions).
+        let drawn_kind = if th.paved {
+            Cross::Bridge
+        } else if roll < jump {
             Cross::Jump
         } else if roll < jump + tuning::gen_cross_bridge() {
             Cross::Bridge
         } else {
             Cross::Flat
         };
-        // Tar circuits only cross on a bridge (no trench jumps, no flat junctions).
-        if th.paved {
-            kind = Cross::Bridge;
-        }
-        // Debug: MICROTOYS_CROSS=none|flat|jump|bridge forces the crossing (paved themes only allow bridge).
-        match std::env::var("MICROTOYS_CROSS").as_deref() {
-            Ok("none") => figure8 = false,
-            Ok(s @ ("flat" | "jump" | "bridge")) if !th.paved || s == "bridge" => {
-                figure8 = true;
-                kind = match s {
-                    "jump" => Cross::Jump,
-                    "bridge" => Cross::Bridge,
-                    _ => Cross::Flat,
-                };
-            }
-            _ => {}
-        }
-        // Some maps are a zigzag climb: stacked hairpins up a much steeper slope.
-        match spec.cross {
-            spec::CrossPick::Auto => {}
-            spec::CrossPick::None => figure8 = false,
-            pick => {
-                let k = match pick {
-                    spec::CrossPick::Jump => Cross::Jump,
-                    spec::CrossPick::Bridge => Cross::Bridge,
-                    _ => Cross::Flat,
-                };
-                if !th.paved || k == Cross::Bridge {
-                    figure8 = true;
-                    kind = k;
-                }
-            }
-        }
-        // Crossing counters (0 or 1): asking for one kind picks it, asking for none of a kind
-        // rules it out (no counters set leaves the choice random).
+        // Crossing counters (0 or 1), as noted for the tuner below.
         let wanted = [
             (spec::JUMPS, Cross::Jump),
             (spec::BRIDGES, Cross::Bridge),
             (spec::FLATS, Cross::Flat),
         ];
-        if let Some(&(_, k)) = wanted.iter().find(|(f, _)| spec.feature(*f) == Some(1)) {
-            if !th.paved || k == Cross::Bridge {
-                figure8 = true;
-                kind = k;
+        let (mut figure8, kind) = match cross_req {
+            Some(Some(k)) if !th.paved || k == Cross::Bridge => (true, k),
+            // A pinned tar circuit can only cross on a bridge: the request gives way.
+            Some(Some(_)) => (fig8_roll, drawn_kind),
+            Some(None) => (false, drawn_kind),
+            // Left to chance, but a counter of 0 rules its kind out.
+            None => {
+                let ruled_out = wanted
+                    .iter()
+                    .any(|&(f, k)| k == drawn_kind && spec.feature(f) == Some(0));
+                (fig8_roll && !ruled_out, drawn_kind)
             }
-        } else if figure8
-            && wanted
-                .iter()
-                .any(|&(f, k)| k == kind && spec.feature(f) == Some(0))
-        {
-            figure8 = false;
-        }
+        };
         if !tuning::on(tuning::gen_rule_crossings()) {
             figure8 = false;
         }
-        let drawn_zigzag = !th.paved && tuning::chance(tuning::gen_zigzag_chance());
-        let zigzag = tuning::on(tuning::gen_rule_zigzag())
-            && spec
-                .feature(spec::ZIGZAG)
-                .map_or(drawn_zigzag, |n| n > 0 && !th.paved);
+        let mut zigzag =
+            tuning::on(tuning::gen_rule_zigzag()) && !th.paved && zigzag_req.unwrap_or(zigzag_roll);
+        // A zigzag climb is built from stacked hairpins, but a crossing keeps its cell and its
+        // neighbours plain straights, leaving little room for them. When only one of the two was
+        // asked for, the other gives way; when neither was, the crossing stays.
+        if figure8 && zigzag {
+            let cross_asked = matches!(cross_req, Some(Some(_)));
+            let zigzag_asked = zigzag_req == Some(true);
+            if zigzag_asked && !cross_asked {
+                figure8 = false;
+            } else if !zigzag_asked {
+                zigzag = false;
+            }
+        }
         spec::note_feature(spec::ZIGZAG, zigzag as usize);
+        // A corner count asks for that many detours, so each one has to really happen.
+        let exact = spec.count(CORNER).is_some();
+        // The search below draws a varying number of random numbers (more tries when counts are
+        // asked for, an early stop on a match), so the rest of the map gets a seed of its own.
+        let after_search = rand::gen_range(0i64, i64::MAX) as u64;
         // Asked for particular element counts? Look through many more loops for the closest.
         let tries = if spec.wants_counts() {
             600.max(tuning::count(tuning::gen_tries()))
         } else {
             tuning::count(tuning::gen_tries())
         };
+        // The start line needs a plain straight on the bottom row.
+        let has_start = |path: &[(i32, i32)], entries: &[Entry]| {
+            entries.iter().any(
+                |e| matches!(e, Entry::Single(i) if is_straight(path, *i) && path[*i].1 == BOTTOM),
+            )
+        };
         for _ in 0..tries {
-            let path = random_loop(wiggles.clone(), figure8);
+            let path = random_loop(wiggles.clone(), figure8, exact);
             let (entries, score) = plan(&path, th.shapes, zigzag);
-            let has_start = entries.iter().any(
-                |e| matches!(e, Entry::Single(i) if is_straight(&path, *i) && path[*i].1 == BOTTOM),
-            );
+            let has_start = has_start(&path, &entries);
             // Circuits that are too short (a bare rectangle with few bends) are passed over,
             // unless nothing longer turns up in the tries.
             let min_cells = tuning::count(tuning::gen_min_cells());
@@ -604,42 +628,71 @@ impl Layout {
                 break;
             }
         }
-        let (path, entries, _, _) = best.unwrap_or_else(|| {
-            // Fallback: a plain loop of single pieces with a straight along the bottom row.
-            let path = loop {
-                let path = random_loop(wiggles.clone(), figure8);
-                if (0..path.len()).any(|i| is_straight(&path, i) && path[i].1 == BOTTOM) {
-                    break path;
-                }
-            };
-            let entries = (0..path.len()).map(Entry::Single).collect();
-            (path, entries, 0, 0)
-        });
+        let (path, entries) = match best {
+            Some((path, entries, _, _)) => (path, entries),
+            None => {
+                // No loop in the tries left room for the start line. Keep drawing loops the same
+                // way, so the crossing, the zigzag and the big shapes stay, and only as a last
+                // resort lay a plain loop of single pieces with a straight along the bottom row.
+                let planned = (0..FALLBACK_TRIES).find_map(|_| {
+                    let path = random_loop(wiggles.clone(), figure8, exact);
+                    let (entries, _) = plan(&path, th.shapes, zigzag);
+                    has_start(&path, &entries).then_some((path, entries))
+                });
+                planned.unwrap_or_else(|| {
+                    let path = loop {
+                        let path = random_loop(wiggles.clone(), figure8, exact);
+                        if (0..path.len()).any(|i| is_straight(&path, i) && path[i].1 == BOTTOM) {
+                            break path;
+                        }
+                    };
+                    let entries = (0..path.len()).map(Entry::Single).collect();
+                    (path, entries)
+                })
+            }
+        };
+        rand::srand(after_search);
         let counts = count_elements(&path, &entries);
         let mut parts: Vec<Part> = entries.iter().map(|e| build_part(&path, e)).collect();
+        let cross_cell = crossing_cell(&path);
         for (f, k) in wanted {
-            let has = figure8 && crossing_cell(&path).is_some() && kind == k;
+            let has = figure8 && cross_cell.is_some() && kind == k;
             spec::note_feature(f, has as usize);
         }
-        let cross =
-            crossing_cell(&path).map(|c| vec2(c.0 as f32 + 0.5, c.1 as f32 + 0.5) * PIECE as f32);
+        let cross = cross_cell.map(|c| vec2(c.0 as f32 + 0.5, c.1 as f32 + 0.5) * PIECE as f32);
+        // Cells that share the crossing's ground: the crossing cell and its four neighbours.
+        let by_cross = |c: (i32, i32)| {
+            cross_cell.is_some_and(|x| (c.0 - x.0).abs() + (c.1 - x.1).abs() <= 1)
+        };
 
         // The start line goes on a random plain straight along the bottom row of the map (nearest
-        // the camera); rotate the loop so it comes first.
-        let straights: Vec<usize> = (0..parts.len())
+        // the camera); rotate the loop so it comes first. The start and the piece before it are
+        // kept tarmac, so they stay clear of the crossing's dirt where the map allows.
+        let m = parts.len();
+        let straights: Vec<usize> = (0..m)
             .filter(|&i| parts[i].plain_straight && parts[i].cells.iter().all(|c| c.1 == BOTTOM))
             .collect();
-        let start = straights[rand::gen_range(0, straights.len())];
+        let clear: Vec<usize> = straights
+            .iter()
+            .copied()
+            .filter(|&i| {
+                [i, (i + m - 1) % m]
+                    .iter()
+                    .all(|&j| !parts[j].cells.iter().any(|&c| by_cross(c)))
+            })
+            .collect();
+        let pool = if clear.is_empty() { &straights } else { &clear };
+        let start = pool[rand::gen_range(0, pool.len())];
         parts.rotate_left(start);
 
         // Surface sections: a few runs of the same surface around the loop.
-        let m = parts.len();
         let drawn_sections = tuning::draw(tuning::gen_sections_min(), tuning::gen_sections_max());
         // Now and then the whole lap is plain dirt: no sand, mud or tarmac sections.
+        let dirt_roll = tuning::chance(tuning::gen_pure_dirt());
         let pure_dirt = !th.paved
             && th.surfaces.contains(&Surface::Dirt)
             && spec.feature(spec::SECTIONS).is_none()
-            && tuning::chance(tuning::gen_pure_dirt());
+            && dirt_roll;
         let sections = if pure_dirt {
             1
         } else if tuning::on(tuning::gen_rule_sections()) {
@@ -690,13 +743,13 @@ impl Layout {
         }
         // Both roads through a crossing share the ground there, and it is dirt (never tar) unless
         // the circuit is paved, where a bridge keeps both roads tarmac.
-        if let (Some(x), false) = (cross, th.paved || !tuning::on(tuning::gen_rule_crossing_dirt())) {
-            let cell = ((x.x / PIECE as f32) as i32, (x.y / PIECE as f32) as i32);
-            for part in parts.iter_mut().filter(|p| {
-                p.cells.len() == 1
-                    && (p.cells[0].0 - cell.0).abs() + (p.cells[0].1 - cell.1).abs() <= 1
-            }) {
-                part.surface = Surface::Dirt;
+        let cross_dirt = !th.paved && tuning::on(tuning::gen_rule_crossing_dirt());
+        let at_cross: Vec<usize> = (0..m)
+            .filter(|&i| parts[i].cells.len() == 1 && by_cross(parts[i].cells[0]))
+            .collect();
+        if cross_dirt {
+            for &i in &at_cross {
+                parts[i].surface = Surface::Dirt;
             }
         }
         // Snow maps: every surface gets its snowy version, and only snow maps have them.
@@ -726,6 +779,14 @@ impl Layout {
                     _ => p.surface.snowy(),
                 };
             }
+            // The snow pass picks a level per piece, but the two roads share the crossing's
+            // ground: give them all the same surface again.
+            if cross_dirt {
+                if let Some(&first) = at_cross.first() {
+                    let s = parts[first].surface;
+                    at_cross.iter().for_each(|&i| parts[i].surface = s);
+                }
+            }
         }
 
         // Which shape owns each grid cell, and which cells hold a pit lane.
@@ -753,6 +814,38 @@ impl Layout {
             counts,
         }
     }
+}
+
+/// Loops drawn after a fruitless search before the generator settles for single pieces.
+const FALLBACK_TRIES: usize = 200;
+
+/// The crossing a request asks for: `None` leaves it to chance, `Some(None)` asks for no crossing
+/// and `Some(Some(kind))` for that kind. One setting decides, the most direct first: the spec's
+/// crossing pick (tuner / `MICROTOYS_MAP` `cross=`), then `MICROTOYS_CROSS`, then a crossing
+/// counter set to 1. Counters set to 0 only rule a kind out of the random draw.
+fn crossing_request(spec: &spec::MapSpec) -> Option<Option<Cross>> {
+    match spec.cross {
+        spec::CrossPick::Auto => {}
+        spec::CrossPick::None => return Some(None),
+        spec::CrossPick::Flat => return Some(Some(Cross::Flat)),
+        spec::CrossPick::Jump => return Some(Some(Cross::Jump)),
+        spec::CrossPick::Bridge => return Some(Some(Cross::Bridge)),
+    }
+    match std::env::var("MICROTOYS_CROSS").as_deref() {
+        Ok("none") => return Some(None),
+        Ok("flat") => return Some(Some(Cross::Flat)),
+        Ok("jump") => return Some(Some(Cross::Jump)),
+        Ok("bridge") => return Some(Some(Cross::Bridge)),
+        _ => {}
+    }
+    [
+        (spec::JUMPS, Cross::Jump),
+        (spec::BRIDGES, Cross::Bridge),
+        (spec::FLATS, Cross::Flat),
+    ]
+    .into_iter()
+    .find(|&(f, _)| spec.feature(f) == Some(1))
+    .map(|(_, k)| Some(k))
 }
 
 /// The bench window painted in world pixels, with mixed surfaces faded into each other.

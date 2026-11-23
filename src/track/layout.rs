@@ -523,7 +523,15 @@ fn figure_eight() -> Vec<(i32, i32)> {
 
 /// Random closed loop of grid cells: start from a rectangle (or a figure-8 that crosses itself),
 /// then push random edges outwards or inwards into free cells to make it wander.
-pub(super) fn random_loop(wiggles: std::ops::Range<i32>, figure8: bool) -> Vec<(i32, i32)> {
+///
+/// A wiggle that would hit the crossing or an occupied cell does nothing. With `exact` set (a
+/// corner count was asked for) the loop keeps trying until that many wiggles have really moved
+/// the road, within a bounded number of attempts; otherwise each attempt counts.
+pub(super) fn random_loop(
+    wiggles: std::ops::Range<i32>,
+    figure8: bool,
+    exact: bool,
+) -> Vec<(i32, i32)> {
     let mut path: Vec<(i32, i32)> = vec![];
     if figure8 {
         path = figure_eight();
@@ -552,7 +560,16 @@ pub(super) fn random_loop(wiggles: std::ops::Range<i32>, figure8: bool) -> Vec<(
         })
         .unwrap_or_default();
 
-    for _ in 0..rand::gen_range(wiggles.start, wiggles.end) {
+    let target = rand::gen_range(wiggles.start, wiggles.end).max(0);
+    let attempts = if exact { target * 30 } else { target };
+    let mut done = 0;
+    for _ in 0..attempts {
+        if done >= target {
+            break;
+        }
+        if !exact {
+            done += 1;
+        }
         let i = rand::gen_range(0, path.len());
         let (a, b) = (path[i], path[(i + 1) % path.len()]);
         if keep.contains(&a) || keep.contains(&b) {
@@ -568,6 +585,9 @@ pub(super) fn random_loop(wiggles: std::ops::Range<i32>, figure8: bool) -> Vec<(
         if free(c1) && free(c2) {
             path.insert(i + 1, c1);
             path.insert(i + 2, c2);
+            if exact {
+                done += 1;
+            }
         }
     }
     path
