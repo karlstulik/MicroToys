@@ -5,10 +5,24 @@ use super::*;
 // Crossing and lump sizes (`ramp_len`, `ramp_h`, `bridge_ramp`, `bridge_slope`, `bridge_deck`,
 // `bridge_h`, `mound_h_max`) live in `tuning.rs` so they can be tweaked live; see there for what
 // each one does.
-/// Half-width of the trench at a jump crossing. It follows the road automatically: barely wider than
-/// the road that runs along its floor, so changing the road width never leaves a gap or a wall.
-pub(super) fn gap_half() -> f32 {
-    ROAD_HALF + 1.0
+/// Half-width of the trench at a jump crossing: barely wider than the road that runs along its
+/// floor (`under`, that road's half-width at the crossing), so the ramps come right up to the edge
+/// of the road they cross, with no gap or wall either side of it.
+pub(super) fn gap_half(under: f32) -> f32 {
+    under + 1.0
+}
+
+/// Height of the jump ramps over a road of half-width `under`: in proportion to its width, so the
+/// wider the road below, the higher the ramps that clear it (`ramp_h` is the height at `JUMP_REF`).
+pub(super) fn jump_h(under: f32) -> f32 {
+    crate::tuning::ramp_h() * under / JUMP_REF
+}
+
+/// Steepest a jump ramp may be over a road of half-width `under`: the default ramp's slope at
+/// `JUMP_REF`, and in proportion to the width beyond that, because a wider trench needs a steeper
+/// take-off (the distance a car flies grows with the slope it leaves at).
+fn jump_slope(under: f32) -> f32 {
+    JUMP_SLOPE * under / JUMP_REF
 }
 
 /// Steepest a jump ramp may be (rise per pixel of length): the slope of the default ramp.
@@ -26,10 +40,10 @@ const MIN_APPROACH: f32 = crate::tuning::BRIDGE_MIN_APPROACH;
 
 /// Length of each jump ramp: as asked, but never so short that the ramp is steeper than
 /// `JUMP_SLOPE`, and never so long that it leaves the straight (the slope rule gives way).
-fn ramp_len() -> f32 {
+fn ramp_len(under: f32) -> f32 {
     crate::tuning::ramp_len()
-        .max(crate::tuning::ramp_h() / JUMP_SLOPE)
-        .min(CROSS_STRAIGHT - gap_half())
+        .max(jump_h(under) / jump_slope(under))
+        .min(CROSS_STRAIGHT - gap_half(under))
 }
 
 /// Half-length of the bridge deck: as asked, but long enough to span the road it crosses (plus its
@@ -82,7 +96,11 @@ pub(super) enum Cross {
 const HALF_MIN: f32 = 30.0;
 const ORDINARY_MIN: f32 = 48.0;
 const HALF_MAX: f32 = 128.0;
-const JUMP_HALF: f32 = 38.0;
+/// Half-width of the road running under a jump crossing is drawn between these (pixels)...
+const JUMP_HALF_MIN: f32 = 30.0;
+const JUMP_HALF_MAX: f32 = 64.0;
+/// ...and the jump is `ramp_h` high over a road of this half-width.
+const JUMP_REF: f32 = 48.0;
 /// On paved roads the width is this much more than on dirt, and the widest is lower.
 const PAVED_SCALE: f32 = 1.25;
 const PAVED_MAX: f32 = 96.0;
@@ -680,13 +698,15 @@ pub(super) fn build_road(
     kind: Cross,
     look: usize,
 ) -> Road {
+    // The road under a jump: how wide it is where the jump crosses it.
+    let jump_half = rand::gen_range(JUMP_HALF_MIN, JUMP_HALF_MAX);
     let reach = match kind {
         Cross::Bridge => bridge_span() + bridge_ramp(),
-        _ => gap_half() + ramp_len(),
+        _ => gap_half(jump_half) + ramp_len(jump_half),
     };
     let flat_to = match kind {
         Cross::Bridge => bridge_span(),
-        _ => gap_half(),
+        _ => gap_half(jump_half),
     };
     // 1. One dense polyline, remembering which shape each point came from.
     let mut dense: Vec<(Vec2, usize, f32)> = vec![];
@@ -1315,6 +1335,11 @@ pub(super) fn build_road(
                 / 25.0
         })
         .collect();
+    // The road below the jump, all the way along its approach (wider than `under`, which is just
+    // the stretch the trench cuts across).
+    let under_set: Vec<bool> = (0..n)
+        .map(|i| cross.is_some_and(|x| nrm[i].x.abs() > 0.9 && (pos[i].x - x.x).abs() < 10.0))
+        .collect();
     let hw: Vec<f32> = (0..n)
         .map(|i| {
             let extra = wide_span.map_or(0.0, |(c, core)| {
@@ -1329,11 +1354,12 @@ pub(super) fn build_road(
                 * wobble(i)
                 * (1.0 + extra.max(runoff[i]).max(swell[i]))
                 * (1.0 - pinch[i]);
-            // A jump crossing is narrow, easing in over the approach.
+            // The road running along a jump's trench floor is narrow, easing in over its approach;
+            // the road that leaps it keeps its width.
             let w = match cross {
-                Some(x) if kind == Cross::Jump => {
+                Some(x) if kind == Cross::Jump && under_set[i] => {
                     let e = ease(((CROSS_CLEAR - pos[i].distance(x)) / 120.0).clamp(0.0, 1.0));
-                    w + (JUMP_HALF - w) * e
+                    w + (jump_half - w) * e
                 }
                 _ => w,
             };
@@ -1605,17 +1631,17 @@ pub(super) fn build_road(
             match kind {
                 // A flat crossing: no barriers where the two roads run into each other.
                 Cross::Flat => no_wall[i] = ax < ROAD_HALF + BARRIER + 4.0,
-                Cross::Jump if ax < gap_half() => {
+                Cross::Jump if ax < gap_half(jump_half) => {
                     gap[i] = true;
                     no_wall[i] = true;
                     h[i] = floor;
                 }
                 Cross::Jump => {
-                    let u = 1.0 - (ax - gap_half()) / ramp_len();
+                    let u = 1.0 - (ax - gap_half(jump_half)) / ramp_len(jump_half);
                     // Eased in at the foot (no kink where it leaves the road), then climbing
                     // steadily to the lip.
                     let u = u.clamp(0.0, 1.0);
-                    lift[i] = crate::tuning::ramp_h() * u * u * (1.5 - 0.5 * u);
+                    lift[i] = jump_h(jump_half) * u * u * (1.5 - 0.5 * u);
                     h[i] += lift[i];
                 }
                 Cross::Bridge if ax < bridge_span() => {
@@ -1637,7 +1663,8 @@ pub(super) fn build_road(
         // The road below has no barriers where the ramps cross it (a bridge keeps them).
         if kind != Cross::Bridge {
             for &i in &under {
-                no_wall[i] = (pos[i].y - x.y).abs() < ROAD_HALF + BARRIER + 4.0;
+                let edge = if kind == Cross::Jump { jump_half } else { ROAD_HALF };
+                no_wall[i] = (pos[i].y - x.y).abs() < edge + BARRIER + 4.0;
             }
         }
     }

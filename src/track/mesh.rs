@@ -368,8 +368,8 @@ pub(super) fn build_road_meshes(
                 at(bank, hw, -drop),
                 at(bank, -hw, -drop),
             ];
-            let soil = c(th.soil.0 as u8, th.soil.1 as u8, th.soil.2 as u8);
-            plain.poly(&wall, shade(soil, 0.8));
+            // The lip of a jump is always concrete, on any theme.
+            plain.poly(&wall, shade(c(150, 148, 142), 0.85));
         }
         if road.gap[i] || road.gap[j] {
             continue;
@@ -384,6 +384,21 @@ pub(super) fn build_road_meshes(
         let normal = (top[3] - top[0]).cross(top[1] - top[0]);
         let lit = lighting(normal);
         textured.poly(&top, Color::new(lit, lit, lit, 1.0));
+        // A jump ramp stands on concrete sides, down to the ground, on any theme.
+        if (road.lift[i] > 0.0 || road.lift[j] > 0.0) && road.span[i] == 0.0 && road.span[j] == 0.0
+        {
+            for side in [-1.0f32, 1.0] {
+                let (oi, oj) = (side * (hi + 2.0), side * (hj + 2.0));
+                let face = [
+                    at(i, oi, 0.0),
+                    at(j, oj, 0.0),
+                    at(j, oj, -road.lift[j] - 8.0),
+                    at(i, oi, -road.lift[i] - 8.0),
+                ];
+                let k = lighting((face[1] - face[0]).cross(face[3] - face[0]));
+                plain.poly(&face, shade(c(150, 148, 142), k.max(0.55)));
+            }
+        }
     }
 
     // Raised kerbs on the inside of some bends of non-tar roads: a low ridge of weathered

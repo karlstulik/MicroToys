@@ -1454,8 +1454,10 @@ impl Game {
             let other_kinds: Vec<usize> = (0..car::KINDS)
                 .filter(|&k| k != self.livery.kind)
                 .collect();
-            let paints = rival_paints(self.livery.paint);
-            self.rival_car(i - 1, angle, slot(i - 1), paints[i - 1], &other_kinds)
+            let wants = self.field.map(|d| self.drivers.list[d].paint);
+            let paints = rival_paints(self.livery.paint, wants);
+            let kind = other_kinds[(i - 1) % other_kinds.len()];
+            self.rival_car(i - 1, angle, slot(i - 1), paints[i - 1], (kind, Tune::default()))
         };
         self.solo_tunes[i].apply(&mut car);
         self.cars.push(car);

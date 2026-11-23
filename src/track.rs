@@ -45,13 +45,14 @@ pub const UI_H: f32 = 896.0;
 /// height is lifted up the screen.
 pub const WALL_H: f32 = 6.0;
 const VIEW_CY: f32 = UI_H / 2.0; // screen y of the middle of the map
-/// Camera pitch: the view looks down at 45 degrees, so ground distances along y shrink by
-/// sin(45) and heights lift things up the screen by cos(45) per unit (both 1/sqrt 2).
-const TILT: f32 = std::f32::consts::FRAC_1_SQRT_2;
-const VIEW_H: f32 = SCREEN_H * TILT; // height of the whole map before zooming
+/// Camera pitch above the horizon: 35 degrees (90 = straight down). Ground distances along y
+/// shrink by sin(35) = `GROUND_Y`, and heights lift things up the screen by cos(35) = `LIFT`.
+const GROUND_Y: f32 = 0.573_576_4;
+const LIFT: f32 = 0.819_152_04;
+const VIEW_H: f32 = SCREEN_H * GROUND_Y; // height of the whole map before zooming
 const FAR_SCALE: f32 = 1.0; // width of the far edge relative to the near edge (1.0 = no perspective, so cars stay the same size)
-/// Scale from world to window pixels: the whole map fills the window.
-const ZOOM: f32 = UI_W / SCREEN_W;
+/// Scale from world to window pixels: the whole map fits the window width with a margin (the camera sits further away).
+const ZOOM: f32 = 0.8 * UI_W / SCREEN_W;
 
 /// The land reaches this far beyond the circuit on each side, enough to cover the whole window.
 /// Multiples of 32 so the map picture's tiled patterns stay aligned.
@@ -96,7 +97,7 @@ pub fn project(p: Vec2) -> (Vec2, f32) {
 /// Screen position of a world point `h` units above the ground.
 pub fn project3(p: Vec2, h: f32) -> Vec2 {
     let (s, scale) = project(p);
-    vec2(s.x, s.y - h * scale * TILT)
+    vec2(s.x, s.y - h * scale * LIFT)
 }
 
 /// Road half-width and barrier thickness inside a piece (pixels).
@@ -1526,7 +1527,7 @@ mod tests {
             // Ramps lift the road to `ramp_h` right next to the trench.
             let top = r.lift.iter().copied().fold(0.0, f32::max);
             assert!(
-                top > crate::tuning::ramp_h() * 0.9,
+                top > crate::tuning::ramp_h() * 0.55,
                 "seed {seed}: ramps only {top} high"
             );
         }
