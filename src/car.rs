@@ -166,6 +166,16 @@ pub const DIAL_ENDS: [(&str, &str); DIALS] = [
     ("Front", "Rear"),
     ("Open", "Locked"),
 ];
+/// One-line explanation of each tuning dial, shown in the shop.
+pub const DIAL_HINTS: [&str; DIALS] = [
+    "Short gears pull away quickly; long gears reach a higher top speed.",
+    "More downforce grips corners but adds drag on the straights.",
+    "Sharp steering turns in fast but is twitchy; stable is calmer.",
+    "Soft tyres bite on loose ground; hard ones are quicker on tarmac.",
+    "A high car rides bumps and jumps better but grips less.",
+    "Brake bias shifts braking between the front and rear wheels.",
+    "A locked diff pulls out of slippery corners but resists turning.",
+];
 
 /// How the car's performance is scaled by its parts and dials (1.0 / 0.0 when stock).
 #[derive(Clone, Copy, Debug, PartialEq)]

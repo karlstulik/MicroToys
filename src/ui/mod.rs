@@ -65,7 +65,7 @@ pub const OPTION_CARD: (f32, f32) = (316.0, 14.0);
 /// First dial row's top, the pitch between rows and a row's height.
 pub const DIAL_Y: (f32, f32, f32) = (304.0, 44.0, 36.0);
 /// The slider track runs from `DIAL_X.0` for `DIAL_X.1` pixels.
-pub const DIAL_X: (f32, f32) = (330.0, 364.0);
+pub const DIAL_X: (f32, f32) = (430.0, 300.0);
 pub const RACE_BTN_Y: f32 = 700.0;
 /// Rectangle (x, y, w, h) of the carousel card `off` places from the middle one (-1, 0, 1).
 pub fn carousel_rect(off: i32) -> (f32, f32, f32, f32) {

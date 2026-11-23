@@ -1364,16 +1364,9 @@ impl Game {
         } else if sel < TUNE_ROWS {
             let d = sel - SLOTS;
             lines.push((DIAL_NAMES[d].to_string(), 22.0, WHITE));
-            lines.push((
-                format!("{} <-> {}", DIAL_ENDS[d].0, DIAL_ENDS[d].1),
-                17.0,
-                LIGHTGRAY,
-            ));
-            lines.push((
-                "Free to change. Left / Right to turn.".to_string(),
-                17.0,
-                LIGHTGRAY,
-            ));
+            for l in wrap(crate::car::DIAL_HINTS[d], 27) {
+                lines.push((l, 16.0, LIGHTGRAY));
+            }
         } else {
             lines.push(("Ready?".to_string(), 22.0, WHITE));
             lines.push((
@@ -1579,7 +1572,7 @@ impl Game {
                 out.push(label(
                     28.0,
                     y,
-                    250.0,
+                    190.0,
                     DIAL_Y.2,
                     -1,
                     DIAL_NAMES[d],
