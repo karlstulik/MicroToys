@@ -1382,8 +1382,14 @@ impl Game {
             self.field = self.career.field.map(|d| d as usize);
         } else if !self.solo && matches!(self.mode, Mode::Quick | Mode::Split) {
             let window = career::QUICK_RANKS[self.difficulty.min(2)];
-            self.field = self.drivers.pick_field(window);
+            self.field = self.drivers.pick_field(window, Some(self.player_strength()));
         }
+    }
+
+    /// How strong the player is (skill from races driven, plus their fitted car), for matching
+    /// them with rivals of about their own strength.
+    fn player_strength(&self) -> f32 {
+        crate::drivers::player_strength(&self.tune, self.career.races)
     }
 
     /// Rival `i` of the grid: its look, personality, skills and the car (`kind`, `tune`) its driver
@@ -1641,12 +1647,16 @@ impl Game {
                     } else if self.cup_sel == CUPS.len() {
                         // A single race outside the cups: prize money, no points.
                         self.career.active = None;
+                        let me = self.player_strength();
                         self.career.field = self
                             .drivers
-                            .pick_field(career::shifted_ranks(
-                                career::QUICK_RANKS[1],
-                                self.career.difficulty,
-                            ))
+                            .pick_field(
+                                career::shifted_ranks(
+                                    career::QUICK_RANKS[1],
+                                    self.career.difficulty,
+                                ),
+                                Some(me),
+                            )
                             .map(|d| d as u32);
                         self.shop_sel = 0;
                         self.open_shop();
@@ -1655,12 +1665,16 @@ impl Game {
                         self.career.race = 0;
                         self.career.points = [0; 4];
                         // The shop shows who you will be racing against.
+                        let me = self.player_strength();
                         self.career.field = self
                             .drivers
-                            .pick_field(career::shifted_ranks(
-                                career::FIELD_RANKS[self.cup_sel],
-                                self.career.difficulty,
-                            ))
+                            .pick_field(
+                                career::shifted_ranks(
+                                    career::FIELD_RANKS[self.cup_sel],
+                                    self.career.difficulty,
+                                ),
+                                Some(me),
+                            )
                             .map(|d| d as u32);
                         self.shop_sel = 0;
                         self.save_career();
@@ -1818,6 +1832,11 @@ impl Game {
         let pressed = |k| keys.just_pressed(k);
         let mut act = pressed(KeyCode::Enter) || pressed(KeyCode::Space);
         let mut go = false;
+        let mut back = false;
+        let can_back = self.shop_can_go_back();
+        if self.shop_row == 5 && !can_back {
+            self.shop_row = 4;
+        }
         let dir = pressed(KeyCode::ArrowRight) as i32 - pressed(KeyCode::ArrowLeft) as i32;
         let (up, down) = (pressed(KeyCode::ArrowUp), pressed(KeyCode::ArrowDown));
         let cat = self.shop_cat;
@@ -1851,6 +1870,10 @@ impl Game {
                     step = 0;
                 }
             }
+            // Left of the Race button is Back (where there is one); Right returns.
+            4 if dir < 0 && can_back => self.shop_row = 5,
+            5 if dir > 0 => self.shop_row = 4,
+            5 if step != 0 => self.shop_row = 4,
             _ => {}
         }
         if self.shop_row < 2 || self.shop_row == 3 {
@@ -1899,6 +1922,12 @@ impl Game {
                     self.shop_row = 4;
                     go = self.click;
                 }
+                ShopHit::Back if can_back => {
+                    self.shop_row = 5;
+                    back = self.click;
+                    act = false;
+                }
+                ShopHit::Back => {}
             }
         }
         if act && self.shop_row == 2 {
@@ -1906,22 +1935,36 @@ impl Game {
             self.use_part(s, o);
         } else if act && self.shop_row == 4 {
             go = true;
+        } else if act && self.shop_row == 5 {
+            back = true;
         }
         if self.shop_row != 2 {
             // Only the options row tries a part on; elsewhere the car shows what is fitted.
             self.tune_view[self.shop_cat] = self.tune.fitted[self.shop_cat] as usize;
         }
         self.shop_sel = match (self.shop_row, self.shop_tab) {
+            (5, _) => TUNE_ROWS + 1,
             (4, _) => TUNE_ROWS,
             (3, _) | (0, 1) => SLOTS + self.shop_dial,
             _ => self.shop_cat,
         };
-        if go {
+        if back {
+            // Keep the parts bought and the dials set, and return to the cup dashboard.
+            self.shop_sel = 0;
+            self.state = State::CupSelect;
+            self.save_career();
+        } else if go {
             self.race_no += 1;
             self.shop_sel = 0;
             self.save_career();
             self.start_race();
         }
+    }
+
+    /// The shop offers Back (to the cup dashboard) in a career before a cup's first race and before
+    /// a single race; mid-cup it would throw the cup's points away, so there is none.
+    pub fn shop_can_go_back(&self) -> bool {
+        self.mode == Mode::Career && (self.career.active.is_none() || self.career.race == 0)
     }
 
     /// Turn the shop's carousel to slot `cat`; the options show what is fitted there.
@@ -2286,7 +2329,8 @@ impl Game {
             wins: self.career.wins,
             money: self.money,
         });
-        rows.sort_by(|a, b| b.wins.cmp(&a.wins).then(b.money.cmp(&a.money)));
+        // Cash does not count: most wins first, then the better win rate (fewer races for them).
+        rows.sort_by(|a, b| b.wins.cmp(&a.wins).then(a.races.cmp(&b.races)));
         rows
     }
 

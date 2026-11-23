@@ -1663,6 +1663,17 @@ impl Game {
             col: Color::new(0.1, 0.65, 0.25, 1.0),
             selected: sel == TUNE_ROWS,
         });
+        if self.shop_can_go_back() {
+            out.push(Hud::Button {
+                dx: BACK_BTN.2,
+                y: RACE_BTN_Y,
+                w: BACK_BTN.0,
+                h: BACK_BTN.1,
+                label: "BACK".into(),
+                col: Color::new(0.45, 0.45, 0.55, 1.0),
+                selected: sel == TUNE_ROWS + 1,
+            });
+        }
         out.push(Hud::CenterAt {
             s: "Left / Right: browse   Up / Down: move   Enter / click: fit, buy or race".into(),
             y: RACE_BTN_Y + RACE_BTN.1 + 34.0,

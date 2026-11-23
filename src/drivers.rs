@@ -99,6 +99,13 @@ fn rating(m: &Mods, w: &[f32; 7]) -> f32 {
     s.iter().zip(w).map(|(a, b)| a * b).sum::<f32>() / total
 }
 
+/// How strong the player is on the scale of `Driver::overall_strength`: a skill guessed from the
+/// races they have driven (they start as a novice and learn) plus how good their fitted car is.
+pub fn player_strength(tune: &Tune, races: u32) -> f32 {
+    let skill = (0.3 + 0.012 * races as f32).min(0.8);
+    skill + 0.5 * (rating(&tune.mods(), &[1.0; 7]) - 0.5)
+}
+
 /// Aspects each style likes to work on when they learn.
 fn favoured(p: Personality) -> &'static [usize] {
     match p {
@@ -158,6 +165,17 @@ impl Driver {
     /// used to settle races the player does not see.
     pub fn strength(&self, kind: usize, paved: bool) -> f32 {
         self.overall() + 0.5 * (self.car_rating(kind, paved) - 0.5)
+    }
+
+    /// Skill and car together on the scale of `strength`: the driver's best design, averaged over
+    /// paved and loose roads. This is what ranks the drivers and what the player is matched to.
+    pub fn overall_strength(&self) -> f32 {
+        let best = |paved: bool| {
+            (0..KINDS)
+                .map(|k| self.strength(k, paved))
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        0.5 * (best(true) + best(false))
     }
 
     /// The car they would drive from `allowed`: the best for the road, with a soft spot for the
@@ -351,20 +369,38 @@ impl Drivers {
         Drivers { list, rng }
     }
 
-    /// Driver indices from the best to the weakest.
+    /// Driver indices from the best to the weakest, by skill and car together
+    /// (`Driver::overall_strength`).
     pub fn ranking(&self) -> Vec<usize> {
         let mut r: Vec<usize> = (0..self.list.len()).collect();
-        r.sort_by(|&a, &b| self.list[b].overall().total_cmp(&self.list[a].overall()));
+        r.sort_by(|&a, &b| {
+            self.list[b]
+                .overall_strength()
+                .total_cmp(&self.list[a].overall_strength())
+        });
         r
     }
 
-    /// Three different drivers drawn from ranks `window.0..window.1` of the ranking (0 = best).
-    pub fn pick_field(&mut self, window: (usize, usize)) -> [usize; 3] {
+    /// Three different drivers from ranks `window.0..window.1` of the ranking (0 = best). With
+    /// the player's strength (`player_strength`) the three closest to it are drawn, with a little
+    /// noise so the same names do not come up every time; without it they are drawn at random.
+    pub fn pick_field(&mut self, window: (usize, usize), player: Option<f32>) -> [usize; 3] {
         let ranks = self.ranking();
         let hi = window.1.min(ranks.len()).max(3);
         let lo = window.0.min(hi - 3);
         let mut pool: Vec<usize> = ranks[lo..hi].to_vec();
         self.rng.shuffle(&mut pool);
+        if let Some(p) = player {
+            let mut keyed: Vec<(f32, usize)> = pool
+                .iter()
+                .map(|&i| {
+                    let gap = (self.list[i].overall_strength() - p).abs();
+                    (gap + self.rng.unit() * 0.03, i)
+                })
+                .collect();
+            keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+            pool = keyed.into_iter().map(|k| k.1).collect();
+        }
         [pool[0], pool[1], pool[2]]
     }
 
@@ -580,17 +616,33 @@ mod tests {
         let mut w = Drivers::new();
         let ranks = w.ranking();
         for _ in 0..20 {
-            let f = w.pick_field((10, 20));
+            let f = w.pick_field((10, 20), None);
             assert!(f[0] != f[1] && f[1] != f[2] && f[0] != f[2]);
             assert!(f.iter().all(|i| ranks[10..20].contains(i)));
         }
-        let f = w.pick_field((18, 99));
+        let f = w.pick_field((18, 99), None);
         assert!(f.iter().all(|i| *i < DRIVERS));
         let kinds = w.prepare_field(&f, &[1, 2, 3, 4], true);
         let mut k: Vec<usize> = kinds.iter().map(|c| c.0).collect();
         k.sort();
         k.dedup();
         assert_eq!(k.len(), 3, "a different design each");
+    }
+
+    #[test]
+    fn fields_match_the_players_strength() {
+        let mut w = Drivers::new();
+        let ranks = w.ranking();
+        let at = |i: usize| w.list[ranks[i]].overall_strength();
+        assert!(at(0) >= at(19), "ranking runs from best to weakest");
+        let weak = at(17);
+        let f = w.pick_field((0, 20), Some(weak));
+        let gap = |w: &Drivers, f: [usize; 3]| {
+            f.iter().map(|&i| (w.list[i].overall_strength() - weak).abs()).sum::<f32>()
+        };
+        let matched = gap(&w, f);
+        let strong = w.pick_field((0, 20), Some(at(0)));
+        assert!(matched < gap(&w, strong), "a weak player meets weaker drivers than a strong one");
     }
 
     #[test]

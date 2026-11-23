@@ -15,6 +15,9 @@ pub const PREVIEW: (f32, f32, f32) = (16.0, 480.0, 200.0);
 /// How long the showroom celebrates a purchase (seconds).
 pub const FLASH_TIME: f32 = 0.9;
 pub const RACE_BTN: (f32, f32) = (340.0, 56.0); // size
+/// The shop's Back button (to the cup dashboard), left of the Race button: size and the offset of
+/// its centre from the middle of the window.
+pub const BACK_BTN: (f32, f32, f32) = (160.0, 56.0, -270.0);
 pub const NEXT_BTN: (f32, f32, f32) = (380.0, 420.0, 60.0); // results screen button: y, w, h
 
 /// Pause menu entries as (text y, text size): Resume, Options, Quit to main menu.
@@ -117,6 +120,8 @@ pub enum ShopHit {
     /// Dial `.0`; the value is set when the pointer is on the track, at that notch.
     Dial(usize, Option<u32>),
     Race,
+    /// The Back button (only where the shop offers one).
+    Back,
 }
 
 /// What the pointer is over in the shop when tab `tab` is shown.
@@ -153,6 +158,10 @@ pub fn shop_hit(p: Vec2, tab: usize) -> Option<ShopHit> {
                 ));
             }
         }
+    }
+    let bx = (UI_W - BACK_BTN.0) / 2.0 + BACK_BTN.2;
+    if p.x >= bx && p.x <= bx + BACK_BTN.0 && p.y >= RACE_BTN_Y && p.y <= RACE_BTN_Y + BACK_BTN.1 {
+        return Some(ShopHit::Back);
     }
     in_centered_rect(p, RACE_BTN_Y, RACE_BTN.0, RACE_BTN.1).then_some(ShopHit::Race)
 }
