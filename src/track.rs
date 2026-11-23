@@ -734,6 +734,15 @@ impl Layout {
                 parts[i].surface = back;
             }
         }
+        // Deep mud is a slog, so it only covers a small share of the lap: the rest turns to dirt.
+        let mud_cap = ((m as f32 * tuning::gen_mud_share() / 100.0).ceil() as usize).max(1);
+        let mut mud_seen = 0;
+        for p in parts.iter_mut().filter(|p| p.surface == Surface::Mud) {
+            mud_seen += 1;
+            if mud_seen > mud_cap {
+                p.surface = Surface::Dirt;
+            }
+        }
         if th.paved {
             parts.iter_mut().for_each(|p| p.surface = Surface::Asphalt);
         }

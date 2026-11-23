@@ -150,7 +150,8 @@ tunables! {
     gen_track_width, "Track line width (px)", "Map generator/Starting tracks", 1.3, 0.5, 4.0, true;
     gen_track_opacity, "Track darkness (%)", "Map generator/Starting tracks", 100.0, 20.0, 200.0, true;
     gen_pure_dirt, "Pure dirt track chance (%)", "Map generator/Surfaces/Sections", 15.0, 0.0, 100.0, true;
-    gen_rule_sand_limit, "Keep sand sections short", "Map generator/Surfaces/Sections", 1.0, 0.0, 1.0, true;
+    gen_mud_share, "Most of the lap that is mud road (%)", "Map generator/Surfaces/Sections", 15.0, 0.0, 100.0, true;
+    gen_rule_sand_limit,"Keep sand sections short", "Map generator/Surfaces/Sections", 1.0, 0.0, 1.0, true;
     gen_rule_snow, "Snowy surfaces on snow maps", "Map generator/Surfaces/Sections", 1.0, 0.0, 1.0, true;
     gen_rule_paved_start, "Start and finish are tarmac", "Map generator/Surfaces/Sections", 1.0, 0.0, 1.0, true;
     gen_rule_crossing_dirt, "Crossing ground is dirt", "Map generator/Crossings", 1.0, 0.0, 1.0, true;
@@ -356,6 +357,7 @@ pub fn help(name: &str) -> &'static str {
         "gen_history_max" => "Most laps of earlier traffic whose tyre tracks the road starts with, when the map does not fix the amount.",
         "gen_pure_dirt" => "Chance (%) that a map on loose ground is dirt all the way round (start line still tarmac).",
         "gen_rule_sections" => "Off: the whole lap is one surface.",
+        "gen_mud_share" => "Most of the road shapes that may be deep-mud road; any more turn to dirt. 100 = no limit.",
         "gen_rule_sand_limit" => "Off: sand may run for several shapes in a row (brutal).",
         "gen_rule_snow" => "Off: snow maps use the ordinary surfaces.",
         "gen_rule_paved_start" => "Off: the start line pieces take the section's surface like any other.",
