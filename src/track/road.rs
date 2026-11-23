@@ -119,6 +119,9 @@ pub(super) struct Lump {
     pub(super) h: f32,
 }
 
+/// How far earth may rise above a puddle's floor before the water stops there (pixels).
+pub(super) const PUDDLE_BANK: f32 = 0.8;
+
 /// Length of a lump's abrupt drop-off lip (pixels).
 pub(super) const LUMP_LIP: f32 = 28.0;
 
@@ -423,9 +426,19 @@ impl Road {
 
     /// Index of the liquid puddle containing `p`.
     pub(super) fn puddle_idx(&self, p: Vec2) -> Option<usize> {
-        self.puddles
-            .iter()
-            .position(|u| u.kind != Liquid::Ice && Self::puddle_d2(u, p) < 1.0)
+        self.puddles.iter().position(|u| {
+            u.kind != Liquid::Ice && Self::puddle_d2(u, p) < 1.0 && self.puddle_holds(u, p)
+        })
+    }
+
+    /// True if water standing at `u`'s level can lie at `p`: the water moulds around dirt
+    /// mounds, so it stops where earth rises more than a little above the pool's floor.
+    pub(super) fn puddle_holds(&self, u: &Puddle, p: Vec2) -> bool {
+        if self.lumps.is_empty() {
+            return true;
+        }
+        let at = |q: Vec2| self.lumps.iter().map(|l| l.height_at(q)).sum::<f32>();
+        at(p) <= at(u.c) + PUDDLE_BANK
     }
 
     /// How deep the liquid is at `p`, 0..1: the puddle's own depth, fading to nothing towards its
@@ -1028,10 +1041,30 @@ pub(super) fn build_road(
         }
         // The road must be fairly straight, dirt, and clear of sharp corners a short way either side.
         let stride = crate::tuning::count(crate::tuning::gen_lump_stride()).max(1) as isize;
-        (-reach..=reach).all(|s| {
+        // Ahead of the mound the road stays straight a little further, so a mound never sits
+        // right where a bend begins.
+        let margin = crate::tuning::count(crate::tuning::gen_lump_curve_margin()) as isize;
+        (-reach..=reach + margin).all(|s| {
             let k = (i + n).wrapping_add_signed(s * stride) % n;
             part[k] != 0 && lumpy(k) && dir(k).dot(d0) > straight
         })
+    };
+    // A curve lies just beyond the straight run on both sides, so the straight is boxed in
+    // between two bends: cars leave one with room to build speed for the ramp and must brake
+    // for the next. Used for the knot, which holds the biggest mounds.
+    let between_curves = |i: usize, reach: isize| {
+        let d0 = dir(i);
+        let straight = crate::tuning::gen_lump_straight();
+        let stride = crate::tuning::count(crate::tuning::gen_lump_stride()).max(1) as isize;
+        let margin = crate::tuning::count(crate::tuning::gen_lump_curve_margin()) as isize;
+        let from = (reach + margin) * stride + 1;
+        let bend = |sign: isize| {
+            (from..from + 12).any(|s| {
+                let k = (i + n).wrapping_add_signed(sign * s) % n;
+                dir(k).dot(d0) <= straight
+            })
+        };
+        bend(-1) && bend(1)
     };
     let mut order: Vec<usize> = (0..n).collect();
     for k in (1..n).rev() {
@@ -1110,14 +1143,14 @@ pub(super) fn build_road(
         let is_cluster = dirty
             && !is_field
             && crate::tuning::chance(crate::tuning::gen_cluster_chance())
-            && straight_run(
-                i,
+            && {
                 // A big, spread-out cluster needs a long enough straight to sit on.
-                ((crate::tuning::gen_cluster_spread()
+                let reach = ((crate::tuning::gen_cluster_spread()
                     / crate::tuning::count(crate::tuning::gen_lump_stride()).max(1) as f32)
                     .ceil() as isize)
-                    .max(6),
-            );
+                    .max(6);
+                straight_run(i, reach) && between_curves(i, reach)
+            };
         clusters.push(is_cluster);
         let gap = if is_field { field_gap } else { chain_gap };
         let links = if is_cluster {
@@ -1427,11 +1460,16 @@ pub(super) fn build_road(
                 )
                 .max(2);
                 let spread = crate::tuning::gen_cluster_spread();
-                (0..count)
+                let mut knot: Vec<(isize, f32)> = (0..count)
                     .map(|_| {
                         let d = (rand::gen_range(-1.0f32, 1.0) * spread).round() as isize;
-                        ((i0 + n).wrapping_add_signed(d) % n, rand::gen_range(-1.0f32, 1.0))
+                        (d, rand::gen_range(-1.0f32, 1.0))
                     })
+                    .collect();
+                // In driving order, so the first lump of the knot is the one met first.
+                knot.sort_by_key(|&(d, _)| d);
+                knot.into_iter()
+                    .map(|(d, off)| ((i0 + n).wrapping_add_signed(d) % n, off))
                     .collect()
             } else if fields[ci] {
                 vec![
@@ -1445,6 +1483,7 @@ pub(super) fn build_road(
             } else {
                 vec![(i0, off0)]
             };
+            let first_lump = lumps.len();
             for (i, off_hint) in spots {
                 // A good spread from small to big mounds, with the odd really large one.
                 let mut r = rand::gen_range(0.0f32, 1.0);
@@ -1471,6 +1510,20 @@ pub(super) fn build_road(
                     hw: w,
                     h: height,
                 });
+            }
+            if clusters[ci] && lumps.len() > first_lump {
+                // The biggest lump of a knot comes first; swap it with the first one's size.
+                let knot = &mut lumps[first_lump..];
+                let big = (0..knot.len())
+                    .max_by(|&a, &b| knot[a].h.total_cmp(&knot[b].h))
+                    .unwrap_or(0);
+                if big != 0 {
+                    let (h0, l0) = (knot[0].h, knot[0].len);
+                    knot[0].h = knot[big].h;
+                    knot[0].len = knot[big].len;
+                    knot[big].h = h0;
+                    knot[big].len = l0;
+                }
             }
         }
     }
@@ -1506,9 +1559,9 @@ pub(super) fn build_road(
                 continue;
             }
         }
-        if starts.iter().any(|&s| gap(i, s) < crate::tuning::count(crate::tuning::gen_puddle_lump_gap()))
-            || centres.iter().any(|&c| gap(i, c) < crate::tuning::count(crate::tuning::gen_puddle_gap()))
-        {
+        // Puddles may lie among the mounds (they settle into the hollows later), but never
+        // start out on top of one.
+        if centres.iter().any(|&c| gap(i, c) < crate::tuning::count(crate::tuning::gen_puddle_gap())) {
             continue;
         }
         let ry = (rand::gen_range(14.0f32, 20.0) * crate::tuning::puddle_size()).min(hw[i] * 0.5);
@@ -1517,6 +1570,9 @@ pub(super) fn build_road(
             continue;
         }
         let off = rand::gen_range(-reach, reach);
+        if lumps.iter().map(|l| l.height_at(pos[i] + nrm[i] * off)).sum::<f32>() > 0.3 {
+            continue;
+        }
         let tangent = vec2(nrm[i].y, -nrm[i].x);
         let zc = h[i];
         for k in -9i32..=9 {
@@ -1662,6 +1718,40 @@ pub(super) fn build_road(
             }
         }
         mud.push(patch);
+    }
+
+    //    e2) Small mounds: low bumps scattered about on every dirt or mud straight, so the road
+    //        is rough everywhere and not just where a chain of big ones sits.
+    {
+        let want = crate::tuning::count(crate::tuning::gen_small_mounds());
+        let tallest = crate::tuning::gen_small_mound_h();
+        let mut placed = 0;
+        for _ in 0..want * 12 {
+            if placed >= want {
+                break;
+            }
+            let k = rand::gen_range(0, n);
+            if part[k] == 0
+                || !straight_run(k, 3)
+                || lumps.iter().any(|l| l.c.distance(pos[k]) < 30.0)
+                || centres.iter().any(|&c| gap(k, c) < 14)
+                || mud.iter().any(|m| m.c.distance(pos[k]) < m.rx.max(m.ry) + 24.0)
+            {
+                continue;
+            }
+            let height = tallest * rand::gen_range(0.33f32, 1.0);
+            let w = lump_half_width(hw[k]).max(20.0).min((hw[k] - 4.0).max(1.0));
+            let reach = (hw[k] - 4.0 - w).max(0.0);
+            let off_hint = rand::gen_range(-1.0f32, 1.0);
+            lumps.push(Lump {
+                c: pos[k] + nrm[k] * (off_hint * reach).clamp(-reach, reach),
+                dir: dir(k),
+                len: height / rand::gen_range(0.28f32, 0.34),
+                hw: w,
+                h: height,
+            });
+            placed += 1;
+        }
     }
 
     //    f) The jump at a crossing: ramps up to the trench either side, and the trench floor
@@ -1920,12 +2010,22 @@ pub(super) fn build_road(
                 if pos[kc].distance(c) > hw[kc] + 8.0 {
                     continue;
                 }
-                // Roll downhill, a sample at a time, until the ground stops falling.
+                // Roll downhill, a sample at a time, until the ground stops falling. Heaps of
+                // earth count: a puddle ends up in the hollow at the foot of a mound.
+                let off0 = (c - pos[kc]).dot(nrm[kc]);
+                let ground = |k: usize| {
+                    h[k] + if is_mud {
+                        0.0
+                    } else {
+                        let p = pos[k] + nrm[k] * off0;
+                        lumps.iter().map(|l| l.height_at(p)).sum::<f32>()
+                    }
+                };
                 let mut k = kc;
                 for _ in 0..reach {
                     let (a, b) = ((k + n - 1) % n, (k + 1) % n);
-                    let next = if h[a] < h[b] { a } else { b };
-                    if h[next] >= h[k] - 0.05 || !sink_ok(next) {
+                    let next = if ground(a) < ground(b) { a } else { b };
+                    if ground(next) >= ground(k) - 0.05 || !sink_ok(next) {
                         break;
                     }
                     k = next;
@@ -1960,6 +2060,10 @@ pub(super) fn build_road(
                 u.c = new_c;
                 u.dir = vec2(nrm[k].y, -nrm[k].x);
                 u.z = h[k] + dz;
+                if !is_mud {
+                    // Water lies on top of any earth still heaped at the spot it settled in.
+                    u.z += lumps.iter().map(|l| l.height_at(new_c)).sum::<f32>();
+                }
             }
         }
     }

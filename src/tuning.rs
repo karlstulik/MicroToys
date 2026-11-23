@@ -198,6 +198,9 @@ tunables! {
     gen_ramps, "Road ramp limit", "Map generator/Jumps/Ramps", 7.0, 0.0, 30.0, true;
     gen_stones, "Stone limit", "Map generator/Land/Terrain", 80.0, 0.0, 300.0, true;
     gen_lump_starts, "Dirt lump chain start limit", "Map generator/Jumps/Mounds", 60.0, 0.0, 100.0, true;
+    gen_lump_curve_margin, "Mound clearance before a curve (steps)", "Map generator/Jumps/Mounds", 3.0, 0.0, 12.0, true;
+    gen_small_mounds, "Small mound limit", "Map generator/Jumps/Mounds", 40.0, 0.0, 150.0, true;
+    gen_small_mound_h, "Small mound height, tallest (px)", "Map generator/Jumps/Mounds", 7.0, 1.0, 20.0, true;
     gen_rule_ramps_horizontal, "Ramps only on straights across the screen", "Map generator/Jumps/Ramps", 1.0, 0.0, 1.0, true;
     gen_rule_ramps_tarmac, "Ramps allowed on tarmac", "Map generator/Jumps/Ramps", 0.0, 0.0, 1.0, true;
     gen_rule_ramps_clear, "Keep ramps clear of puddles, mud and lumps", "Map generator/Jumps/Ramps", 1.0, 0.0, 1.0, true;
@@ -239,7 +242,7 @@ tunables! {
     gen_mud_mound_gap_max, "Mound crest to mud edge, most (px)", "Map generator/Jumps/Mounds", 50.0, 0.0, 100.0, true;
     gen_field_gap, "Rally field link spacing (samples)", "Map generator/Jumps/Mounds", 30.0, 0.0, 60.0, true;
     gen_field_stagger, "Rally field mound stagger (samples)", "Map generator/Jumps/Mounds", 10.0, 0.0, 30.0, true;
-    gen_lump_width_min, "Lump half-width, narrowest (px)", "Map generator/Jumps/Mounds", 12.0, 4.0, 80.0, true;
+    gen_lump_width_min, "Lump half-width, narrowest (px)", "Map generator/Jumps/Mounds", 26.0, 4.0, 80.0, true;
     gen_lump_width_max, "Lump half-width, widest (px)", "Map generator/Jumps/Mounds", 50.0, 4.0, 80.0, true;
     gen_lump_full_chance, "Chance a lump spans the whole road (%)", "Map generator/Jumps/Mounds", 25.0, 0.0, 100.0, true;
     gen_cluster_height, "Cluster lump height (% of normal)", "Map generator/Jumps/Mounds", 60.0, 20.0, 100.0, true;
@@ -413,6 +416,9 @@ pub fn help(name: &str) -> &'static str {
         "gen_ramps" => "Most gradual-climb road ramps (crests).",
         "gen_stones" => "Most stones lying on the road.",
         "gen_lump_starts" => "Most places a dirt lump chain may start from.",
+        "gen_lump_curve_margin" => "How many lump strides of straight road must lie ahead of a mound, so it keeps clear of where a curve begins.",
+        "gen_small_mounds" => "Most small mounds scattered along dirt and mud straights, on top of the usual chains.",
+        "gen_small_mound_h" => "Tallest of the small scattered mounds (px); they start at a third of this.",
         "gen_rule_ramps_horizontal" => "On: road ramps only go on straights that run left or right, so they are seen from the side. Off: any straight direction.",
         "gen_rule_ramps_tarmac" => "On: road ramps may also go on paved stretches and tarmac maps. Off: loose surfaces only.",
         "gen_rule_fluid_settle" => "On: puddles and mud run downhill and collect at the bottom of dips, hollows and the valleys between mounds. Off: they stay where they were placed.",

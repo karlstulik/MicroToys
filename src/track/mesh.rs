@@ -590,11 +590,25 @@ pub(super) fn build_road_meshes(
             let (_, seg, t) = road.nearest(pt);
             road.lerp_h(seg, t) + road.lump_h(pt) + 0.41
         };
-        let ring: Vec<Vec3> = (0..14)
+        // The outline moulds around dirt mounds: each spoke stops where earth rises above the
+        // pool's floor.
+        const SPOKES: usize = 28;
+        let ring: Vec<Vec3> = (0..SPOKES)
             .map(|v| {
-                let a = v as f32 * std::f32::consts::TAU / 14.0;
-                let wob = 0.86 + 0.28 * hash01(k * 31 + v, 7);
-                let pt = u.c + u.dir * (a.cos() * u.rx * wob) + side * (a.sin() * u.ry * wob);
+                let a = v as f32 * std::f32::consts::TAU / SPOKES as f32;
+                let wob = 0.86 + 0.28 * hash01(k * 31 + v / 2, 7);
+                let dir_pt = |s: f32| {
+                    u.c + u.dir * (a.cos() * u.rx * wob * s) + side * (a.sin() * u.ry * wob * s)
+                };
+                let mut reach = 1.0f32;
+                for step in 1..=8 {
+                    let s = step as f32 / 8.0;
+                    if !road.puddle_holds(u, dir_pt(s)) {
+                        reach = (s - 1.0 / 8.0).max(0.0);
+                        break;
+                    }
+                }
+                let pt = dir_pt(reach);
                 vec3(pt.x, pt.y, surface_z(pt))
             })
             .collect();
