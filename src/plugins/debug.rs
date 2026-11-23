@@ -92,6 +92,17 @@ pub fn apply_debug_start(game: &mut Game) {
             game.save_exists = Career::exists();
             game.save_info = game.save_summary();
         }
+        Some("garage") => {
+            game.new_career();
+            game.money = 5000;
+            game.open_garage();
+            // MICROTOYS_TAB=n: own a car and show shop tab n (0 upgrades, 1 tuning, 3 paint).
+            if let Some(t) = env("MICROTOYS_TAB").and_then(|s| s.parse::<usize>().ok()) {
+                game.career.fleet.push([0; crate::car::LIVERY_FIELDS + crate::car::TUNE_FIELDS]);
+                game.shop_tab = t;
+                game.shop_row = if t == 2 { 6 } else { 0 };
+            }
+        }
         Some("shop") => {
             game.new_career();
             game.career.active = Some(0);

@@ -317,6 +317,12 @@ pub struct Game {
     /// Shop selection: the part slots, then the dials, then the Race button (`TUNE_ROWS`).
     /// Derived from `shop_cat`, `shop_row` and `shop_dial` after every shop input.
     pub shop_sel: usize,
+    /// The design under the cursor on the shop's Cars tab.
+    pub shop_car: usize,
+    /// The row under the cursor on the shop's Paint tab.
+    pub shop_paint: usize,
+    /// The shop is open as the career garage (from the dashboard), not before a race.
+    pub shop_garage: bool,
     /// The part slot shown on the shop's carousel.
     pub shop_cat: usize,
     /// The shop's parent tab: 0 Upgrades (carousel and options), 1 Tuning (the dials).
@@ -555,6 +561,9 @@ impl Game {
             captured: None,
             display_dirty: false,
             shop_sel: 0,
+            shop_car: 0,
+            shop_paint: 0,
+            shop_garage: false,
             shop_cat: 0,
             shop_tab: 0,
             shop_row: 0,
@@ -712,14 +721,61 @@ impl Game {
         self.livery = Livery::default();
         self.garage_sel = 0;
         self.tune = Tune::default();
-        self.money = 0;
+        // Some cash and no car: the first stop is the showroom, to buy one.
+        self.money = START_CASH;
         self.race_no = 0;
         self.last_prize = 0;
         self.cup_sel = 0;
         self.menu = None;
+        self.dash_msg.clear();
         self.start_race();
-        self.state = State::Garage;
+        // The dashboard first; its Garage button leads to the cars, upgrades and tuning.
+        self.dash_msg = "Welcome! Open the Garage to buy your first car".into();
+        self.state = State::CupSelect;
         self.save_career();
+    }
+
+    /// Write the car being driven (look and parts) back into the fleet.
+    fn sync_fleet(&mut self) {
+        self.write_fleet();
+    }
+
+    fn write_fleet(&mut self) {
+        let mut car = [0; LIVERY_FIELDS + TUNE_FIELDS];
+        car[..LIVERY_FIELDS].copy_from_slice(&self.livery.to_array());
+        car[LIVERY_FIELDS..].copy_from_slice(&self.tune.to_array());
+        if let Some(slot) = self.career.fleet.get_mut(self.career.current) {
+            *slot = car;
+        }
+    }
+
+    /// Make fleet car `i` the one being driven.
+    fn load_car(&mut self, i: usize) {
+        let Some(car) = self.career.fleet.get(i).copied() else {
+            return;
+        };
+        self.career.current = i;
+        self.livery = Livery::from_array(std::array::from_fn(|k| car[k]));
+        self.tune = Tune::from_array(std::array::from_fn(|k| car[LIVERY_FIELDS + k]));
+    }
+
+    /// Whether the player already has a car of design `kind` (only one of each is allowed).
+    pub fn owns_design(&self, kind: usize) -> bool {
+        self.career.fleet.iter().any(|c| c[0] as usize == kind)
+    }
+
+    /// Buy the car on show (its design sets the price) with stock parts and drive it from now on.
+    fn buy_car(&mut self) -> bool {
+        let price = CAR_PRICES[self.livery.kind];
+        if self.money < price || self.owns_design(self.livery.kind) {
+            return false;
+        }
+        self.money -= price;
+        self.tune = Tune::default();
+        self.career.fleet.push([0; LIVERY_FIELDS + TUNE_FIELDS]);
+        self.career.current = self.career.fleet.len() - 1;
+        self.write_fleet();
+        true
     }
 
     /// Resume the saved career: mid-cup goes to the shop before the next race, otherwise the cup screen.
@@ -729,8 +785,13 @@ impl Game {
         };
         self.track_ready = true; // keep the demo map; a new one is made when the race starts
         self.mode = Mode::Career;
-        self.tune = Tune::from_array(c.tune);
-        self.livery = Livery::from_array(c.livery);
+        let car = c.fleet.get(c.current).copied();
+        self.tune = car.map_or_else(Tune::default, |a| {
+            Tune::from_array(std::array::from_fn(|k| a[LIVERY_FIELDS + k]))
+        });
+        self.livery = car.map_or_else(Livery::default, |a| {
+            Livery::from_array(std::array::from_fn(|k| a[k]))
+        });
         self.money = c.money;
         self.race_no = 0;
         self.last_prize = 0;
@@ -742,13 +803,14 @@ impl Game {
         self.career = c;
         self.menu = None;
         self.start_race();
+        self.shop_garage = false;
         self.state = if self.career.active.is_some() {
             State::Shop
         } else {
             State::CupSelect
         };
         if matches!(self.state, State::Shop) {
-            self.open_shop();
+            self.open_shop(); // (no car yet: the shop opens on its Cars tab)
         }
         if self
             .career
@@ -766,6 +828,7 @@ impl Game {
     }
 
     pub fn save_career(&mut self) {
+        self.sync_fleet();
         self.career.money = self.money;
         self.career.tune = self.tune.to_array();
         self.career.livery = self.livery.to_array();
@@ -932,6 +995,7 @@ impl Game {
         let mut cal = keys.just_pressed(KeyCode::KeyC);
         let mut skip = keys.just_pressed(KeyCode::KeyN);
         let mut menu = keys.just_pressed(KeyCode::KeyM);
+        let mut garage = keys.just_pressed(KeyCode::KeyG);
         if let Some(hit) = self.pointer().and_then(cup_hit) {
             match hit {
                 DashHit::Row(r) if self.dash_top + r < n => {
@@ -943,6 +1007,7 @@ impl Game {
                 DashHit::Calendar => cal |= self.click,
                 DashHit::SkipDay => skip |= self.click,
                 DashHit::Menu => menu |= self.click,
+                DashHit::Garage => garage |= self.click,
             }
         }
         // The mouse wheel scrolls the list; the selection follows into view.
@@ -980,9 +1045,19 @@ impl Game {
             self.cal_open = true;
             self.cal_month = 0;
         }
+        if garage {
+            self.open_garage();
+        }
         if menu {
             self.open_menu();
         }
+    }
+
+    /// Open the garage from the dashboard: the shop (cars, upgrades, tuning) with no race ahead.
+    pub fn open_garage(&mut self) {
+        self.dash_msg.clear();
+        self.shop_garage = true;
+        self.open_shop();
     }
 
     /// Move the calendar on one day without racing; a booked event that starts today is missed.
@@ -1002,6 +1077,10 @@ impl Game {
         let Some(e) = self.career.events.get(i).copied() else {
             return;
         };
+        if self.career.fleet.is_empty() {
+            self.dash_msg = "You need a car first - open the Garage".into();
+            return;
+        }
         self.career.start_event(i);
         self.career.active = e.cup;
         if e.cup.is_some() {
@@ -1009,6 +1088,7 @@ impl Game {
             self.career.points = [0; 4];
         }
         self.dash_msg.clear();
+        self.shop_garage = false;
         self.shop_sel = 0;
         self.save_career(); // (`open_shop` picks this race's rivals)
         self.open_shop();
@@ -1726,8 +1806,8 @@ impl Game {
         rival.stripe_color = PAINTS[contrast_paint(paint)].1;
         rival.logo = RIVAL_LOGOS[i];
         rival.logo_color = rival.stripe_color;
+        rival.kind = kind; // (before the tune: each design has its own performance)
         tune.apply(&mut rival);
-        rival.kind = kind;
         if self.menu.is_some() {
             // The menu demo shows everyone driving as well as they can, and has no ramming: the
             // madman drives a tidy race like everyone else.
@@ -2021,14 +2101,24 @@ impl Game {
         self.state = State::Shop;
         self.shop_sel = 0;
         self.shop_cat = 0;
-        self.shop_tab = 0;
-        self.shop_row = 0;
+        // The garage opens on its carousel of cars; a pre-race shop on the upgrades.
+        let garage = self.mode == Mode::Career && (self.shop_garage || self.career.fleet.is_empty());
+        self.shop_tab = if garage { 2 } else { 0 };
+        self.shop_car = self
+            .career
+            .fleet
+            .get(self.career.current)
+            .map_or(0, |c| c[0] as usize);
+        self.shop_row = if self.shop_tab == 2 { 6 } else { 0 };
         self.shop_dial = 0;
         self.tune_view = self.tune.fitted.map(|f| f as usize);
         // A career race is built from its own seed and properties; anything else is random.
-        self.track = self.career_race_track().unwrap_or_else(|| Track::generate_varied(4));
-        self.track_ready = true;
-        self.track_dirty = true;
+        // The garage keeps the map already on screen.
+        if !(self.shop_garage && self.mode == Mode::Career) {
+            self.track = self.career_race_track().unwrap_or_else(|| Track::generate_varied(4));
+            self.track_ready = true;
+            self.track_dirty = true;
+        }
         self.fx.clear();
         self.fx
             .lay_old_tracks(&self.track, crate::track::spec::tyre_laps());
@@ -2103,6 +2193,9 @@ impl Game {
 
     /// Fit the part under the cursor, buying it first if it is not owned yet and affordable.
     fn use_part(&mut self, slot: usize, option: usize) {
+        if self.mode == Mode::Career && self.career.fleet.is_empty() {
+            return; // no car to fit it to
+        }
         if self.tune.is_owned(slot, option) {
             self.tune.fit(slot, option);
         } else if self.money >= PARTS[slot][option].price {
@@ -2123,6 +2216,14 @@ impl Game {
         let mut go = false;
         let mut back = false;
         let can_back = self.shop_can_go_back();
+        let tabs = tab_count();
+        let no_car = self.mode == Mode::Career && self.career.fleet.is_empty();
+        if no_car {
+            self.shop_tab = 2; // parts and dials need a car: the Cars tab is the only way on
+        }
+        if self.shop_tab == 2 && self.shop_row == 0 {
+            self.shop_row = 6; // no tab buttons on the car carousel
+        }
         if self.shop_row == 5 && !can_back {
             self.shop_row = 4;
         }
@@ -2132,7 +2233,8 @@ impl Game {
         let mut step = down as i32 - up as i32;
         match self.shop_row {
             0 => {
-                self.shop_tab = (self.shop_tab as i32 + dir).rem_euclid(TABS.len() as i32) as usize;
+                let pos = SHOWN_TABS.iter().position(|&t| t == self.shop_tab).unwrap_or(0);
+                self.shop_tab = SHOWN_TABS[(pos as i32 + dir).rem_euclid(tabs as i32) as usize];
                 if act {
                     step = 1;
                 }
@@ -2159,6 +2261,23 @@ impl Game {
                     step = 0;
                 }
             }
+            // The Paint tab: Up/Down pick a row, Left/Right change it.
+            7 => {
+                if dir != 0 {
+                    self.paint_step(self.shop_paint, dir);
+                }
+                if up && self.shop_paint > 0 {
+                    self.shop_paint -= 1;
+                    step = 0;
+                } else if down && self.shop_paint + 1 < PAINT_ROWS {
+                    self.shop_paint += 1;
+                    step = 0;
+                }
+            }
+            // The Cars tab: Left/Right turn the carousel of designs.
+            6 => {
+                self.shop_car = (self.shop_car as i32 + dir).rem_euclid(KINDS as i32) as usize;
+            }
             // Left of the Race button is Back (where there is one); Right returns.
             4 if dir < 0 && can_back => self.shop_row = 5,
             5 if dir > 0 => self.shop_row = 4,
@@ -2169,19 +2288,33 @@ impl Game {
             act = false;
         }
         if step != 0 {
-            let rows: &[usize] = if self.shop_tab == 0 { &[0, 1, 2, 4] } else { &[0, 3, 4] };
+            let rows: &[usize] = match self.shop_tab {
+                0 => &[0, 1, 2, 4],
+                2 => &[6, 4],
+                3 => &[0, 7, 4],
+                _ => &[0, 3, 4],
+            };
             let pos = rows.iter().position(|&r| r == self.shop_row).unwrap_or(0);
             let to = (pos as i32 + step).clamp(0, rows.len() as i32 - 1) as usize;
             self.shop_row = rows[to];
             if self.shop_row == 3 {
                 self.shop_dial = if step > 0 { 0 } else { DIALS - 1 };
             }
+            if self.shop_row == 7 {
+                self.shop_paint = if step > 0 { 0 } else { PAINT_ROWS - 1 };
+            }
         }
-        if let Some(hit) = self.pointer().and_then(|p| shop_hit(p, self.shop_tab)) {
+        if let Some(hit) = self.pointer().and_then(|p| shop_hit(p, self.shop_tab, tabs)) {
             match hit {
                 ShopHit::Tab(t) => {
-                    self.shop_row = 0;
-                    if self.click {
+                    if self.shop_tab != 2 {
+                        self.shop_row = 0;
+                        if self.click {
+                            self.shop_tab = t;
+                        }
+                    } else if self.owns_design(self.shop_car) && self.click {
+                        // From the carousel: drive the car under the cursor and open that tab.
+                        self.pick_car(self.shop_car);
                         self.shop_tab = t;
                     }
                     act = false;
@@ -2207,6 +2340,25 @@ impl Game {
                     }
                     act = false;
                 }
+                ShopHit::Paint(r, j, d) => {
+                    self.shop_row = 7;
+                    self.shop_paint = r;
+                    if self.click {
+                        match j {
+                            Some(j) if matches!(r, 0 | 2 | 4) => self.paint_set(r, j),
+                            _ => self.paint_step(r, d),
+                        }
+                    }
+                    act = false;
+                }
+                ShopHit::CarCard(off) => {
+                    self.shop_row = 6;
+                    if self.click && off != 0 {
+                        self.shop_car = (self.shop_car as i32 + off).rem_euclid(KINDS as i32) as usize;
+                    }
+                    // Only a click on the middle card picks it.
+                    act = if self.click { off == 0 } else { act };
+                }
                 ShopHit::Race => {
                     self.shop_row = 4;
                     go = self.click;
@@ -2222,6 +2374,8 @@ impl Game {
         if act && self.shop_row == 2 {
             let (s, o) = (self.shop_cat, self.tune_view[self.shop_cat]);
             self.use_part(s, o);
+        } else if act && self.shop_row == 6 {
+            self.pick_car(self.shop_car);
         } else if act && self.shop_row == 4 {
             go = true;
         } else if act && self.shop_row == 5 {
@@ -2232,12 +2386,18 @@ impl Game {
             self.tune_view[self.shop_cat] = self.tune.fitted[self.shop_cat] as usize;
         }
         self.shop_sel = match (self.shop_row, self.shop_tab) {
+            (7, _) | (0, 3) => TUNE_ROWS + 3,
+            (6, _) => TUNE_ROWS + 2,
             (5, _) => TUNE_ROWS + 1,
             (4, _) => TUNE_ROWS,
             (3, _) | (0, 1) => SLOTS + self.shop_dial,
             _ => self.shop_cat,
         };
-        if back {
+        if back && self.shop_garage {
+            self.shop_tab = 2;
+            self.shop_row = 6;
+            self.shop_sel = TUNE_ROWS + 2;
+        } else if back {
             // Keep the parts bought and the dials set, and return to the cup dashboard. The event
             // stays booked for today.
             self.career.unstart_event();
@@ -2245,6 +2405,14 @@ impl Game {
             self.shop_sel = 0;
             self.state = State::CupSelect;
             self.save_career();
+        } else if go && self.shop_garage {
+            // Done: back to the dashboard.
+            self.shop_garage = false;
+            self.shop_sel = 0;
+            self.state = State::CupSelect;
+            self.save_career();
+        } else if go && no_car {
+            self.dash_msg = "Buy a car first - pick one on this tab".into();
         } else if go {
             self.race_no += 1;
             self.shop_sel = 0;
@@ -2256,7 +2424,92 @@ impl Game {
     /// The shop offers Back (to the cup dashboard) in a career before a cup's first race and before
     /// a single race; mid-cup it would throw the cup's points away, so there is none.
     pub fn shop_can_go_back(&self) -> bool {
-        self.mode == Mode::Career && (self.career.active.is_none() || self.career.race == 0)
+        if self.shop_garage {
+            // In the garage Back returns to the carousel of cars.
+            return self.shop_tab != 2;
+        }
+        self.mode == Mode::Career
+            && !self.career.fleet.is_empty()
+            && (self.career.active.is_none() || self.career.race == 0)
+    }
+
+    /// Change row `row` of the Paint tab (paint, stripes, stripe colour, logo, logo colour) by `dir`.
+    fn paint_step(&mut self, row: usize, dir: i32) {
+        self.livery.step(row + 1, dir);
+        self.after_paint();
+    }
+
+    /// Set colour row `row` of the Paint tab to swatch `to`.
+    fn paint_set(&mut self, row: usize, to: usize) {
+        let mut a = self.livery.to_array();
+        a[row + 1] = to as u32;
+        self.livery = Livery::from_array(a);
+        self.after_paint();
+    }
+
+    /// The car's new look goes to the fleet and the test car.
+    fn after_paint(&mut self) {
+        self.sync_fleet();
+        if let Some(car) = self.cars.first_mut() {
+            self.livery.apply(car);
+        }
+    }
+
+    /// The car of design `kind` the player owns, with its parts: the live ones if it is the car
+    /// being driven.
+    pub fn fleet_car(&self, kind: usize) -> Option<(Livery, Tune)> {
+        let i = self.career.fleet.iter().position(|c| c[0] as usize == kind)?;
+        if i == self.career.current {
+            return Some((self.livery, self.tune));
+        }
+        let c = self.career.fleet[i];
+        Some((
+            Livery::from_array(std::array::from_fn(|k| c[k])),
+            Tune::from_array(std::array::from_fn(|k| c[LIVERY_FIELDS + k])),
+        ))
+    }
+
+    /// Enter on the Cars carousel: drive an owned car (and go on to its upgrades) or buy the design.
+    fn pick_car(&mut self, kind: usize) {
+        if self.owns_design(kind) {
+            self.sync_fleet();
+            if let Some(i) = self.career.fleet.iter().position(|c| c[0] as usize == kind) {
+                self.load_car(i);
+            }
+            self.dash_msg.clear();
+            self.place_test_car(0);
+            self.shop_tab = 0;
+            self.shop_row = 0;
+            self.tune_view = self.tune.fitted.map(|f| f as usize);
+        } else {
+            self.buy_design(kind);
+        }
+    }
+
+    /// Buy a new car of design `kind` from the shop's Cars tab and drive it; it starts with stock
+    /// parts and its own paint.
+    fn buy_design(&mut self, kind: usize) {
+        let price = CAR_PRICES[kind];
+        if self.owns_design(kind) {
+            self.dash_msg = format!("You already have a {}", KIND_NAMES[kind]);
+            return;
+        }
+        if self.money < price {
+            self.dash_msg = format!("A {} costs ${price} - you have ${}", KIND_NAMES[kind], self.money);
+            return;
+        }
+        self.sync_fleet();
+        let paint = self.career.fleet.len() % PAINTS.len();
+        self.livery = Livery { kind, paint, ..Livery::default() };
+        if self.buy_car() {
+            self.dash_msg = format!("Bought a {} for ${price}", KIND_NAMES[kind]);
+            self.save_career();
+            self.place_test_car(0);
+            // The new car is the one you drive: go on to its upgrades.
+            self.shop_tab = 0;
+            self.shop_row = 0;
+            self.tune_view = self.tune.fitted.map(|f| f as usize);
+        }
     }
 
     /// Turn the shop's carousel to slot `cat`; the options show what is fitted there.
@@ -2282,12 +2535,7 @@ impl Game {
         dir += enter as i32;
         edit_livery(&mut self.garage_sel, &mut self.livery, keys, dir);
         if go {
-            if self.mode == Mode::Career {
-                self.state = State::CupSelect;
-                self.save_career();
-            } else {
-                self.open_shop(); // quick game: upgrades next, then the race
-            }
+            self.open_shop(); // quick game: upgrades next, then the race
         }
     }
 

@@ -372,6 +372,11 @@ pub struct Career {
     pub tune: [u32; crate::car::TUNE_FIELDS],
     /// Difficulty chosen for this career: 0 Easy, 1 Normal, 2 Hard (shifts the rivals' ranks).
     pub difficulty: usize,
+    /// Every car the player owns: livery fields then tune fields. Parts belong to their car. The
+    /// car being driven is `fleet[current]` (`livery` / `tune` above mirror it). Empty until the
+    /// first car is bought.
+    pub fleet: Vec<[u32; crate::car::LIVERY_FIELDS + crate::car::TUNE_FIELDS]>,
+    pub current: usize,
 }
 
 impl Career {
@@ -565,7 +570,7 @@ impl Career {
                 .join(",")
         };
         format!(
-            "unlocked={}\nbest={}\nactive={}\nrace={}\npoints={}\nfield={}\nmoney={}\nraces={}\nwins={}\nlivery={}\ntune={}\ndifficulty={}\nday={}\nev_rng={}\nevents={}\n",
+            "unlocked={}\nbest={}\nactive={}\nrace={}\npoints={}\nfield={}\nmoney={}\nraces={}\nwins={}\nlivery={}\ntune={}\ndifficulty={}\nday={}\nev_rng={}\nfleet={}\ncurrent={}\nevents={}\n",
             self.unlocked,
             list(&self.best),
             self.active.map_or(-1, |c| c as i32),
@@ -580,6 +585,8 @@ impl Career {
             self.difficulty,
             self.day,
             self.ev_rng,
+            self.fleet.iter().map(|c| list(c)).collect::<Vec<_>>().join(";"),
+            self.current,
             self.events
                 .iter()
                 .map(|e| {
@@ -607,6 +614,7 @@ impl Career {
     fn parse(text: &str) -> Option<Career> {
         let mut c = Career::new();
         let mut saw_events = false;
+        let mut saw_fleet = false;
         let arr =|v: &str| -> Option<[u32; 4]> {
             let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
             n.try_into().ok()
@@ -648,6 +656,18 @@ impl Career {
                     }
                 }
                 "difficulty" => c.difficulty = v.parse::<usize>().ok()?.min(2),
+                "fleet" => {
+                    saw_fleet = true;
+                    c.fleet = v
+                        .split(';')
+                        .filter_map(|s| {
+                            let n: Vec<u32> =
+                                s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                            n.try_into().ok()
+                        })
+                        .collect();
+                }
+                "current" => c.current = v.parse().ok()?,
                 "day" => c.day = v.parse().ok()?,
                 "ev_rng" => c.ev_rng = v.parse::<u64>().ok()? | 1,
                 "events" => {
@@ -681,6 +701,15 @@ impl Career {
         if let Some(cup) = c.active {
             c.race = c.race.min(CUPS[cup].races);
         }
+        // Saves from before there were several cars: the one car is the fleet.
+        if !saw_fleet {
+            let mut car = [0; crate::car::LIVERY_FIELDS + crate::car::TUNE_FIELDS];
+            car[..crate::car::LIVERY_FIELDS].copy_from_slice(&c.livery);
+            car[crate::car::LIVERY_FIELDS..].copy_from_slice(&c.tune);
+            c.fleet = vec![car];
+            c.current = 0;
+        }
+        c.current = c.current.min(c.fleet.len().saturating_sub(1));
         // Events can only be of unlocked cups' kind; a save with no event line gets a fresh pool.
         if !saw_events {
             c.seed_events();
@@ -767,12 +796,15 @@ mod tests {
             wins: 4,
             livery: [4, 7, 2, 1, 3, 5],
             tune: [1, 0, 2, 0, 1, 2, 3, 1, 7, 1, 5, 7, 2, 5, 3, 3, 3, 3, 3],
+            fleet: vec![[4, 7, 2, 1, 3, 5, 1, 0, 2, 0, 1, 2, 3, 1, 7, 1, 5, 7, 2, 5, 3, 3, 3, 3, 3]],
+            current: 0,
             day: 12,
             ev_rng: 99,
             events: vec![
                 Event { cup: Some(1), start: 15, appears: 10, full: true, started: false },
                 Event { cup: None, start: 20, appears: 12, full: false, started: false },
             ],
+            ..Default::default()
         };
         let back = Career::parse(&c.to_save_text()).expect("parses");
         assert_eq!(back.unlocked, 3);

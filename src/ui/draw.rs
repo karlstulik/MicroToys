@@ -159,6 +159,26 @@ pub fn hud(
                         TextColor(fade(if selected { YELLOW } else { WHITE }).bevy()),
                     ));
             }
+            Hud::PreviewSlice { x, y, w, h, src } => {
+                let mut image = ImageNode::new(show.image.clone());
+                image.rect = Some(Rect::new(src.0, src.1, src.2, src.3));
+                layer += 1;
+                commands.spawn((
+                    HudItem,
+                    GlobalZIndex(layer),
+                    image,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Percent(50.0),
+                        margin: UiRect::left(Val::Px(x - UI_W / 2.0)),
+                        top: Val::Px(y),
+                        width: Val::Px(w),
+                        height: Val::Px(h),
+                        border_radius: BorderRadius::all(Val::Px(10.0)),
+                        ..default()
+                    },
+                ));
+            }
             Hud::Preview { y, w, h, caption } => {
                 commands
                     .spawn((

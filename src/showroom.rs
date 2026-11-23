@@ -3,7 +3,7 @@
 
 use crate::car::SLOT_COLORS;
 use crate::car::{Car, Livery};
-use crate::game::{Game, State};
+use crate::game::{Game, Mode, State};
 use crate::gfx::{Color, GMesh};
 use crate::track::{self, SCREEN_H, SCREEN_W};
 use crate::ui::FLASH_TIME;
@@ -16,6 +16,9 @@ use bevy::prelude::*;
 pub const SHOW_POS: Vec2 = Vec2::new(SCREEN_W / 2.0, SCREEN_H / 2.0);
 pub const SHOW_VIEW: (f32, f32) = (108.0, 45.0);
 pub const SHOW_TEX: (u32, u32) = (960, 400);
+/// On the car carousel the picture holds three cars side by side, one per card; this is how far
+/// down the picture (0..1) their middle is.
+pub const CARS_PIC_CENTER: f32 = 0.66;
 /// How much of the track the shop's camera sees as it follows the test car.
 pub const DRIVE_VIEW: (f32, f32) = (170.0, 70.8);
 
@@ -55,14 +58,19 @@ pub fn showroom(
     mut spin: Local<f32>,
     mut scratch: Local<(GMesh, GMesh)>,
 ) {
-    let shop = matches!(game.state, State::Shop) && game.menu.is_none();
-    let open = shop
+    let in_shop = matches!(game.state, State::Shop) && game.menu.is_none();
+    // The Cars tab shows the design under the cursor on a turntable instead of the test drive.
+    let cars_tab = in_shop && game.mode == Mode::Career && game.shop_tab == 2;
+    let shop = in_shop && !cars_tab;
+    let open = in_shop
         || (matches!(
             game.state,
             State::Garage | State::SplitSelect | State::Lobby
         ) && game.menu.is_none());
     // Online lobby with more than two cars: zoom out so the stands can be spaced further apart.
-    let zoom = if matches!(game.state, State::Lobby) {
+    let zoom = if cars_tab {
+        1.7
+    } else if matches!(game.state, State::Lobby) {
         if game.lobby_players().0.len() > 2 {
             2.0
         } else {
@@ -129,7 +137,24 @@ pub fn showroom(
     } else {
         (vec![], 0)
     };
-    let stands: Vec<(f32, Livery, bool)> = if !lobby.is_empty() {
+    // An owned design shows as you have it; one to buy in the paint you would get.
+    let kinds = [-1, 0, 1].map(|o| (game.shop_car as i32 + o).rem_euclid(crate::car::KINDS as i32) as usize);
+    let looks = kinds.map(|kind| {
+        game.fleet_car(kind).unwrap_or_else(|| {
+            (
+                Livery {
+                    kind,
+                    paint: game.career.fleet.len() % crate::car::PAINTS.len(),
+                    ..Livery::default()
+                },
+                crate::car::Tune::default(),
+            )
+        })
+    });
+    let spacing = SHOW_VIEW.0 * 1.7 / 3.0 * 1.54;
+    let stands: Vec<(f32, Livery, bool)> = if cars_tab {
+        (0..3).map(|i| ((i as f32 - 1.0) * spacing, looks[i].0, false)).collect()
+    } else if !lobby.is_empty() {
         let mid = (lobby.len() - 1) as f32 / 2.0;
         lobby
             .iter()
@@ -152,7 +177,7 @@ pub fn showroom(
         2 => 24.0,
         _ => 17.0,
     };
-    for (dx, livery, own) in stands {
+    for (n, (dx, livery, own)) in stands.into_iter().enumerate() {
         let rim = if own {
             Color::new(1.0, 0.85, 0.2, 1.0)
         } else {
@@ -176,7 +201,11 @@ pub fn showroom(
         let player = &game.cars[0];
         let mut car = Car::new(at, *spin, livery.color(), true);
         livery.apply(&mut car);
-        game.preview_tune().apply(&mut car);
+        if cars_tab {
+            looks[n].1.apply(&mut car);
+        } else {
+            game.preview_tune().apply(&mut car);
+        }
         car.dirt = player.dirt;
         car.stain = player.stain;
         car.z = 7.0 * (k * std::f32::consts::PI).sin().max(0.0);

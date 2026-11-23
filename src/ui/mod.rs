@@ -28,8 +28,19 @@ pub fn in_centered_rect(p: Vec2, y: f32, w: f32, h: f32) -> bool {
 }
 /// Shop categories on the carousel: one per part slot. The tuning dials are the other tab.
 pub const CATS: usize = crate::car::SLOTS;
-/// The shop's parent selector: "Upgrades" (carousel and options) and "Tuning" (the dials).
-pub const TABS: [&str; 2] = ["UPGRADES", "TUNING"];
+/// The shop's parent selector: "Upgrades" (carousel and options), "Tuning" (the dials) and, in a
+/// career, "Cars" (buy a car, switch between the ones you own).
+pub const TABS: [&str; 4] = ["UPGRADES", "TUNING", "CARS", "PAINT"];
+/// The tabs that have a button, left to right (indices into `TABS`).
+pub const SHOWN_TABS: [usize; 3] = [0, 1, 3];
+/// Paint tab: the editable rows (the `Livery` fields after the design), where their values start,
+/// and the spacing of the colour swatches.
+pub const PAINT_ROWS: usize = crate::car::LIVERY_FIELDS - 1;
+pub const PAINT_X: (f32, f32) = (260.0, 40.0);
+/// Tabs the shop shows. The third ("Cars") is the garage's carousel and has no tab button.
+pub fn tab_count() -> usize {
+    SHOWN_TABS.len()
+}
 /// Tab card size and the gap between tabs; the row of tabs starts at `TAB_Y`.
 pub const TAB_SIZE: (f32, f32) = (260.0, 48.0);
 pub const TAB_GAP: f32 = 14.0;
@@ -38,9 +49,9 @@ pub const TAB_Y: f32 = 228.0;
 pub const PANEL_Y: f32 = 288.0;
 pub const PANEL_H: f32 = 346.0;
 
-/// Rectangle (x, y, w, h) of tab `t`.
-pub fn tab_rect(t: usize) -> (f32, f32, f32, f32) {
-    let total = TABS.len() as f32 * TAB_SIZE.0 + (TABS.len() - 1) as f32 * TAB_GAP;
+/// Rectangle (x, y, w, h) of tab `t` when `n` tabs are shown.
+pub fn tab_rect(t: usize, n: usize) -> (f32, f32, f32, f32) {
+    let total = n as f32 * TAB_SIZE.0 + (n - 1) as f32 * TAB_GAP;
     (
         (UI_W - total) / 2.0 + t as f32 * (TAB_SIZE.0 + TAB_GAP),
         TAB_Y,
@@ -83,6 +94,32 @@ pub fn carousel_rect(off: i32) -> (f32, f32, f32, f32) {
     (x, cy - CAR_SIDE.1 / 2.0, CAR_SIDE.0, CAR_SIDE.1)
 }
 
+/// The Cars carousel: each card holds a picture of its own rotating car (a slice of the showroom
+/// image, `CAR_PIC_ASPECT` wide per high) with the name and price in a strip under it.
+pub const CAR_PIC_ASPECT: f32 = 1.405;
+/// Card width for the middle card and the side ones, and the height of the strip under the picture.
+pub const CAR_CARD_W: (f32, f32) = (330.0, 220.0);
+pub const CAR_STRIP: (f32, f32) = (46.0, 36.0);
+/// Top of the middle car card.
+pub const CAR_CARD_Y: f32 = 302.0;
+
+/// Rectangle (x, y, w, h) of the car card `off` places from the middle one (-1, 0, 1), and the
+/// height of the picture inside it.
+pub fn car_card_rect(off: i32) -> (f32, f32, f32, f32, f32) {
+    let mid = off == 0;
+    let w = if mid { CAR_CARD_W.0 } else { CAR_CARD_W.1 };
+    let strip = if mid { CAR_STRIP.0 } else { CAR_STRIP.1 };
+    let pic = (w - 8.0) / CAR_PIC_ASPECT;
+    let h = pic + strip + 8.0;
+    let mid_h = (CAR_CARD_W.0 - 8.0) / CAR_PIC_ASPECT + CAR_STRIP.0 + 8.0;
+    let x = match off {
+        0 => (UI_W - w) / 2.0,
+        o if o < 0 => (UI_W - CAR_CARD_W.0) / 2.0 - CAR_GAP - w,
+        _ => (UI_W + CAR_CARD_W.0) / 2.0 + CAR_GAP,
+    };
+    (x, CAR_CARD_Y + (mid_h - h) / 2.0, w, h, pic)
+}
+
 /// The category `off` places along the carousel from `cat`, wrapping round.
 pub fn cat_at(cat: usize, off: i32) -> usize {
     (cat as i32 + off).rem_euclid(CATS as i32) as usize
@@ -118,17 +155,23 @@ pub enum ShopHit {
     Option(usize),
     /// Dial `.0`; the value is set when the pointer is on the track, at that notch.
     Dial(usize, Option<u32>),
+    /// The Cars tab's carousel card this many places from the middle (-1, 0 or 1).
+    CarCard(i32),
+    /// Row `.0` of the Paint tab: the swatch under the pointer (if it is a colour row) and which
+    /// half of the value it is on (-1 left, +1 right).
+    Paint(usize, Option<usize>, i32),
     Race,
     /// The Back button (only where the shop offers one).
     Back,
 }
 
-/// What the pointer is over in the shop when tab `tab` is shown.
-pub fn shop_hit(p: Vec2, tab: usize) -> Option<ShopHit> {
-    for t in 0..TABS.len() {
-        let (x, y, w, h) = tab_rect(t);
+/// What the pointer is over in the shop when tab `tab` of `n` is shown.
+pub fn shop_hit(p: Vec2, tab: usize, n: usize) -> Option<ShopHit> {
+    // (On the car carousel they only show for a car you own; the game ignores the rest.)
+    for t in 0..n {
+        let (x, y, w, h) = tab_rect(t, n);
         if p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h {
-            return Some(ShopHit::Tab(t));
+            return Some(ShopHit::Tab(SHOWN_TABS[t]));
         }
     }
     if tab == 0 {
@@ -142,6 +185,24 @@ pub fn shop_hit(p: Vec2, tab: usize) -> Option<ShopHit> {
             let c = option_pos(o);
             if p.x >= c.x && p.x <= c.x + OPTION_CARD.0 && p.y >= c.y && p.y <= c.y + CONTENT_H {
                 return Some(ShopHit::Option(o));
+            }
+        }
+    } else if tab == 2 {
+        for off in -1..=1 {
+            let (x, y, w, h, _) = car_card_rect(off);
+            if p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h {
+                return Some(ShopHit::CarCard(off));
+            }
+        }
+    } else if tab == 3 {
+        for r in 0..PAINT_ROWS {
+            let y = dial_y(r);
+            if p.y >= y && p.y <= y + DIAL_Y.2 && p.x >= 40.0 && p.x <= UI_W - 40.0 {
+                let swatch = ((p.x - PAINT_X.0) / PAINT_X.1).floor();
+                let j = (swatch >= 0.0 && (swatch as usize) < crate::car::PAINTS.len())
+                    .then_some(swatch as usize);
+                let dir = if p.x < PAINT_X.0 + 140.0 { -1 } else { 1 };
+                return Some(ShopHit::Paint(r, j, dir));
             }
         }
     } else {
@@ -272,8 +333,8 @@ pub const DASH_H: f32 = 84.0;
 pub const DASH_ROWS: usize = 5;
 /// Top of the button row (56 high); the career summary ends above it.
 pub const DASH_MENU_Y: f32 = 740.0;
-/// The four dashboard buttons, left to right, and their width and gap.
-pub const DASH_BTN_W: f32 = 114.0;
+/// The five dashboard buttons, left to right, and their width and gap.
+pub const DASH_BTN_W: f32 = 89.0;
 pub const DASH_BTN_GAP: f32 = 8.0;
 
 /// What on the career dashboard is under the pointer.
@@ -285,6 +346,8 @@ pub enum DashHit {
     Race,
     Calendar,
     SkipDay,
+    /// The garage: cars, upgrades and tuning.
+    Garage,
     Menu,
 }
 
@@ -303,8 +366,14 @@ pub fn cup_hit(p: Vec2) -> Option<DashHit> {
         let i = ((p.x - DASH_X) / (DASH_BTN_W + DASH_BTN_GAP)) as usize;
         let inside = (p.x - DASH_X) - i as f32 * (DASH_BTN_W + DASH_BTN_GAP) <= DASH_BTN_W;
         if inside {
-            return [DashHit::Race, DashHit::Calendar, DashHit::SkipDay, DashHit::Menu]
-                .get(i)
+            return [
+                DashHit::Race,
+                DashHit::Calendar,
+                DashHit::SkipDay,
+                DashHit::Garage,
+                DashHit::Menu,
+            ]
+            .get(i)
                 .copied();
         }
     }
@@ -500,6 +569,15 @@ pub enum Hud {
         h: f32,
         caption: Option<(String, Color)>,
     },
+    /// A piece of the showroom picture at (x, y) on screen, `size` big: the pixel rectangle
+    /// (left, top, right, bottom) of the picture to show in it.
+    PreviewSlice {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        src: (f32, f32, f32, f32),
+    },
 }
 
 #[cfg(test)]
@@ -509,40 +587,40 @@ mod tests {
     #[test]
     fn every_shop_item_hits_itself() {
         use crate::car::{DIALS, DIAL_MAX, OPTIONS};
-        for t in 0..TABS.len() {
-            let (x, y, w, h) = tab_rect(t);
-            for shown in 0..TABS.len() {
+        for t in 0..tab_count() {
+            let (x, y, w, h) = tab_rect(t, tab_count());
+            for shown in SHOWN_TABS {
                 assert_eq!(
-                    shop_hit(Vec2::new(x + w / 2.0, y + h / 2.0), shown),
-                    Some(ShopHit::Tab(t))
+                    shop_hit(Vec2::new(x + w / 2.0, y + h / 2.0), shown, tab_count()),
+                    Some(ShopHit::Tab(SHOWN_TABS[t]))
                 );
             }
         }
         for off in -1..=1 {
             let (x, y, w, h) = carousel_rect(off);
             assert_eq!(
-                shop_hit(Vec2::new(x + w / 2.0, y + h / 2.0), 0),
+                shop_hit(Vec2::new(x + w / 2.0, y + h / 2.0), 0, 3),
                 Some(ShopHit::Cat(off))
             );
         }
         for o in 0..OPTIONS {
             let c = option_pos(o) + Vec2::new(OPTION_CARD.0, CONTENT_H) / 2.0;
-            assert_eq!(shop_hit(c, 0), Some(ShopHit::Option(o)));
-            assert_eq!(shop_hit(c, 1), None, "hidden on the tuning tab");
+            assert_eq!(shop_hit(c, 0, 3), Some(ShopHit::Option(o)));
+            assert_eq!(shop_hit(c, 1, 3), None, "hidden on the tuning tab");
         }
         for d in 0..DIALS {
             let y = dial_y(d) + DIAL_Y.2 / 2.0;
             for v in 0..=DIAL_MAX {
                 assert_eq!(
-                    shop_hit(Vec2::new(dial_notch_x(v), y), 1),
+                    shop_hit(Vec2::new(dial_notch_x(v), y), 1, 3),
                     Some(ShopHit::Dial(d, Some(v)))
                 );
             }
-            assert_eq!(shop_hit(Vec2::new(100.0, y), 1), Some(ShopHit::Dial(d, None)));
+            assert_eq!(shop_hit(Vec2::new(100.0, y), 1, 3), Some(ShopHit::Dial(d, None)));
         }
         let go = Vec2::new(UI_W / 2.0, RACE_BTN_Y + 10.0);
-        assert_eq!(shop_hit(go, 0), Some(ShopHit::Race));
-        assert_eq!(shop_hit(Vec2::new(2.0, 2.0), 0), None);
+        assert_eq!(shop_hit(go, 0, 3), Some(ShopHit::Race));
+        assert_eq!(shop_hit(Vec2::new(2.0, 2.0), 0, 3), None);
     }
 
     #[test]
@@ -597,12 +675,13 @@ mod tests {
         assert_eq!(cup_hit(btn(0)), Some(DashHit::Race));
         assert_eq!(cup_hit(btn(1)), Some(DashHit::Calendar));
         assert_eq!(cup_hit(btn(2)), Some(DashHit::SkipDay));
-        assert_eq!(cup_hit(btn(3)), Some(DashHit::Menu));
+        assert_eq!(cup_hit(btn(3)), Some(DashHit::Garage));
+        assert_eq!(cup_hit(btn(4)), Some(DashHit::Menu));
         assert_eq!(cup_hit(Vec2::new(2.0, 2.0)), None);
         assert_eq!(cup_hit(Vec2::new(900.0, 300.0)), None, "the driver table is not a button");
         let last = DASH_Y + (DASH_ROWS - 1) as f32 * DASH_PITCH + DASH_H;
         assert!(last < 576.0, "the career summary (top 576) fits below the list");
-        assert!(DASH_X + 3.0 * (DASH_BTN_W + DASH_BTN_GAP) + DASH_BTN_W <= DASH_X + DASH_W);
+        assert!(DASH_X + 4.0 * (DASH_BTN_W + DASH_BTN_GAP) + DASH_BTN_W <= DASH_X + DASH_W);
     }
 
     #[test]

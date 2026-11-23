@@ -240,6 +240,48 @@ pub const STAT_NAMES: [&str; 7] = [
 ];
 
 impl Mods {
+    /// These mods on a car of design `kind`: each body style has its own strengths and weaknesses
+    /// (the coupe is the neutral all-rounder).
+    pub fn for_kind(mut self, kind: usize) -> Mods {
+        match kind {
+            // Pickup: heavy and tough, rides rough ground well, but slow.
+            1 => {
+                self.accel *= 0.90;
+                self.top *= 0.94;
+                self.armor += 4.0;
+                self.susp += 5.0;
+                self.traction += 3.0;
+            }
+            // Hatchback: light and nimble, but short of top speed and fragile.
+            2 => {
+                self.accel *= 1.10;
+                self.top *= 0.92;
+                self.turn *= 1.15;
+                self.armor -= 2.0;
+            }
+            // Open-wheel: quick and glued to the road, but fragile and hates rough ground.
+            3 => {
+                self.accel *= 1.12;
+                self.top *= 1.12;
+                self.grip *= 1.25;
+                self.turn *= 1.10;
+                self.armor -= 4.0;
+                self.susp -= 3.0;
+            }
+            // Muscle: big engine and a big nitro tank, but a handful in the corners.
+            4 => {
+                self.accel *= 1.25;
+                self.top *= 1.08;
+                self.nitro *= 1.25;
+                self.grip *= 0.88;
+                self.turn *= 0.92;
+                self.armor += 2.0;
+            }
+            _ => {}
+        }
+        self
+    }
+
     /// How good the car is at each of `STAT_NAMES`, 0..=1, with the stock car at 0.5.
     pub fn stats(&self) -> [f32; 7] {
         // Scaled so one good part moves its bar about a quarter of the way and a fully built car
@@ -324,6 +366,11 @@ impl Tune {
     /// Move dial `i` by `dir` steps, stopping at the ends.
     pub fn turn_dial(&mut self, i: usize, dir: i32) {
         self.dial[i] = (self.dial[i] as i32 + dir).clamp(0, DIAL_MAX as i32) as u32;
+    }
+
+    /// `mods` on a car of design `kind`.
+    pub fn mods_for(&self, kind: usize) -> Mods {
+        self.mods().for_kind(kind)
     }
 
     /// Everything the fitted parts and dial settings do to the car's performance.
@@ -449,14 +496,14 @@ impl Tune {
     /// was. Everything takes effect at once, mid-corner if need be.
     pub fn retune(&self, car: &mut Car) {
         let fill = car.nitro_fuel / car.nitro_capacity().max(0.01);
-        car.mods = self.mods();
+        car.mods = self.mods_for(car.kind);
         car.look = self.look();
         car.nitro_fuel = fill * car.nitro_capacity();
     }
 
     /// Give `car` this tune (call on a fresh car: it also resets the nitro tank to the right size).
     pub fn apply(&self, car: &mut Car) {
-        car.mods = self.mods();
+        car.mods = self.mods_for(car.kind);
         car.look = self.look();
         car.nitro_fuel = car.nitro_capacity();
     }
@@ -478,6 +525,22 @@ pub const PAINTS: [(&str, Color); 10] = [
 
 /// Names of the car designs (see `model`), in order.
 pub const KIND_NAMES: [&str; KINDS] = ["Coupe", "Pickup", "Hatchback", "Open-wheel", "Muscle"];
+
+/// What each design is like to drive, shown where cars are bought (see `Mods::for_kind`).
+pub const KIND_INFO: [&str; KINDS] = [
+    "The all-rounder: no weaknesses, nothing special. A good first car.",
+    "Heavy and tough, it shrugs off hits and rough ground, but is slow off the line.",
+    "Light and nimble in the corners and quick away, but short of top speed and fragile.",
+    "Very fast and glued to the road, but fragile and hates mud, water and verges.",
+    "A huge engine and a big nitro tank, but a handful in the corners.",
+];
+
+/// What a new car of each design costs in a career, in `KIND_NAMES` order. Parts bought for one
+/// car stay with it.
+pub const CAR_PRICES: [u32; KINDS] = [1800, 1500, 1200, 2800, 2200];
+
+/// Cash a new career starts with: enough for any of the cheaper cars and a part or two.
+pub const START_CASH: u32 = 2500;
 
 /// Stripe designs down the bodywork as (name, [(centre across, half width)]); mirrored stripes
 /// are listed once per side.
