@@ -1897,14 +1897,38 @@ impl Fx {
             let age = 1.0 - p.life / p.total;
             let r = p.size * (1.0 + p.grow * age);
             let alpha = p.alpha * (1.0 - age) * (1.0 - age);
-            let col = Color::new(p.col.r, p.col.g, p.col.b, alpha);
-            let ring: Vec<Vec3> = (0..8)
+            // A little 3D bubble: lit from the sun's side and above, shaded darker round the far
+            // rim, with a soft highlight, so each puff reads as a ball rather than a flat disc.
+            let centre = vec3(p.pos.x, p.pos.y, p.z + r);
+            let lit = |k: f32, a: f32| {
+                Color::new(
+                    (p.col.r * k).min(1.0),
+                    (p.col.g * k).min(1.0),
+                    (p.col.b * k).min(1.0),
+                    a,
+                )
+            };
+            const N: usize = 12;
+            let mut pts: Vec<Vec3> = vec![vec3(centre.x + SUN_XY.x * r * 0.25, centre.y, centre.z + r * 0.3)];
+            let mut cols: Vec<Color> = vec![lit(1.12, alpha)];
+            for k in 0..=N {
+                let a = k as f32 * std::f32::consts::TAU / N as f32;
+                let (ca, sa) = (a.cos(), a.sin());
+                pts.push(vec3(centre.x + r * ca, centre.y, centre.z + r * sa));
+                // Facing the light (up and towards the sun) is bright; the underside is dark.
+                let facing = (-ca * SUN_XY.x.signum() * 0.4 + sa * 0.9).clamp(-1.0, 1.0);
+                cols.push(lit(0.82 + 0.2 * facing, alpha * 0.85));
+            }
+            draw_poly_shaded(out, &pts, &cols);
+            let h = r * 0.38;
+            let hc = vec3(centre.x + SUN_XY.x * r * 0.35, centre.y, centre.z + r * 0.38);
+            let hi: Vec<Vec3> = (0..8)
                 .map(|k| {
                     let a = k as f32 * std::f32::consts::TAU / 8.0;
-                    vec3(p.pos.x + r * a.cos(), p.pos.y, p.z + r + r * a.sin())
+                    vec3(hc.x + h * a.cos(), hc.y, hc.z + h * a.sin())
                 })
                 .collect();
-            draw_poly(out, &ring, col);
+            draw_poly(out, &hi, lit(1.35, alpha * 0.45));
         }
     }
 }

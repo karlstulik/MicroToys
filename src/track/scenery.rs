@@ -531,6 +531,15 @@ const LX: (f32, f32) = (LAND_ORIGIN.x + 24.0, LAND_ORIGIN.x + LAND_W as f32 - 24
 /// World y range of the land, kept a little in from its edges.
 const LY: (f32, f32) = (LAND_ORIGIN.y + 24.0, LAND_ORIGIN.y + LAND_H as f32 - 24.0);
 
+/// Does a boulder of this reach (lumps included) stay wholly inside the land, so its mesh never
+/// hangs over the edge where the ground ends?
+fn on_land(p: Vec2, reach: f32) -> bool {
+    p.x - reach >= LAND_ORIGIN.x
+        && p.x + reach <= LAND_ORIGIN.x + LAND_W as f32
+        && p.y - reach >= LAND_ORIGIN.y
+        && p.y + reach <= LAND_ORIGIN.y + LAND_H as f32
+}
+
 /// Is a thing of this size on screen at all, in the widest view a window can show (the camera
 /// never shows past the drawn land)?
 fn visible(c: Vec2, z: f32, rad: f32, h: f32) -> bool {
@@ -1201,7 +1210,7 @@ impl<'a> Planner<'a> {
             };
             let h = rx * rf(0.8, 1.3);
             let rect = Rect::square(p, rx);
-            if gh(hgt, p) < WATER_H + 3.0 || !s.fits(hgt, &rect, h, 80.0 + rx, pad) {
+            if !on_land(p, rx * 1.35) || gh(hgt, p) < WATER_H + 3.0 || !s.fits(hgt, &rect, h, 80.0 + rx, pad) {
                 return false;
             }
             s.place(
@@ -1227,7 +1236,9 @@ impl<'a> Planner<'a> {
         let anywhere = || vec2(rf(LX.0, LX.1), rf(LY.0, LY.1));
         // Mountain-like boulders: vast, tall and knobbly, placed first so they get the room.
         let mut peaks = 0;
-        let (peak_cap, peak_tries) = lim(spec::PEAKS, crate::tuning::count(crate::tuning::gen_peaks()), 60);
+        // Mountain-sized boulders came out broken (stretched, torn meshes), so none are placed.
+        let _ = lim(spec::PEAKS, crate::tuning::count(crate::tuning::gen_peaks()), 60);
+        let (peak_cap, peak_tries) = (0, 0);
         for _ in 0..peak_tries {
             if peaks >= peak_cap {
                 break;
@@ -1236,7 +1247,7 @@ impl<'a> Planner<'a> {
             let rx = rf(90.0, 140.0) * crate::tuning::boulder_size();
             let h = rx * rf(1.2, 1.8);
             let rect = Rect::square(p, rx);
-            if gh(hgt, p) < WATER_H + 3.0 || !self.fits(hgt, &rect, h, 80.0 + rx, 4.0) {
+            if !on_land(p, rx * 1.35) || gh(hgt, p) < WATER_H + 3.0 || !self.fits(hgt, &rect, h, 80.0 + rx, 4.0) {
                 continue;
             }
             self.place(

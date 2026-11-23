@@ -627,7 +627,7 @@ impl Game {
         if self.mode == Mode::Online {
             self.mode = Mode::Quick;
         }
-        self.track_ready = false;
+        self.track_ready = true; // keep the demo map; a new one is made when the race starts
         self.menu = Some(0);
         self.menu_open = true;
         self.page = Page::Main;
@@ -636,7 +636,7 @@ impl Game {
     }
 
     pub fn new_game(&mut self) {
-        self.track_ready = false;
+        self.track_ready = true; // keep the demo map; a new one is made when the race starts
         self.mode = Mode::Quick;
         self.menu = None;
         self.livery = Livery::default();
@@ -651,7 +651,7 @@ impl Game {
 
     /// Two players on one screen against two rivals, on stock cars. They choose their cars first.
     pub fn new_split(&mut self) {
-        self.track_ready = false;
+        self.track_ready = true; // keep the demo map; a new one is made when the race starts
         self.mode = Mode::Split;
         self.menu = None;
         self.livery = Livery::default();
@@ -703,7 +703,7 @@ impl Game {
 
     /// Start a fresh career in the garage, where the player picks their car.
     pub fn new_career(&mut self) {
-        self.track_ready = false;
+        self.track_ready = true; // keep the demo map; a new one is made when the race starts
         self.mode = Mode::Career;
         self.career = Career::new();
         // A new career starts in a fresh world: the 20 drivers begin again too.
@@ -727,7 +727,7 @@ impl Game {
         let Some(c) = Career::load() else {
             return self.new_career();
         };
-        self.track_ready = false;
+        self.track_ready = true; // keep the demo map; a new one is made when the race starts
         self.mode = Mode::Career;
         self.tune = Tune::from_array(c.tune);
         self.livery = Livery::from_array(c.livery);
