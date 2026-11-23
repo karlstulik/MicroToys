@@ -35,6 +35,9 @@ struct Mark {
     heap: Color,
     /// Half-width of a hard-ground track (a smear of liquid off the tyres is wider).
     width: f32,
+    /// How much of the track is left (1 = intact): cars driving over a track from before the race
+    /// wear it away.
+    wear: f32,
 }
 
 /// Soft material heaped up around a car that is ploughing through it (snow, sand, mud...).
@@ -142,7 +145,9 @@ const MARK_LIFE: f32 = 1.0e9;
 /// Wet tracks fade out over the last few seconds of their life; the oldest tracks of the
 /// distance limit fade over this share of it.
 const MARK_FADE: f32 = 6.0;
-const MARK_FADE_SHARE: f32 = 0.12;
+/// Tracks fade gradually along the whole remembered stretch: only the newest share of it is fully
+/// opaque, then each older segment gets a little fainter until it is dropped.
+const MARK_FADE_SHARE: f32 = 0.85;
 /// A new track segment is laid once a wheel has moved this far (keeps a minute of tracks cheap).
 const MARK_STEP: f32 = 10.0;
 const MAX_MARKS: usize = 24000;
@@ -485,6 +490,7 @@ impl Fx {
                         soft,
                         heap: Color::new(c.0, c.1, c.2, 1.0),
                         width: crate::tuning::gen_track_width(),
+                        wear: 1.0,
                     });
                 }
             }
@@ -630,6 +636,24 @@ impl Fx {
         // Tracks are remembered by distance: each car's last `mark_dist` pixels of driving
         // (two wheels, one segment per MARK_STEP), shared out of one queue; the oldest go first.
         self.cars_seen = cars.len();
+        // Tracks from before the race wear away under the cars: a few passes rub one out.
+        if !self.old.is_empty() {
+            const WEAR_REACH: f32 = 26.0;
+            const WEAR_DIST: f32 = 160.0; // pixels driven nearby to wear a segment out
+            for c in cars.iter() {
+                let rub = c.speed.abs() * dt / WEAR_DIST;
+                if rub <= 0.0 {
+                    continue;
+                }
+                for m in self.old.iter_mut() {
+                    let mid = (m.a + m.b) * 0.5;
+                    if (mid - c.pos).length_squared() < WEAR_REACH * WEAR_REACH {
+                        m.wear -= rub;
+                    }
+                }
+            }
+            self.old.retain(|m| m.wear > 0.0);
+        }
         let mark_cap = self.mark_cap(cars.len());
         while self.marks.len() > mark_cap {
             self.marks.pop_front();
@@ -1232,6 +1256,7 @@ impl Fx {
                             Color::new(c.0, c.1, c.2, 1.0)
                         },
                         width,
+                        wear: 1.0,
                     });
                 }
             } else if car.trail.is_some() {
@@ -1597,9 +1622,13 @@ impl Fx {
         let recent = self.marks.iter().enumerate().map(|(i, m)| {
             // Segments laid since this one: it is dropped once `cap` newer ones exist.
             let newer = (len - 1 - i) as f32;
-            (m, ((cap - newer) / fade_n).clamp(0.0, 1.0))
+            let t = ((cap - newer) / fade_n).clamp(0.0, 1.0);
+            (m, t * t * (3.0 - 2.0 * t)) // smoothstep: eases out instead of a sudden cut-off
         });
-        for (m, edge) in self.old.iter().map(|m| (m, 1.0)).chain(recent) {
+        for (m, edge) in self.old.iter().map(|m| (m, m.wear.clamp(0.0, 1.0))).chain(recent) {
+            if edge < 0.02 {
+                continue; // invisible: skip the geometry
+            }
             let d = m.b - m.a;
             let dir = d.normalize_or_zero();
             let nrm = vec2(-dir.y, dir.x);
