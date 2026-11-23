@@ -612,7 +612,8 @@ impl Layout {
             let has_start = has_start(&path, &entries);
             // Circuits that are too short (a bare rectangle with few bends) are passed over,
             // unless nothing longer turns up in the tries.
-            let min_cells = tuning::count(tuning::gen_min_cells());
+            // Racetracks are wanted longer than the other themes' roads.
+            let min_cells = tuning::count(tuning::gen_min_cells()) + if th.paved { 8 } else { 0 };
             let long_enough = !tuning::on(tuning::gen_rule_min_length()) || path.len() >= min_cells;
             let dev = spec.deviation(&count_elements(&path, &entries));
             let better = best.as_ref().is_none_or(|b| {

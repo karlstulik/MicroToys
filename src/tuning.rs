@@ -159,8 +159,8 @@ tunables! {
     gen_fig8_other, "Figure-8 chance, other themes (%)", "Map generator/Crossings", 20.0, 0.0, 100.0, true;
     gen_cross_jump, "Jump share of crossings (%)", "Map generator/Crossings", 30.0, 0.0, 100.0, true;
     gen_cross_bridge, "Bridge share of crossings (%)", "Map generator/Crossings", 30.0, 0.0, 100.0, true;
-    gen_wiggle_paved_min, "Detours on tarmac, least", "Map generator/Loop", 9.0, 0.0, 80.0, true;
-    gen_wiggle_paved_max, "Detours on tarmac, most", "Map generator/Loop", 15.0, 0.0, 80.0, true;
+    gen_wiggle_paved_min, "Detours on tarmac, least", "Map generator/Loop", 22.0, 0.0, 80.0, true;
+    gen_wiggle_paved_max, "Detours on tarmac, most", "Map generator/Loop", 34.0, 0.0, 80.0, true;
     gen_wiggle_other_min, "Detours elsewhere, least", "Map generator/Loop", 40.0, 0.0, 160.0, true;
     gen_wiggle_other_max, "Detours elsewhere, most", "Map generator/Loop", 79.0, 0.0, 160.0, true;
     gen_tries, "Loops tried per map", "Map generator/Loop", 30.0, 1.0, 300.0, true;
@@ -229,13 +229,21 @@ tunables! {
     gen_roll_margin, "Rolling stretch margin (samples)", "Map generator/Jumps/Rolling", 6.0, 0.0, 20.0, true;
     gen_roll_wave_min, "Gap between mounds, least (samples)", "Map generator/Jumps/Rolling", 14.0, 4.0, 60.0, true;
     gen_roll_wave_max, "Gap between mounds, most (samples)", "Map generator/Jumps/Rolling", 24.0, 4.0, 60.0, true;
-    gen_lump_straight, "Lump road straightness (1 = dead straight)", "Map generator/Jumps/Mounds", 0.96, 0.8, 1.0, true;
+    gen_lump_straight, "Lump road straightness (1 = dead straight)", "Map generator/Jumps/Mounds", 0.75, 0.8, 1.0, true;
+    gen_lump_horizontal, "Lump road direction (1 = dead horizontal)", "Map generator/Jumps/Mounds", 0.75, 0.0, 1.0, true;
     gen_lump_stride, "Lump straight length (samples per step)", "Map generator/Jumps/Mounds", 2.0, 1.0, 4.0, true;
-    gen_lump_apart_dirt, "Chain start spacing on dirt (x lump spacing)", "Map generator/Jumps/Mounds", 2.0, 0.0, 4.0, true;
-    gen_lump_apart_other, "Chain start spacing elsewhere (x lump spacing)", "Map generator/Jumps/Mounds", 3.0, 0.0, 4.0, true;
+    gen_lump_apart_dirt, "Chain start spacing on dirt (x lump spacing)", "Map generator/Jumps/Mounds", 1.0, 0.0, 4.0, true;
+    gen_lump_apart_other, "Chain start spacing elsewhere (x lump spacing)", "Map generator/Jumps/Mounds", 2.0, 0.0, 4.0, true;
+    gen_mud_mound_chance, "Chance a mud patch has a mound before it (%)", "Map generator/Jumps/Mounds", 70.0, 0.0, 100.0, true;
+    gen_mud_mound_gap_min, "Mound crest to mud edge, least (px)", "Map generator/Jumps/Mounds", 10.0, 0.0, 100.0, true;
+    gen_mud_mound_gap_max, "Mound crest to mud edge, most (px)", "Map generator/Jumps/Mounds", 50.0, 0.0, 100.0, true;
     gen_field_gap, "Rally field link spacing (samples)", "Map generator/Jumps/Mounds", 30.0, 0.0, 60.0, true;
     gen_field_stagger, "Rally field mound stagger (samples)", "Map generator/Jumps/Mounds", 10.0, 0.0, 30.0, true;
-    gen_cluster_chance, "Big lump cluster chance (%)", "Map generator/Jumps/Mounds", 35.0, 0.0, 100.0, true;
+    gen_lump_width_min, "Lump half-width, narrowest (px)", "Map generator/Jumps/Mounds", 12.0, 4.0, 80.0, true;
+    gen_lump_width_max, "Lump half-width, widest (px)", "Map generator/Jumps/Mounds", 50.0, 4.0, 80.0, true;
+    gen_lump_full_chance, "Chance a lump spans the whole road (%)", "Map generator/Jumps/Mounds", 25.0, 0.0, 100.0, true;
+    gen_cluster_height, "Cluster lump height (% of normal)", "Map generator/Jumps/Mounds", 60.0, 20.0, 100.0, true;
+    gen_cluster_chance, "Big lump cluster chance (%)", "Map generator/Jumps/Mounds", 50.0, 0.0, 100.0, true;
     gen_cluster_min, "Big lumps in a cluster, least", "Map generator/Jumps/Mounds", 8.0, 2.0, 40.0, true;
     gen_cluster_max, "Big lumps in a cluster, most", "Map generator/Jumps/Mounds", 18.0, 2.0, 40.0, true;
     gen_cluster_spread, "Cluster spread (samples)", "Map generator/Jumps/Mounds", 16.0, 0.0, 60.0, true;
@@ -440,6 +448,14 @@ pub fn help(name: &str) -> &'static str {
         "gen_lump_stride" => "How far along the road the straightness is checked: 3 was the old, strict value; lower accepts shorter straights.",
         "gen_lump_apart_dirt" => "Least distance between two lump chain starts on dirt, as a multiple of the lump spacing. 0 lets chains sit right on top of each other.",
         "gen_lump_apart_other" => "Same for mud and other loose ground.",
+        "gen_lump_width_min" => "Narrowest lump: half its width across the road (px). Narrow ones leave room to drive round.",
+        "gen_lump_width_max" => "Widest of the ordinary lumps: half the width across the road (px).",
+        "gen_lump_full_chance" => "Chance (%) that a lump takes up the entire road width, whatever its height.",
+        "gen_cluster_height" => "Height of the lumps in a cluster as a % of a normal lump, since overlapping lumps add up.",
+        "gen_lump_horizontal" => "How close to horizontal across the screen the road must run for lumps: 1 is dead horizontal, 0 allows any direction.",
+        "gen_mud_mound_chance" => "Chance (%) that a mud patch gets a mound just before it, so cars can jump over the mud or ride into it.",
+        "gen_mud_mound_gap_min" => "Least distance from the mound's crest to the near edge of the mud (px).",
+        "gen_mud_mound_gap_max" => "Greatest distance from the mound's crest to the near edge of the mud (px).",
         "gen_field_gap" => "Distance between the links of a rally field (samples). Small values pile the mounds into one another.",
         "gen_field_stagger" => "How far apart the three mounds of a rally field link sit along the road (samples). 0 stacks them.",
         "gen_cluster_chance" => "Chance (%) that a dirt lump start is a cluster: a knot of big lumps heaped together instead of a chain.",

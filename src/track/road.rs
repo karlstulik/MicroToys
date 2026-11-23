@@ -1023,7 +1023,7 @@ pub(super) fn build_road(
         // Lumps are only ever driven horizontally across the screen (left or right), so the
         // profile is seen from the side; never on a stretch running up or down the screen.
         let straight = crate::tuning::gen_lump_straight();
-        if d0.x.abs() < straight - 0.015 {
+        if d0.x.abs() < crate::tuning::gen_lump_horizontal() {
             return false;
         }
         // The road must be fairly straight, dirt, and clear of sharp corners a short way either side.
@@ -1351,7 +1351,8 @@ pub(super) fn build_road(
             let paved = paved_w[i];
             let w = ROAD_HALF
                 * (1.0 + (PAVED_SCALE - 1.0) * paved)
-                * wobble(i)
+                // Paved roads keep a steady width: no wavy racetracks.
+                * (1.0 + (wobble(i) - 1.0) * (1.0 - paved))
                 * (1.0 + extra.max(runoff[i]).max(swell[i]))
                 * (1.0 - pinch[i]);
             // The road running along a jump's trench floor is narrow, easing in over its approach;
@@ -1401,6 +1402,17 @@ pub(super) fn build_road(
             .collect()
     };
 
+    // Half-width of a lump across the road, independent of its height: some are narrow heaps with
+    // room to drive round, some span the whole road.
+    let lump_half_width = |road_hw: f32| {
+        let full = (road_hw - 4.0).max(1.0);
+        if crate::tuning::chance(crate::tuning::gen_lump_full_chance()) {
+            full
+        } else {
+            crate::tuning::between(crate::tuning::gen_lump_width_min(), crate::tuning::gen_lump_width_max())
+                .min(full)
+        }
+    };
     // The lumps themselves, now the road width is known.
     let mut lumps: Vec<Lump> = vec![];
     for (ci, chain) in chains.iter().enumerate() {
@@ -1445,9 +1457,12 @@ pub(super) fn build_road(
                 if clusters[ci] && !crate::tuning::chance(crate::tuning::gen_cluster_mix()) {
                     r = 0.7 + 0.3 * rand::gen_range(0.0f32, 1.0); // a knot is mostly big ones
                 }
-                let height = crate::tuning::mound_h_max() * (0.2 + 0.8 * r);
-                // Half-width across the road: small ones leave room to drive round, big ones fill it.
-                let w = ((24.0 + 34.0 * r) * rand::gen_range(0.9f32, 1.1)).min(hw[i] - 4.0);
+                let mut height = crate::tuning::mound_h_max() * (0.2 + 0.8 * r);
+                if clusters[ci] {
+                    // Heaped lumps overlap and their heights add, so keep each one lower.
+                    height *= crate::tuning::gen_cluster_height() / 100.0;
+                }
+                let w = lump_half_width(hw[i]);
                 let reach = (hw[i] - 4.0 - w).max(0.0);
                 lumps.push(Lump {
                     c: pos[i] + nrm[i] * (off_hint * reach).clamp(-reach, reach),
@@ -1615,7 +1630,38 @@ pub(super) fn build_road(
         {
             continue;
         }
-        mud.push(mud_patch(pos[i], nrm[i], hw[i], h[i]));
+        let patch = mud_patch(pos[i], nrm[i], hw[i], h[i]);
+        // Often a mound just before the patch (in the direction of travel): cars can take its
+        // ramp and leap the mud, or skip it and drive into the mud.
+        if crate::tuning::chance(crate::tuning::gen_mud_mound_chance()) {
+            let r = rand::gen_range(0.2f32, 1.0);
+            let height = crate::tuning::mound_h_max() * (0.2 + 0.8 * r);
+            let edge = crate::tuning::between(
+                crate::tuning::gen_mud_mound_gap_min(),
+                crate::tuning::gen_mud_mound_gap_max(),
+            );
+            // About 1 px per sample, so pixels back along the road are samples back.
+            let back = (patch.rx + edge).round() as usize;
+            let k = (i + n - back % n) % n;
+            let off_hint = rand::gen_range(-1.0f32, 1.0);
+            let w = lump_half_width(hw[k]);
+            let reach = (hw[k] - 4.0 - w).max(0.0);
+            if part[k] != 0
+                && straight_run(k, 3)
+                && starts.iter().all(|&s| gap(k, s) >= chain_gap)
+                && centres.iter().all(|&c| gap(k, c) >= 12)
+            {
+                starts.push(k);
+                lumps.push(Lump {
+                    c: pos[k] + nrm[k] * (off_hint * reach).clamp(-reach, reach),
+                    dir: dir(k),
+                    len: height / rand::gen_range(0.28f32, 0.34),
+                    hw: w,
+                    h: height,
+                });
+            }
+        }
+        mud.push(patch);
     }
 
     //    f) The jump at a crossing: ramps up to the trench either side, and the trench floor
