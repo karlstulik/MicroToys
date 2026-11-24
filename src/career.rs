@@ -618,8 +618,7 @@ impl Career {
     }
 
     /// Parse save text, clamping values into range. Unknown keys (`version` among them) are
-    /// ignored; a malformed line
-    /// rejects the whole save.
+    /// ignored and blank lines skipped; a malformed line rejects the whole save.
     fn parse(text: &str) -> Option<Career> {
         let mut c = Career::new();
         let mut saw_events = false;
@@ -628,7 +627,7 @@ impl Career {
             let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
             n.try_into().ok()
         };
-        for line in text.lines() {
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
             let (k, v) = line.split_once('=')?;
             match k {
                 "unlocked" => c.unlocked = v.parse::<usize>().ok()?.clamp(1, CUPS.len()),
@@ -711,7 +710,7 @@ impl Career {
             c.race = c.race.min(CUPS[cup].races);
         }
         // Saves from before there were several cars: the one car is the fleet.
-        if !saw_fleet {
+        if !saw_fleet || c.fleet.is_empty() {
             let mut car = [0; crate::car::LIVERY_FIELDS + crate::car::TUNE_FIELDS];
             car[..crate::car::LIVERY_FIELDS].copy_from_slice(&c.livery);
             car[crate::car::LIVERY_FIELDS..].copy_from_slice(&c.tune);
@@ -790,6 +789,22 @@ pub fn ordinal(n: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_saves_never_panic() {
+        // Blank lines are harmless; a garbled fleet falls back to the single car.
+        let c = Career::parse("money=5
+
+fleet=x;y
+current=9
+").expect("parses");
+        assert_eq!(c.fleet.len(), 1);
+        assert_eq!(c.current, 0);
+        for bad in ["money", "unlocked=-1", "events=9:1:1:0:0", "field=1,2", "race=99
+active=99"] {
+            let _ = Career::parse(bad);
+        }
+    }
 
     #[test]
     fn save_text_round_trips() {
