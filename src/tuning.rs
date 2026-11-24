@@ -167,11 +167,18 @@ tunables! {
     gen_flow_weight, "Rhythm weight (vs shape variety)", "Map generator/Loop", 10.0, 0.0, 40.0, true;
     gen_flow_tight_run, "Hairpins etc. in a row before it counts against", "Map generator/Loop", 2.0, 1.0, 6.0, true;
     gen_flow_corner_run, "Plain corners in a row before it counts against", "Map generator/Loop", 3.0, 1.0, 8.0, true;
+    gen_rule_open, "Leave open land (don't fill the map)", "Map generator/Loop", 1.0, 0.0, 1.0, true;
+    gen_open_weight, "Open land weight (vs shape variety)", "Map generator/Loop", 40.0, 0.0, 80.0, true;
+    gen_open_region, "Open area that earns the full bonus (cells)", "Map generator/Loop", 12.0, 1.0, 30.0, true;
+    gen_open_sliver_cost, "Cost per sliver of land between roads", "Map generator/Loop", 0.75, 0.0, 3.0, true;
+    gen_open_ring_cost, "Cost of touching all four map edges", "Map generator/Loop", 1.5, 0.0, 6.0, true;
+    gen_loop_inset, "Bare loop starts inside the border, most (cells)", "Map generator/Loop", 1.0, 0.0, 2.0, true;
+    gen_lap_slack, "Lap length counted as on target within (half cells)", "Map generator/Loop", 4.0, 0.0, 8.0, true;
     gen_join_passes, "Join smoothing passes (0 = off)", "Map generator/Loop", 16.0, 0.0, 60.0, true;
     gen_join_reach, "Join smoothing reach (samples of 8 px)", "Map generator/Loop", 10.0, 2.0, 24.0, true;
     gen_brake_zone, "Wide road before a sharp bend chance (%)", "Map generator/Loop", 60.0, 0.0, 100.0, true;
-    gen_tries, "Loops tried per map", "Map generator/Loop", 100.0, 1.0, 300.0, true;
-    gen_lap_length, "Lap length wanted (cells)", "Map generator/Loop", 36.0, 16.0, 56.0, true;
+    gen_tries, "Loops tried per map", "Map generator/Loop", 200.0, 1.0, 300.0, true;
+    gen_lap_length, "Lap length wanted (cells)", "Map generator/Loop", 30.0, 16.0, 56.0, true;
     gen_road_width, "Road width (% of the full width)", "Map generator/Loop", 100.0, 50.0, 100.0, true;
     gen_inner_radius, "Sharpest inside curve of a barrier (px)", "Map generator/Loop", 24.0, 8.0, 100.0, true;
     gen_shape_chance, "Chance a big shape is used (%)", "Map generator/Loop", 80.0, 0.0, 100.0, true;
@@ -408,7 +415,21 @@ pub fn help(name: &str) -> &'static str {
         "gen_wiggle_paved_max" => "Most random detours pushed into a tarmac loop.",
         "gen_wiggle_other_min" => "Fewest random detours pushed into a loop on other themes.",
         "gen_wiggle_other_max" => "Most random detours pushed into a loop on other themes.",
-        "gen_tries" => "How many random loops are generated per map; the one with the most interesting shapes is kept.",
+        "gen_rule_open" => "Off: how much open land a lap leaves is ignored when picking between candidate loops.",
+        "gen_open_weight" => "How much open land counts when comparing candidate loops (the rhythm uses Rhythm weight; each big shape is worth 10-40).",
+        "gen_open_region" => "Size of the largest patch of open land (cells, not counting the insides of big shapes) that earns the whole bonus; smaller patches earn part of it.",
+        "gen_open_sliver_cost" => "Score lost for every empty cell with road on three or four sides: the thin slivers of land a run of one-cell detours leaves.",
+        "gen_open_ring_cost" => "Score lost when the lap touches all four edges of the map.",
+        "gen_loop_inset" => "A loop without a crossing starts as a rectangle inside the map border by up to this many cells on the left, right and top (the bottom row keeps the start line). Detours may still push it outwards.",
+        "gen_lap_slack" => "Loops whose length is within this many half cells of Lap length wanted all count as the right length, so the shape, rhythm and open-land scores decide between them. 0 = always the closest length.",
+        "gen_rule_flow" => "Prefer loops with a good rhythm: a straight leading into a braking zone, no long runs of hairpins or plain corners, variety.",
+        "gen_flow_weight" => "How much the rhythm of a lap counts next to how fancy its road shapes are when picking among candidate loops.",
+        "gen_flow_tight_run" => "Hairpins, horseshoes and chicanes in a row beyond this many count against a loop.",
+        "gen_flow_corner_run" => "Plain one-cell corners in a row beyond this many count against a loop (a staircase of corners looks stitched together).",
+        "gen_join_passes" => "Extra smoothing passes applied near each place where one road shape hands over to the next, so bends are entered gradually. 0 turns it off.",
+        "gen_join_reach" => "How far from each hand-over the extra smoothing reaches, in road samples of 8 px.",
+        "gen_brake_zone" => "Chance that a widening of the road is placed just before a sharp bend, as a braking and overtaking zone.",
+        "gen_tries" =>"How many random loops are generated per map; the one with the most interesting shapes is kept.",
         "gen_road_width" => "How wide roads are, as a share of the full width (96 px either side of the centre line). Roads still vary in width, narrow through bends and stay clear of neighbouring roads; they never grow wider than full.",
         "gen_inner_radius" => "Smallest radius the barrier on the inside of a bend may curve with (px). The road narrows through sharp bends to keep it; bigger means a narrower road in tight corners.",
         "gen_lap_length" => "Length of the road's centre line every map aims for, whatever its theme.",

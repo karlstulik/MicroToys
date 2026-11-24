@@ -29,6 +29,12 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
   the road eases into bends where shapes join (smoothing near each hand-over), and the road often
   widens into a braking zone before a sharp bend. All tunable under `Map generator/Loop`
   (`gen_rule_flow`, `gen_flow_*`, `gen_join_*`, `gen_brake_zone`).
+- Less crowded maps: circuits no longer fill the whole map. The generator favours laps that leave one
+  big patch of open land, avoids thin slivers of land squeezed between roads and laps that ring all
+  four map edges, and the bare loop often starts inside the map border. Laps are shorter (30 cells
+  instead of 36, `gen_lap_length`) to leave that room, lap lengths within two cells of the target
+  now count as equal so these scores get a say, and 200 loops are tried per map instead of 100
+  (`gen_rule_open`, `gen_open_*`, `gen_loop_inset`, `gen_lap_slack`, `gen_tries`).
 - `cargo tune -- [seed] sheet [count]` saves a contact sheet of random roads to `sheet.png`
   (`MICROTOYS_SHEET=<file>` to change it) to judge generator changes at a glance.
 - Map generator tuner: the sliders in each sub-tab are grouped under collapsible headings

@@ -496,6 +496,86 @@ pub(super) fn flow(path: &[(i32, i32)], entries: &[Entry]) -> f32 {
     s
 }
 
+/// Cells a planned shape needs besides the road's own: the inside of its bend (`Pattern::extra`).
+fn extra_cells(path: &[(i32, i32)], entries: &[Entry]) -> Vec<(i32, i32)> {
+    let mut out = vec![];
+    for e in entries {
+        if let Entry::Multi { pat, mirror, rot, at } = *e {
+            let c0 = path[at];
+            out.extend(PATTERNS[pat].extra.iter().map(|&c| {
+                let o = xform_cell(c, mirror, rot);
+                (c0.0 + o.0, c0.1 + o.1)
+            }));
+        }
+    }
+    out
+}
+
+/// How much open land a lap leaves, so circuits stop filling the whole map like a coiled worm.
+/// Rewards one big open area (an infield for lakes and woods), and penalises thin slivers of land
+/// squeezed between roads (an empty cell with road on three or four sides, which is what a run of
+/// one-cell detours leaves) and a lap that touches all four edges of the map. The insides of big
+/// shapes (a hairpin's middle) belong to their shape and count as neither. Roughly -8..5 with the
+/// default `gen_open_*` tunables.
+pub(super) fn openness(path: &[(i32, i32)], entries: &[Entry]) -> f32 {
+    let (cols, rows) = (COLS as i32, ROWS as i32);
+    let idx = |c: (i32, i32)| (c.1 * cols + c.0) as usize;
+    let mut road = vec![false; COLS * ROWS];
+    for &c in path {
+        road[idx(c)] = true;
+    }
+    let mut used = road.clone();
+    for c in extra_cells(path, entries) {
+        if in_bounds(c) {
+            used[idx(c)] = true;
+        }
+    }
+    let cells: Vec<(i32, i32)> = (0..rows).flat_map(|y| (0..cols).map(move |x| (x, y))).collect();
+    let road_sides = |c: (i32, i32)| {
+        DIRS.iter()
+            .filter(|d| {
+                let n = (c.0 + d.0, c.1 + d.1);
+                in_bounds(n) && road[idx(n)]
+            })
+            .count()
+    };
+    let slivers = cells.iter().filter(|&&c| !used[idx(c)] && road_sides(c) >= 3).count();
+    // Largest patch of open land (cells joined edge to edge).
+    let mut seen = used.clone();
+    let mut largest = 0;
+    for &start in &cells {
+        if seen[idx(start)] {
+            continue;
+        }
+        seen[idx(start)] = true;
+        let (mut stack, mut size) = (vec![start], 0);
+        while let Some(c) = stack.pop() {
+            size += 1;
+            for d in DIRS {
+                let n = (c.0 + d.0, c.1 + d.1);
+                if in_bounds(n) && !seen[idx(n)] {
+                    seen[idx(n)] = true;
+                    stack.push(n);
+                }
+            }
+        }
+        largest = largest.max(size);
+    }
+    let sides = [
+        path.iter().any(|c| c.0 == 0),
+        path.iter().any(|c| c.0 == cols - 1),
+        path.iter().any(|c| c.1 == 0),
+        path.iter().any(|c| c.1 == rows - 1),
+    ]
+    .iter()
+    .filter(|&&b| b)
+    .count();
+    let region = tuning::gen_open_region().max(1.0);
+    5.0 * (largest as f32).min(region) / region
+        - tuning::gen_open_sliver_cost() * slivers as f32
+        - if sides == 4 { tuning::gen_open_ring_cost() } else { 0.0 }
+}
+
 /// Turn one entry of the plan into a placed shape.
 pub(super) fn build_part(path: &[(i32, i32)], e: &Entry) -> Part {
     let n = path.len();
@@ -632,7 +712,15 @@ pub(super) fn random_loop(
     if figure8 {
         path = figure_eight();
     } else {
-        let (x0, x1, y0, y1) = (0, COLS as i32 - 1, 0, ROWS as i32 - 1);
+        // The bare loop starts inside the map border by up to `gen_loop_inset` cells on the left,
+        // right and top (the bottom row keeps the start line), so not every lap rings the map.
+        let inset = tuning::count(tuning::gen_loop_inset()) as i32;
+        let (x0, x1, y0, y1) = (
+            rand::gen_range(0, inset + 1),
+            COLS as i32 - 1 - rand::gen_range(0, inset + 1),
+            rand::gen_range(0, inset + 1),
+            ROWS as i32 - 1,
+        );
         for x in x0..x1 {
             path.push((x, y0));
         }

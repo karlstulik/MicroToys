@@ -616,19 +616,29 @@ impl Layout {
             let (entries, score) = plan(&path, th.shapes, zigzag);
             let has_start = has_start(&path, &entries);
             // Fancy shapes count ten each; the rhythm of the lap adds up to about as much again.
-            let score = score * 10
-                + if has_start && tuning::on(tuning::gen_rule_flow()) {
-                    (layout::flow(&path, &entries) * tuning::gen_flow_weight()).max(0.0) as usize
-                } else {
-                    0
-                };
+            // How much open land the lap leaves counts as well, so laps stop filling the map.
+            let rhythm = if has_start && tuning::on(tuning::gen_rule_flow()) {
+                layout::flow(&path, &entries) * tuning::gen_flow_weight()
+            } else {
+                0.0
+            };
+            let open = if has_start && tuning::on(tuning::gen_rule_open()) {
+                layout::openness(&path, &entries) * tuning::gen_open_weight()
+            } else {
+                0.0
+            };
+            let score = score * 10 + (rhythm + open).max(0.0) as usize;
             // Every map has the same lap length whatever its theme: the loop whose centre line is
             // closest to the target wins (in steps of half a cell, so the score still decides
             // between loops that are about as long).
             let dev = spec.deviation(&count_elements(&path, &entries));
             let off = if has_start && tuning::on(tuning::gen_rule_min_length()) {
                 let len: f32 = entries.iter().map(|e| build_part(&path, e).length()).sum();
-                ((len - tuning::gen_lap_length() * PIECE as f32).abs() / (PIECE as f32 * 0.5)) as usize
+                // Within `gen_lap_slack` half-cells of the target every loop counts as the right
+                // length, so the shape and openness scores get to choose between more of them.
+                (((len - tuning::gen_lap_length() * PIECE as f32).abs() / (PIECE as f32 * 0.5))
+                    as usize)
+                    .saturating_sub(tuning::count(tuning::gen_lap_slack()))
             } else {
                 0
             };
