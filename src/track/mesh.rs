@@ -479,10 +479,11 @@ pub(super) fn build_road_meshes(
             block * 0.68 + db * 0.3,
             1.0,
         );
-        let r = ROAD_HALF;
-        let cols = [r - KERB_W, r - KERB_W + KERB_FALL, r, r + KERB_FALL];
         let rise = [0.0, 1.0, 1.0, 0.0];
         let vert = |s: usize, k: usize, kv: f32| {
+            // Measured from the road's own edge there, so the kerb lies just inside the barrier.
+            let r = road.hw[k].min(ROAD_HALF);
+            let cols = [r - KERB_W, r - KERB_W + KERB_FALL, r, r + KERB_FALL];
             at(
                 k,
                 side * cols[s],

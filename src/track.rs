@@ -29,9 +29,10 @@ use textures::*;
 // Shapes are rotated (and mirrored) so a chain of them forms a closed circuit.
 
 /// Size of one piece in pixels, and the grid size. A piece is wider than the road plus both
-/// barriers of two neighbouring roads (2 x (`ROAD_HALF` + `BARRIER`) = 152), so roads running
-/// side by side never touch.
-pub const PIECE: usize = 160;
+/// barriers of two neighbouring roads plus `BARRIER_GAP` of free ground between them
+/// (2 x (`ROAD_HALF` + `BARRIER`) + `BARRIER_GAP` = 232; rounded up to 240), so roads running side by side never
+/// touch. Widen the road and this has to grow with it (checked at compile time below).
+pub const PIECE: usize = 240;
 pub const COLS: usize = 8;
 pub const ROWS: usize = 7;
 pub const SCREEN_W: f32 = (COLS * PIECE) as f32;
@@ -52,7 +53,8 @@ const LIFT: f32 = 0.819_152_04;
 const VIEW_H: f32 = SCREEN_H * GROUND_Y; // height of the whole map before zooming
 const FAR_SCALE: f32 = 1.0; // width of the far edge relative to the near edge (1.0 = no perspective, so cars stay the same size)
 /// Scale from world to window pixels: the whole map fits the window width with a margin (the camera sits further away).
-const ZOOM: f32 = 0.8 * UI_W / SCREEN_W;
+/// Fixed (not tied to the grid size) so cars keep their size on screen when the grid grows.
+const ZOOM: f32 = 0.8 * UI_W / 1280.0;
 
 /// The land reaches this far beyond the circuit on each side, enough to cover the whole window.
 /// Multiples of 32 so the map picture's tiled patterns stay aligned.
@@ -101,8 +103,11 @@ pub fn project3(p: Vec2, h: f32) -> Vec2 {
 }
 
 /// Road half-width and barrier thickness inside a piece (pixels).
-const ROAD_HALF: f32 = 64.0;
+const ROAD_HALF: f32 = 96.0;
 const BARRIER: f32 = 12.0;
+/// Free ground kept between the barriers of two roads that run side by side, so they never touch.
+const BARRIER_GAP: f32 = 16.0;
+const _: () = assert!(PIECE as f32 >= 2.0 * (ROAD_HALF + BARRIER) + BARRIER_GAP);
 /// Half the width of the lane cars may use (`Track::half_width`): the barrier's face (`ROAD_HALF`)
 /// less the car's own half-width, so a car's side meets the wall it is drawn against, and the
 /// verge slowdown and the AI's lane see the same edge.
@@ -440,7 +445,7 @@ impl Layout {
     /// Pick a random theme and loop, cover it with road shapes and lay the road.
     fn random() -> Self {
         /// A candidate loop: its path, the planned shapes and their score.
-        type Candidate = (Vec<(i32, i32)>, Vec<Entry>, usize, usize);
+        type Candidate = (Vec<(i32, i32)>, Vec<Entry>, usize, usize, usize);
         // Debug: MICROTOYS_THEME=0..4 (meadow, racetrack, desert, snow, autumn) forces the theme.
         // The random draw still happens so a fixed MICROTOYS_SEED gives the same loop either way.
         let weights = [
@@ -610,18 +615,22 @@ impl Layout {
             let path = random_loop(wiggles.clone(), figure8, exact);
             let (entries, score) = plan(&path, th.shapes, zigzag);
             let has_start = has_start(&path, &entries);
-            // Circuits that are too short (a bare rectangle with few bends) are passed over,
-            // unless nothing longer turns up in the tries.
-            // Racetracks are wanted longer than the other themes' roads.
-            let min_cells = tuning::count(tuning::gen_min_cells()) + if th.paved { 8 } else { 0 };
-            let long_enough = !tuning::on(tuning::gen_rule_min_length()) || path.len() >= min_cells;
+            // Every map has the same lap length whatever its theme: the loop whose centre line is
+            // closest to the target wins (in steps of half a cell, so the score still decides
+            // between loops that are about as long).
             let dev = spec.deviation(&count_elements(&path, &entries));
+            let off = if has_start && tuning::on(tuning::gen_rule_min_length()) {
+                let len: f32 = entries.iter().map(|e| build_part(&path, e).length()).sum();
+                ((len - tuning::gen_lap_length() * PIECE as f32).abs() / (PIECE as f32 * 0.5)) as usize
+            } else {
+                0
+            };
             let better = best.as_ref().is_none_or(|b| {
-                let b_long = !tuning::on(tuning::gen_rule_min_length()) || b.0.len() >= min_cells;
-                (std::cmp::Reverse(dev), long_enough, score) > (std::cmp::Reverse(b.3), b_long, b.2)
+                (std::cmp::Reverse(dev), std::cmp::Reverse(off), score)
+                    > (std::cmp::Reverse(b.3), std::cmp::Reverse(b.4), b.2)
             });
             if has_start && better {
-                best = Some((path, entries, score, dev));
+                best = Some((path, entries, score, dev, off));
             }
             // A map that matches the request exactly is good enough (even a short, plain loop,
             // which is what the minimum settings ask for), so stop searching.
@@ -630,7 +639,7 @@ impl Layout {
             }
         }
         let (path, entries) = match best {
-            Some((path, entries, _, _)) => (path, entries),
+            Some((path, entries, _, _, _)) => (path, entries),
             None => {
                 // No loop in the tries left room for the start line. Keep drawing loops the same
                 // way, so the crossing, the zigzag and the big shapes stay, and only as a last

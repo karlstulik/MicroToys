@@ -552,6 +552,9 @@ fn visible(c: Vec2, z: f32, rad: f32, h: f32) -> bool {
         && s.y + rad * 0.5 > cy - hh - 20.0
 }
 
+/// Distance from the road's centre line to the outer edge of its barrier.
+const OFF_ROAD: f32 = 76.0;
+
 #[allow(dead_code)] // the building planners are switched off in `plan`
 impl<'a> Planner<'a> {
     /// True when every part of the rectangle is at least `gap` from the road.
@@ -618,7 +621,8 @@ impl<'a> Planner<'a> {
         if self.used.iter().any(|u| overlaps(u, r, pad)) {
             return false;
         }
-        if road_gap > 0.0 && !self.clear(r, road_gap) {
+        // Road edge + kerb + barrier reach 76 from the centre line: nothing may stand on them.
+        if !self.clear(r, road_gap.max(OFF_ROAD + 4.0)) {
             return false;
         }
         !(h > 12.0 && self.hides_road(r, hi, h))

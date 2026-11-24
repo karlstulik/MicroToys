@@ -18,6 +18,15 @@ pub const RACE_BTN: (f32, f32) = (340.0, 56.0); // size
 /// its centre from the middle of the window.
 pub const BACK_BTN: (f32, f32, f32) = (160.0, 56.0, -270.0);
 pub const NEXT_BTN: (f32, f32, f32) = (380.0, 420.0, 60.0); // results screen button: y, w, h
+/// The shop's Hide / Show menu button (x, y, w, h), bottom right above the rivals strip. Hidden,
+/// the shop's panels go away so the next track shows undimmed behind them.
+pub const MENU_BTN: (f32, f32, f32, f32) = (UI_W - 12.0 - 150.0, 764.0, 150.0, 30.0);
+
+/// Whether `p` is on the shop's Hide / Show menu button.
+pub fn on_menu_btn(p: Vec2) -> bool {
+    let (x, y, w, h) = MENU_BTN;
+    p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h
+}
 
 /// Pause menu entries as (text y, text size): Resume, Options, Quit to main menu.
 pub const PAUSE_ITEMS: [(f32, f32); 3] = [(440.0, 40.0), (495.0, 40.0), (550.0, 40.0)];

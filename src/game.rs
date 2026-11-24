@@ -189,8 +189,19 @@ pub enum Page {
     Help,
 }
 
+/// A quick-play race set aside while the player visits the garage (Tab): resumed as it was.
+pub struct SavedRace {
+    state: State,
+    cars: Vec<Car>,
+    fx: fx::Fx,
+    race_order: Vec<usize>,
+    next_place: usize,
+}
+
 #[derive(Resource)]
 pub struct Game {
+    /// The race paused by Tab while the garage is open (quick play only).
+    pub saved_race: Option<SavedRace>,
     pub track: Track,
     pub cars: Vec<Car>, // cars[0] is the player
     pub state: State,
@@ -323,6 +334,8 @@ pub struct Game {
     pub shop_paint: usize,
     /// The shop is open as the career garage (from the dashboard), not before a race.
     pub shop_garage: bool,
+    /// The shop's menu is hidden (Tab or its button) so the next track shows clearly behind it.
+    pub shop_hidden: bool,
     /// The part slot shown on the shop's carousel.
     pub shop_cat: usize,
     /// The shop's parent tab: 0 Upgrades (carousel and options), 1 Tuning (the dials).
@@ -564,6 +577,8 @@ impl Game {
             shop_car: 0,
             shop_paint: 0,
             shop_garage: false,
+            shop_hidden: false,
+            saved_race: None,
             shop_cat: 0,
             shop_tab: 0,
             shop_row: 0,
@@ -1878,13 +1893,31 @@ impl Game {
         if let Some(sel) = self.menu {
             return self.update_menu(sel, dt, keys);
         }
-        // Debug cheat (debug builds only): F6 opens the shop and grants 100000 money.
-        if cfg!(debug_assertions) && self.net.is_none() && keys.just_pressed(KeyCode::F6) {
-            self.money += 100_000;
-            self.paused = false;
-            self.shop_sel = 0;
-            self.open_shop();
-            return false;
+        // Quick play only: Tab sets the race aside and opens the garage on the same map; Tab again
+        // (or START RACE) resumes the race where it was.
+        if self.net.is_none() && keys.just_pressed(KeyCode::Tab) {
+            if self.saved_race.is_some() && matches!(self.state, State::Shop) {
+                self.resume_race();
+                return false;
+            }
+            if self.mode == Mode::Quick
+                && !self.solo
+                && !self.paused
+                && matches!(self.state, State::Race | State::Countdown(_))
+            {
+                self.paused = false;
+                self.shop_sel = 0;
+                self.saved_race = Some(SavedRace {
+                    state: self.state,
+                    cars: std::mem::take(&mut self.cars),
+                    fx: std::mem::replace(&mut self.fx, fx::Fx::new()),
+                    race_order: self.race_order.clone(),
+                    next_place: self.next_place,
+                });
+                self.fx.mark_dist = self.track_dist as f32;
+                self.open_shop_with(false);
+                return false;
+            }
         }
         if self.paused {
             if let Some(sel) = self.pause_opts {
@@ -2055,10 +2088,38 @@ impl Game {
     /// Show the shop, with every slot showing the part that is fitted. The next race's track is
     /// made now, picked for variety: the shop's test car drives round it and the race reuses it.
     pub fn open_shop(&mut self) {
+        self.open_shop_with(true);
+    }
+
+    /// Put the race set aside by Tab back on the road with the car as the garage left it.
+    fn resume_race(&mut self) {
+        let Some(s) = self.saved_race.take() else {
+            return;
+        };
+        self.state = s.state;
+        self.cars = s.cars;
+        self.fx = s.fx;
+        self.race_order = s.race_order;
+        self.next_place = s.next_place;
+        if let Some(car) = self.cars.first_mut() {
+            self.livery.apply(car);
+            self.tune.retune(car);
+        }
+        self.paused = false;
+        self.shop_sel = 0;
+    }
+
+    /// `open_shop`; with `new_track` false the map on screen stays and the shop does not reset
+    /// the effects (the Tab garage visit during a race).
+    fn open_shop_with(&mut self, new_track: bool) {
+        if new_track {
+            self.saved_race = None;
+        }
         if self.mode == Mode::Career {
             self.set_race_field();
         }
         self.state = State::Shop;
+        self.shop_hidden = false;
         self.shop_sel = 0;
         self.shop_cat = 0;
         // The garage opens on its carousel of cars; a pre-race shop on the upgrades.
@@ -2074,14 +2135,16 @@ impl Game {
         self.tune_view = self.tune.fitted.map(|f| f as usize);
         // A career race is built from its own seed and properties; anything else is random.
         // The garage keeps the map already on screen.
-        if !(self.shop_garage && self.mode == Mode::Career) {
+        if new_track && !(self.shop_garage && self.mode == Mode::Career) {
             self.track = self.career_race_track().unwrap_or_else(|| Track::generate_varied(4));
             self.track_ready = true;
             self.track_dirty = true;
         }
-        self.fx.clear();
-        self.fx
-            .lay_old_tracks(&self.track, crate::track::spec::tyre_laps());
+        if new_track {
+            self.fx.clear();
+            self.fx
+                .lay_old_tracks(&self.track, crate::track::spec::tyre_laps());
+        }
         self.place_test_car(0);
     }
 
@@ -2151,6 +2214,15 @@ impl Game {
         t
     }
 
+    /// What an option costs: nothing in quick play, where there is no money.
+    pub fn part_price(&self, slot: usize, option: usize) -> u32 {
+        if self.mode == Mode::Quick {
+            0
+        } else {
+            PARTS[slot][option].price
+        }
+    }
+
     /// Fit the part under the cursor, buying it first if it is not owned yet and affordable.
     fn use_part(&mut self, slot: usize, option: usize) {
         if self.mode == Mode::Career && self.career.fleet.is_empty() {
@@ -2158,8 +2230,8 @@ impl Game {
         }
         if self.tune.is_owned(slot, option) {
             self.tune.fit(slot, option);
-        } else if self.money >= PARTS[slot][option].price {
-            self.money -= PARTS[slot][option].price;
+        } else if self.money >= self.part_price(slot, option) {
+            self.money -= self.part_price(slot, option);
             self.tune.buy(slot, option);
             self.shop_flash = FLASH_TIME;
             self.shop_last = slot;
@@ -2172,6 +2244,19 @@ impl Game {
     /// under the cursor or buys it, and the mouse does the same by hovering and clicking.
     fn update_shop(&mut self, keys: &ButtonInput<KeyCode>) {
         let pressed = |k| keys.just_pressed(k);
+        // Tab or the corner button hides the menu to look at the track; nothing else reacts then.
+        let on_btn = self.click && self.pointer().is_some_and(crate::ui::on_menu_btn);
+        if on_btn && self.saved_race.is_some() {
+            self.resume_race();
+            return;
+        }
+        if pressed(KeyCode::Tab) || on_btn {
+            self.shop_hidden = !self.shop_hidden;
+            return;
+        }
+        if self.shop_hidden {
+            return;
+        }
         let mut act = pressed(KeyCode::Enter) || pressed(KeyCode::Space);
         let mut go = false;
         let mut back = false;
@@ -2371,6 +2456,8 @@ impl Game {
             self.shop_sel = 0;
             self.state = State::CupSelect;
             self.save_career();
+        } else if go && self.saved_race.is_some() {
+            self.resume_race();
         } else if go && no_car {
             self.dash_msg = "Buy a car first - pick one on this tab".into();
         } else if go {

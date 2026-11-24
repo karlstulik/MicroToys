@@ -16,13 +16,37 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ## [Unreleased]
 
+### Added
+
+- Map generator tuner: the sliders in each sub-tab are grouped under collapsible headings
+  (e.g. Ramps: Rules / Placement / Ramp shape; Mounds: Lump chains / Clusters / Rally fields ...).
+- Getting air off a ramp or crest now charges the nitro tank while the car is airborne
+  (tunable: `air_nitro`).
+- Quick play: Tab during a race opens the garage on the same map with the race paused; Tab again (or
+  Start Race) resumes the race where it was. Parts and tuning are free in quick play.
+- The pre-race shop/garage menu can be hidden (Tab or the corner button) to see the next track, which
+  is already built there and reused by the race, undimmed behind it.
+
 ### Changed
 
+- Map generator tuner: road width (`gen_road_width`, 50–100% of full) and the sharpest inside
+  barrier curve (`gen_inner_radius`, was a fixed 24 px) are sliders under `Map generator/Loop`,
+  next to the lap length. The road still narrows through sharp bends to keep that curve round.
+- The road narrows through sharp bends so the barrier on the inside keeps a round curve (outer edge
+  radius of at least 24 px) instead of closing to a point.
+- Roads are 50% wider (half-width 64 → 96 px). The grid pieces grew from 160 to 240 px (road + barrier + a 16 px gap between neighbours) with them
+  so neighbouring roads and barriers still never touch; cars keep their on-screen size.
+- Every map now has about the same lap length whatever its theme: the generator keeps the loop
+  closest to a target (`gen_lap_length`, 36 cells) instead of preferring longer loops, and racetracks
+  no longer get extra length.
 - Races start at 300% camera zoom (was 200%); the demo race behind the title screen and menu now
   follows its car at 200% instead of showing the whole map.
 
 ### Fixed
 
+- Trees, rocks, bushes, grass and boulders no longer spawn on the road, kerb or barrier.
+- Raised kerbs follow the road's own edge, so they lie on the road just inside the barrier
+  where it narrows (they used to end up behind the barrier).
 - Trees, pines and cacti no longer sit on or overlap the track barriers.
 - Tyre walls no longer run over the thin set-back fence of a neighbouring stretch after a bend.
 

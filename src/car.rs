@@ -851,6 +851,9 @@ pub struct Car {
     /// Seconds into the current drift, and the nitro (seconds of burn) it has earned so far.
     pub drift_t: f32,
     pub drift_gain: f32,
+    /// Nitro (seconds of burn) earned in the current jump, and seconds left to show it on screen.
+    pub air_gain: f32,
+    pub air_show: f32,
     /// How hard the car struck a barrier in the last update (px/s into the wall; 0 if it did not).
     pub wall_hit: f32,
     /// Speed (px/s) while the car was touching a barrier in the last update, 0 if it was clear of it.
@@ -962,6 +965,8 @@ impl Car {
             drift: 0.0,
             drift_t: 0.0,
             drift_gain: 0.0,
+            air_gain: 0.0,
+            air_show: 0.0,
             wall_hit: 0.0,
             wall_rub: 0.0,
             pitch: 0.0,
@@ -1404,6 +1409,7 @@ impl Car {
         let ground = track.height_on(self.pos, seg);
         let was_air = self.air;
         let vz_before = self.vz;
+        self.air_show = (self.air_show - dt).max(0.0);
         let g = if self.vz < 0.0 {
             crate::tuning::air_g() * crate::tuning::fall_mult()
         } else {
@@ -1414,6 +1420,15 @@ impl Car {
             self.z = z_new;
             self.vz -= g * dt;
             self.air = true;
+            // Big air charges the nitro tank.
+            if !was_air {
+                self.air_gain = 0.0;
+            }
+            let gain = (crate::tuning::air_nitro() * dt)
+                .min((self.nitro_capacity() - self.nitro_fuel).max(0.0));
+            self.nitro_fuel += gain;
+            self.air_gain += gain;
+            self.air_show = 1.5;
         } else {
             self.z = ground;
             // Small bumps in the road height must not throw the car up. Jump ramps launch it

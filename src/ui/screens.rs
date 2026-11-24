@@ -627,12 +627,12 @@ impl Game {
                 | State::CupResults
                 | State::Lobby
         ) {
-            // The shop has a lot of small text, so it dims the track more.
-            out.push(Hud::Dim(if matches!(self.state, State::Shop) {
-                0.8
-            } else {
-                0.65
-            }));
+            // The shop has a lot of small text, so it dims the track more (not at all when the
+            // menu is hidden, so the next track shows clearly).
+            let shop = matches!(self.state, State::Shop);
+            if !(shop && self.shop_hidden) {
+                out.push(Hud::Dim(if shop { 0.8 } else { 0.65 }));
+            }
         }
         let career_cup = if self.mode == Mode::Career {
             self.career.active
@@ -643,7 +643,10 @@ impl Game {
         let mut info = [String::new(), String::new()];
         // (lap, place) per player, shown under the gauges.
         let mut stat = [(1u32, 1u32); 2];
-        if matches!(self.state, State::Shop) {
+        if matches!(self.state, State::Shop) && (self.shop_hidden || self.mode == Mode::Quick) {
+            // Menu hidden: the cash box goes too, only the Show menu button (in `shop_hud`) stays.
+            // Quick play has no money, so no cash box either.
+        } else if matches!(self.state, State::Shop) {
             // Cash, bottom right, level with the race button.
             out.push(Hud::Rect {
                 x: UI_W - 12.0 - 220.0,
@@ -756,6 +759,22 @@ impl Game {
                         out.push(Hud::CenterAt {
                             s: format!("DRIFT  +{:.0}% nitro", 100.0 * share),
                             y: 200.0 + dy,
+                            size: 34.0,
+                            col,
+                        });
+                    }
+                }
+                // Air off a ramp: the nitro the jump has earned so far.
+                if !split && !player.wrong_way() && player.air_show > 0.0 && player.air_gain > 0.0 {
+                    let share = player.air_gain / player.nitro_capacity().max(0.01);
+                    let a = (player.air_show / 0.5).min(1.0);
+                    for (dy, col) in [
+                        (2.0, Color::new(0.0, 0.0, 0.0, 0.8 * a)),
+                        (0.0, Color::new(0.35, 0.85, 1.0, a)),
+                    ] {
+                        out.push(Hud::CenterAt {
+                            s: format!("AIR  +{:.0}% nitro", 100.0 * share),
+                            y: 250.0 + dy,
                             size: 34.0,
                             col,
                         });
@@ -1830,6 +1849,32 @@ impl Game {
     /// what the cursor is on, a carousel of categories with the options (or the
     /// tuning sliders) of the chosen one below it, and the Race button.
     fn shop_hud(&self, out: &mut Vec<Hud>) {
+        let (mx, my, mw, mh) = crate::ui::MENU_BTN;
+        out.push(Hud::Rect {
+            x: mx,
+            y: my,
+            w: mw,
+            h: mh,
+            fill: Color::new(0.07, 0.08, 0.12, 0.96),
+            border: Some((Color::new(0.45, 0.45, 0.55, 1.0), 2.0)),
+            radius: 8.0,
+            align: 0,
+            lines: vec![(
+                if self.saved_race.is_some() {
+                    "BACK TO RACE [Tab]"
+                } else if self.shop_hidden {
+                    "SHOW MENU [Tab]"
+                } else {
+                    "HIDE MENU [Tab]"
+                }
+                .to_string(),
+                16.0,
+                WHITE,
+            )],
+        });
+        if self.shop_hidden {
+            return;
+        }
         let green = Color::new(0.45, 0.95, 0.5, 1.0);
         let red = Color::new(0.95, 0.4, 0.35, 1.0);
         let grey = Color::new(0.3, 0.32, 0.4, 1.0);
@@ -1926,6 +1971,8 @@ impl Game {
                 ("Installed".to_string(), green)
             } else if self.tune.is_owned(sel, o) {
                 ("Owned - Enter to fit".to_string(), LIGHTGRAY)
+            } else if self.mode == Mode::Quick {
+                ("Free - Enter to fit".to_string(), YELLOW)
             } else if self.money >= p.price {
                 (format!("${} - Enter to buy", p.price), YELLOW)
             } else {
@@ -2103,6 +2150,8 @@ impl Game {
                     ("INSTALLED".to_string(), green)
                 } else if owned {
                     ("OWNED".to_string(), LIGHTGRAY)
+                } else if self.mode == Mode::Quick {
+                    ("FREE".to_string(), YELLOW)
                 } else if self.money >= part.price {
                     (format!("${}", part.price), YELLOW)
                 } else {
@@ -2408,11 +2457,11 @@ impl Game {
         out.push(label(
             226.0,
             RACE_BTN_Y + RACE_BTN.1 + 12.0,
-            UI_W - 238.0,
+            UI_W - 238.0 - 164.0,
             26.0,
             0,
             "Left/Right: browse   Up/Down: move   Enter/click: fit, buy or race",
-            18.0,
+            16.0,
             MUTED,
         ));
         if self.mode == Mode::Career && !self.shop_garage {

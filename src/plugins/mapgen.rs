@@ -516,7 +516,7 @@ fn panel(
                             ui.add_space(4.0);
                         }
                         let sub = st.sub;
-                        sliders(ui, &mut st, &subs[sub].1);
+                        sections(ui, &mut st, &subs[sub].1);
                     }
                 });
         });
@@ -1272,6 +1272,93 @@ fn sampler(ui: &mut egui::Ui, st: &mut GenState, seed: u64, now: f32) {
             .collect();
         ui.label(small(format!("Features: {}", features.join(", "))));
     });
+}
+
+/// Related rows share a heading inside a sub-tab: each entry is a section title and the row
+/// names (after `gen_`) it takes. A name matches by prefix, or exactly when it starts with `=`.
+/// The first matching entry wins; rows nothing matches go under "Other". Sections show in this order.
+const SECTIONS: &[(&str, &[&str])] = &[
+    ("Traffic on the road", &["history_", "rule_track_ramps", "rule_track_puddles", "rule_track_tarmac"]),
+    ("Racing line", &["rule_track_racing", "track_racing"]),
+    ("Other lines", &["track_other", "track_cut", "track_wander"]),
+    ("Line look", &["track_sep", "track_width", "track_opacity"]),
+    ("Big shapes", &["rule_shapes", "rule_zigzag", "shape_chance", "zigzag"]),
+    ("Lap size", &["rule_min_length", "lap_length", "road_width", "inner_radius"]),
+    ("Detours", &["wiggle", "tries"]),
+    ("Whether to cross", &["rule_crossings", "fig8", "rule_crossing_dirt"]),
+    ("Kinds of crossing", &["cross_"]),
+    ("Sections", &["rule_sections", "sections_"]),
+    ("Dirt and mud road", &["pure_dirt", "mud_share", "rule_sand", "rule_paved"]),
+    ("Snow", &["rule_snow", "snow_"]),
+    ("Hills and hollows", &["hills", "dips"]),
+    ("Lakes", &["lakes"]),
+    ("Stones", &["stones"]),
+    ("Trees and patches", &["woods", "patches", "lone"]),
+    ("Boulders and rocks", &["rock", "peaks", "clumps", "rings", "singles"]),
+    ("Limits", &["=puddles", "=mud"]),
+    ("Wetness", &["wet_"]),
+    ("Settling", &["rule_fluid", "fluid"]),
+    ("Puddles", &["puddle"]),
+    ("Mud patches", &["mud_gap", "mud_lump_gap"]),
+    ("Rules", &["rule_ramps", "rule_roll"]),
+    ("Placement", &["=ramps", "ramp_gap", "ramp_roll_gap", "ramp_runway", "ramp_skip", "clearance"]),
+    ("Ramp shape", &["ramp_dirt_scale", "ramp_climb", "ramp_height", "ramp_top", "ramp_drop"]),
+    ("Stretches", &["=rolling", "roll_skip", "roll_dirt", "roll_margin"]),
+    ("Rolling mounds", &["roll_mounds", "roll_amp", "roll_wave"]),
+    (
+        "Lump chains",
+        &[
+            "lump_starts", "lump_curve", "lump_straight", "lump_horizontal", "lump_stride",
+            "lump_apart", "lump_gap", "lump_jitter", "lump_links", "mud_lump_skip",
+        ],
+    ),
+    ("Lump shape", &["lump_width", "lump_full"]),
+    ("Clusters", &["cluster"]),
+    ("Rally fields", &["field"]),
+    ("Mud mounds", &["mud_mound"]),
+    ("Small mounds", &["small_mound"]),
+];
+
+/// The section a row belongs to (index into `SECTIONS`; one past the end for "Other").
+fn section_of(i: usize) -> usize {
+    let name = tuning::DEFS[i].name.strip_prefix("gen_").unwrap_or(tuning::DEFS[i].name);
+    SECTIONS
+        .iter()
+        .position(|(_, keys)| {
+            keys.iter().any(|k| match k.strip_prefix('=') {
+                Some(exact) => name == exact,
+                None => name.starts_with(k),
+            })
+        })
+        .unwrap_or(SECTIONS.len())
+}
+
+/// The sliders of one sub-tab, under a collapsible heading per section when there are several.
+fn sections(ui: &mut egui::Ui, st: &mut GenState, rows: &[usize]) {
+    let mut by: Vec<(usize, Vec<usize>)> = Vec::new();
+    for &i in rows {
+        let s = section_of(i);
+        match by.iter_mut().find(|(k, _)| *k == s) {
+            Some((_, v)) => v.push(i),
+            None => by.push((s, vec![i])),
+        }
+    }
+    by.sort_by_key(|(k, _)| *k);
+    if by.len() < 2 {
+        sliders(ui, st, rows);
+        return;
+    }
+    for (s, rs) in by {
+        let title = SECTIONS.get(s).map_or("Other", |(t, _)| *t);
+        let mut text = egui::RichText::new(title).strong();
+        if let Some(c) = mark_colour(st, rs.iter().copied()) {
+            text = text.color(c);
+        }
+        egui::CollapsingHeader::new(text)
+            .id_salt((title, rs[0]))
+            .default_open(true)
+            .show(ui, |ui| sliders(ui, st, &rs));
+    }
 }
 
 /// The sliders of one group (rules as checkboxes).

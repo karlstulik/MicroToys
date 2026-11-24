@@ -94,7 +94,7 @@ pub(super) enum Cross {
 /// Road half-widths (pixels): the narrowest anywhere, the narrowest an ordinary stretch gets (the
 /// widest is `ROAD_HALF`), the widest anywhere, and across a jump crossing.
 const HALF_MIN: f32 = 30.0;
-const ORDINARY_MIN: f32 = 48.0;
+const ORDINARY_MIN: f32 = 64.0;
 const HALF_MAX: f32 = 128.0;
 /// Half-width of the road running under a jump crossing is drawn between these (pixels)...
 const JUMP_HALF_MIN: f32 = 30.0;
@@ -103,7 +103,7 @@ const JUMP_HALF_MAX: f32 = 64.0;
 const JUMP_REF: f32 = 48.0;
 /// On paved roads the width is this much more than on dirt, and the widest is lower.
 const PAVED_SCALE: f32 = 1.25;
-const PAVED_MAX: f32 = 96.0;
+const PAVED_MAX: f32 = 120.0;
 /// Lumps, puddles and mud keep this far from a crossing.
 const CROSS_CLEAR: f32 = 240.0;
 
@@ -365,10 +365,11 @@ pub(super) const KERB_W: f32 = 9.0;
 pub(super) const KERB_FALL: f32 = 3.0;
 
 /// Kerb height (0..1 of full) at signed distance `s` from the centre line, towards the kerb's
-/// side: a ridge between `ROAD_HALF - KERB_W` and `ROAD_HALF`, sloping off both ways.
-pub(super) fn kerb_profile(s: f32) -> f32 {
-    let up = ((s - (ROAD_HALF - KERB_W)) / KERB_FALL).clamp(0.0, 1.0);
-    let down = ((ROAD_HALF + KERB_FALL - s) / KERB_FALL).clamp(0.0, 1.0);
+/// side: a ridge between `edge - KERB_W` and `edge` (the road's own half-width there), sloping off
+/// both ways, so it sits on the road just inside the barrier.
+pub(super) fn kerb_profile(s: f32, edge: f32) -> f32 {
+    let up = ((s - (edge - KERB_W)) / KERB_FALL).clamp(0.0, 1.0);
+    let down = ((edge + KERB_FALL - s) / KERB_FALL).clamp(0.0, 1.0);
     ease(up.min(down))
 }
 
@@ -644,14 +645,14 @@ impl Road {
             return 0.0;
         }
         let (d, i, t) = self.nearest(p);
-        if d > ROAD_HALF + KERB_FALL {
+        if d > HALF_MAX.max(PAVED_MAX) + KERB_FALL {
             return 0.0;
         }
         let j = (i + 1) % self.n();
         let k = self.kerb[i] + (self.kerb[j] - self.kerb[i]) * t;
         let q = self.pos[i] + (self.pos[j] - self.pos[i]) * t;
         let s = (p - q).dot(self.lerp_nrm(i, t)) * k.signum();
-        KERB_H * crate::tuning::kerb_height() * k.abs().min(1.0) * kerb_profile(s)
+        KERB_H * crate::tuning::kerb_height() * k.abs().min(1.0) * kerb_profile(s, self.hw_at(i, t).min(ROAD_HALF))
     }
 
     /// True if `p` is on a dirt lump (mud bowls are dips, not launch ramps).
@@ -696,9 +697,10 @@ impl Road {
 }
 
 /// Widest a road may grow, as a multiple of `ROAD_HALF`, with another stretch of road `d` away:
-/// the free space between the two (barriers included) is shared, as the other may widen too.
+/// the free space between the two (barriers and `BARRIER_GAP` included) is shared, as the other may
+/// widen too.
 fn shared_room(d: f32) -> f32 {
-    1.0 + (d - 2.0 * ROAD_HALF - 2.0 * BARRIER - 4.0) / (2.0 * ROAD_HALF)
+    1.0 + (d - 2.0 * ROAD_HALF - 2.0 * BARRIER - BARRIER_GAP) / (2.0 * ROAD_HALF)
 }
 
 /// Join all the shapes' centre lines, resample evenly, smooth out the joins between shapes and lay
@@ -1401,6 +1403,37 @@ pub(super) fn build_road(
     let under_set: Vec<bool> = (0..n)
         .map(|i| cross.is_some_and(|x| nrm[i].x.abs() > 0.9 && (pos[i].x - x.x).abs() < 10.0))
         .collect();
+    // Widest the road may be so the barrier on the inside of a bend still curves round with a
+    // radius of at least `gen_inner_radius` (a wider road would pinch it into a sharp point). The
+    // sharpest bend within reach of each sample counts, then it is smoothed so the road narrows and
+    // widens again gradually.
+    let inner_cap: Vec<f32> = {
+        let raw: Vec<f32> = (0..n)
+            .map(|i| nrm[i].perp_dot(nrm[(i + 1) % n]).abs())
+            .collect();
+        let mut cap: Vec<f32> = (0..n)
+            .map(|i| {
+                let sharp = (0..25)
+                    .map(|k| raw[(i + n + k - 12) % n])
+                    .fold(0.0f32, f32::max);
+                if by_crossing(i) {
+                    f32::MAX
+                } else {
+                    STEP / sharp.max(1e-4) - BARRIER - crate::tuning::gen_inner_radius()
+                }
+            })
+            .collect();
+        for _ in 0..3 {
+            let old = cap.clone();
+            for i in 0..n {
+                cap[i] = (0..9)
+                    .map(|k| old[(i + n + k - 4) % n].min(400.0))
+                    .sum::<f32>()
+                    / 9.0;
+            }
+        }
+        cap
+    };
     let hw: Vec<f32> = (0..n)
         .map(|i| {
             let extra = wide_span.map_or(0.0, |(c, core)| {
@@ -1415,7 +1448,8 @@ pub(super) fn build_road(
                 // Paved roads keep a steady width: no wavy racetracks.
                 * (1.0 + (wobble(i) - 1.0) * (1.0 - paved))
                 * (1.0 + extra.max(runoff[i]).max(swell[i]))
-                * (1.0 - pinch[i]);
+                * (1.0 - pinch[i])
+                * (crate::tuning::gen_road_width() / 100.0);
             // The road running along a jump's trench floor is narrow, easing in over its approach;
             // the road that leaps it keeps its width.
             let w = match cross {
@@ -1425,7 +1459,8 @@ pub(super) fn build_road(
                 }
                 _ => w,
             };
-            w.clamp(HALF_MIN, HALF_MAX + (PAVED_MAX - HALF_MAX) * paved)
+            w.min(inner_cap[i].max(ORDINARY_MIN))
+                .clamp(HALF_MIN, HALF_MAX + (PAVED_MAX - HALF_MAX) * paved)
         })
         .collect();
 

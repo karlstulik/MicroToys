@@ -125,7 +125,7 @@ tunables! {
     gen_rule_crossings, "Maps may cross themselves", "Map generator/Crossings", 1.0, 0.0, 1.0, true;
     gen_rule_shapes, "Big road shapes", "Map generator/Loop", 1.0, 0.0, 1.0, true;
     gen_rule_zigzag, "Zigzag climbs", "Map generator/Loop", 1.0, 0.0, 1.0, true;
-    gen_rule_min_length, "Skip short loops", "Map generator/Loop", 1.0, 0.0, 1.0, true;
+    gen_rule_min_length, "Same lap length on every map", "Map generator/Loop", 1.0, 0.0, 1.0, true;
     gen_rule_sections, "Surface changes", "Map generator/Surfaces/Sections", 1.0, 0.0, 1.0, true;
     gen_theme_meadow, "Meadow (dirt) weight", "Map generator/Themes", 30.0, 0.0, 100.0, true;
     gen_theme_racetrack, "Racetrack weight", "Map generator/Themes", 30.0, 0.0, 100.0, true;
@@ -163,8 +163,10 @@ tunables! {
     gen_wiggle_paved_max, "Detours on tarmac, most", "Map generator/Loop", 34.0, 0.0, 80.0, true;
     gen_wiggle_other_min, "Detours elsewhere, least", "Map generator/Loop", 40.0, 0.0, 160.0, true;
     gen_wiggle_other_max, "Detours elsewhere, most", "Map generator/Loop", 79.0, 0.0, 160.0, true;
-    gen_tries, "Loops tried per map", "Map generator/Loop", 30.0, 1.0, 300.0, true;
-    gen_min_cells, "Shortest loop wanted (cells)", "Map generator/Loop", 38.0, 12.0, 56.0, true;
+    gen_tries, "Loops tried per map", "Map generator/Loop", 100.0, 1.0, 300.0, true;
+    gen_lap_length, "Lap length wanted (cells)", "Map generator/Loop", 36.0, 16.0, 56.0, true;
+    gen_road_width, "Road width (% of the full width)", "Map generator/Loop", 100.0, 50.0, 100.0, true;
+    gen_inner_radius, "Sharpest inside curve of a barrier (px)", "Map generator/Loop", 24.0, 8.0, 100.0, true;
     gen_shape_chance, "Chance a big shape is used (%)", "Map generator/Loop", 80.0, 0.0, 100.0, true;
     gen_zigzag_chance, "Zigzag climb chance (%)", "Map generator/Loop", 30.0, 0.0, 100.0, true;
     gen_zigzag_bonus, "Hairpin score on a zigzag", "Map generator/Loop", 6.0, 1.0, 12.0, true;
@@ -269,6 +271,7 @@ tunables! {
     gen_mud_lump_gap, "Mud distance from lumps (samples)", "Map generator/Fluids/Pools", 28.0, 0.0, 80.0, true;
     air_g, "Gravity in the air", "Car", 420.0, 100.0, 1200.0, false;
     fall_mult, "Extra gravity falling", "Car", 1.9, 1.0, 4.0, false;
+    air_nitro, "Nitro earned in the air", "Car", 0.5, 0.0, 2.0, false;
     tyre_grip, "Tyre grip", "Car", 700.0, 200.0, 1600.0, false;
     slide_grip, "Grip share while sliding", "Car", 0.7, 0.2, 1.0, false;
     slide_turn, "Extra turn on slippery ground", "Car", 0.5, 0.0, 2.0, false;
@@ -319,7 +322,8 @@ pub fn help(name: &str) -> &'static str {
         "drift_carry" => "How much of the speed a drift would scrub off is swung round to the nose instead (scaled by the drift setup).",
         "drift_yaw" => "How hard a loose car's tail keeps swinging out on the power, per unit of looseness (rad/s per rad of slide).",
         "drift_flick" => "Spin (rad/s) a fresh stab of the brake while steering gives the car, to start a drift.",
-        "drift_nitro" => "Seconds of nitro a full-angle, top-speed, perfectly set-up drift earns per second.",
+        "air_nitro" => "Seconds of nitro a car earns for each second it spends airborne off a ramp.",
+        "drift_nitro" =>"Seconds of nitro a full-angle, top-speed, perfectly set-up drift earns per second.",
         "wall_bounce" => "Share of the speed into a wall that comes back out of it.",
         "wall_drag" => "Share of the speed into a wall that is also lost scraping along it.",
         "crest_height" => "How tall the road-ramp crests are (1 = usual).",
@@ -359,7 +363,7 @@ pub fn help(name: &str) -> &'static str {
         "gen_rule_crossings" => "Off: every circuit is a plain loop with no crossing (overrides crossing pins).",
         "gen_rule_shapes" => "Off: no hairpins, sweepers, esses and the like; the road is plain straights and single corners (long straights stay).",
         "gen_rule_zigzag" => "Off: no map is a zigzag climb, even if asked for.",
-        "gen_rule_min_length" => "Off: the shortest loop is as good as any; the minimum loop length is ignored.",
+        "gen_rule_min_length" => "Off: loop length is ignored; otherwise the loop closest to the wanted lap length is kept.",
         "gen_theme_meadow" => "How likely a random map is a meadow (relative to the other weights).",
         "gen_theme_racetrack" => "How likely a random map is a racetrack, in any land (relative to the other weights).",
         "gen_theme_desert" => "How likely a random map is a desert (relative to the other weights).",
@@ -398,7 +402,9 @@ pub fn help(name: &str) -> &'static str {
         "gen_wiggle_other_min" => "Fewest random detours pushed into a loop on other themes.",
         "gen_wiggle_other_max" => "Most random detours pushed into a loop on other themes.",
         "gen_tries" => "How many random loops are generated per map; the one with the most interesting shapes is kept.",
-        "gen_min_cells" => "Loops shorter than this many grid cells are passed over unless nothing longer turns up.",
+        "gen_road_width" => "How wide roads are, as a share of the full width (96 px either side of the centre line). Roads still vary in width, narrow through bends and stay clear of neighbouring roads; they never grow wider than full.",
+        "gen_inner_radius" => "Smallest radius the barrier on the inside of a bend may curve with (px). The road narrows through sharp bends to keep it; bigger means a narrower road in tight corners.",
+        "gen_lap_length" => "Length of the road's centre line every map aims for, whatever its theme.",
         "gen_shape_chance" => "Chance (%) that a stretch of road that fits a big shape (hairpin, esses, ...) gets it instead of plain pieces.",
         "gen_zigzag_chance" => "Chance (%) that a non-tarmac map is a zigzag climb, steeper and full of hairpins.",
         "gen_zigzag_bonus" => "How much a hairpin counts when comparing candidate loops on a zigzag map (other shapes count 1 to 4).",
