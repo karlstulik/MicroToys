@@ -1510,7 +1510,10 @@ impl<'a> Planner<'a> {
                 if gh(hgt, p) < WATER_H + 3.0 {
                     continue;
                 }
-                if self.fits(hgt, &rect, height, 76.0, 1.5) {
+                // Road edge + barrier is 76: leave room beyond it so crowns and cacti never sit
+                // on the kerb (tall ones are drawn shifted up the screen, over the barrier).
+                let clearance = 76.0 + 8.0 + height * 0.3;
+                if self.fits(hgt, &rect, height, clearance, 1.5) {
                     self.place(
                         rect,
                         Prop::Tree {

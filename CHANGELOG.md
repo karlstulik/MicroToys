@@ -16,6 +16,11 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ## [Unreleased]
 
+### Fixed
+
+- Trees, pines and cacti no longer sit on or overlap the track barriers.
+- Tyre walls no longer run over the thin set-back fence of a neighbouring stretch after a bend.
+
 ## [1.0.0] - 2026-11-24
 
 First versioned release.

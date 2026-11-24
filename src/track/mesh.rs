@@ -151,7 +151,66 @@ fn raw_barrier_widths(road: &Road) -> [Vec<f32>; 2] {
             }
         }
     }
+    keep_walls_off_fences(road, &mut out);
     out
+}
+
+/// A side squeezed to (almost) nothing is drawn as a thin fence on the road's edge. A full wall
+/// of another stretch (the far side of a hairpin, the leg after a bend) must not run over that
+/// fence, so such walls stop short of it, leaving the fence its own line.
+fn keep_walls_off_fences(road: &Road, out: &mut [Vec<f32>; 2]) {
+    let widest = road.hw.iter().copied().fold(ROAD_HALF, f32::max);
+    let mut cand = vec![];
+    // A wall that is cut short can itself become a fence, so repeat until nothing changes.
+    for _ in 0..6 {
+        if !cut_walls_once(road, out, widest, &mut cand) {
+            break;
+        }
+    }
+}
+
+fn cut_walls_once(road: &Road, out: &mut [Vec<f32>; 2], widest: f32, cand: &mut Vec<usize>) -> bool {
+    let n = road.n();
+    let mut cut: Vec<(usize, usize, f32)> = vec![];
+    for (s, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+        for i in 0..n {
+            let j = (i + 1) % n;
+            if out[s][i] >= 1.5 || road.no_wall[i] || road.gap[i] {
+                continue;
+            }
+            let edge = |k: usize| road.pos[k] + road.nrm[k] * side * road.hw[k];
+            if (edge(j) - edge(i)).dot(road.pos[j] - road.pos[i]) <= 0.5 {
+                continue; // the road edge folds here: no fence is drawn
+            }
+            let p = edge(i);
+            cand.clear();
+            road.buckets.near(p, BARRIER + widest + 2.0, cand);
+            for &k in cand.iter() {
+                let arc = (k + n - i) % n;
+                if arc.min(n - arc) <= 3 || (road.h[k] - road.h[i]).abs() > 14.0 {
+                    continue;
+                }
+                let (d, t) = road.seg_dist(p, k);
+                let ks = usize::from((p - road.pos[k]).dot(road.nrm[k]) >= 0.0);
+                let off = d - road.hw_at(k, t);
+                if out[ks][k] >= 1.5 && off > 0.5 && off < out[ks][k] - 0.5 {
+                    cut.push((ks, k, (off - 1.0).max(0.0)));
+                }
+            }
+        }
+    }
+    let before = out.clone();
+    for (s, k, w) in cut {
+        out[s][k] = out[s][k].min(w);
+    }
+    // No single-sample spikes, as above.
+    for w in out.iter_mut() {
+        let raw = w.clone();
+        for i in 0..n {
+            w[i] = raw[(i + n - 1) % n].min(raw[i]).min(raw[(i + 1) % n]);
+        }
+    }
+    *out != before
 }
 
 /// How battered and dirty a barrier is at one road sample.
