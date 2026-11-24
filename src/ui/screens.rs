@@ -666,7 +666,7 @@ impl Game {
                     let car = &self.cars[i];
                     let place = order.iter().position(|&c| c == i).map_or(1, |p| p + 1);
                     info[i] = format!("P{}", i + 1);
-                    stat[i] = ((car.lap + 1).min(LAPS) as u32, place as u32);
+                    stat[i] = ((car.lap + 1).min(LAPS), place as u32);
                 }
             }
         } else if let Some(cup) = career_cup {
@@ -685,7 +685,7 @@ impl Game {
             info[0] = format!("Race {}", self.race_no + 1);
         }
         if !split {
-            stat[0] = ((player.lap + 1).min(LAPS) as u32, pos as u32);
+            stat[0] = ((player.lap + 1).min(LAPS), pos as u32);
         }
 
         // Race info and gauges (speedometer, nitro tank) sit at the bottom corner of each
@@ -1794,7 +1794,7 @@ fn gauges(out: &mut Vec<Hud>, car: &Car, half: bool, (lap, place): (u32, u32)) {
         gear: car.gear(),
         nitro: if cap > 0.0 { car.nitro_fuel / cap } else { 0.0 },
         lines: vec![
-            format!("{}", crate::career::ordinal(place)),
+            crate::career::ordinal(place).to_string(),
             format!("Lap {}/{}", lap, LAPS),
         ],
         half,
@@ -1802,7 +1802,6 @@ fn gauges(out: &mut Vec<Hud>, car: &Car, half: bool, (lap, place): (u32, u32)) {
 }
 
 /// A small picture for the Tuning tab: three sliders with their knobs.
-
 fn tuning_icon(out: &mut Vec<Hud>, x: f32, y: f32, sz: f32, col: Color) {
     for (i, knob) in [0.3_f32, 0.7, 0.45].into_iter().enumerate() {
         let ty = y + (0.12 + i as f32 * 0.32) * sz;

@@ -478,7 +478,7 @@ impl Career {
             } else {
                 1
             };
-            (group, e.start, e.cup.map_or(9, |c| c))
+            (group, e.start, e.cup.unwrap_or(9))
         });
         v
     }
