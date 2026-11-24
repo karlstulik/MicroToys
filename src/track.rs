@@ -615,6 +615,13 @@ impl Layout {
             let path = random_loop(wiggles.clone(), figure8, exact);
             let (entries, score) = plan(&path, th.shapes, zigzag);
             let has_start = has_start(&path, &entries);
+            // Fancy shapes count ten each; the rhythm of the lap adds up to about as much again.
+            let score = score * 10
+                + if has_start && tuning::on(tuning::gen_rule_flow()) {
+                    (layout::flow(&path, &entries) * tuning::gen_flow_weight()).max(0.0) as usize
+                } else {
+                    0
+                };
             // Every map has the same lap length whatever its theme: the loop whose centre line is
             // closest to the target wins (in steps of half a cell, so the score still decides
             // between loops that are about as long).
@@ -958,6 +965,80 @@ pub fn sample_layouts(n: usize, seed: u64) -> Vec<MapSample> {
             }
         })
         .collect()
+}
+
+/// Draws the road of `n` random layouts (seeds derived from `seed`, as in `sample_layouts`) side
+/// by side into one PNG, six to a row, to judge a change to the generator at a glance. Roads are
+/// coloured by surface, jump trenches are red and the start line is a green dot.
+/// Returns the seed of each tile, in reading order.
+#[cfg(feature = "bench")]
+pub fn contact_sheet(n: usize, seed: u64, path: &str) -> std::io::Result<Vec<u64>> {
+    const COLS_PER_ROW: usize = 6;
+    const SCALE: f32 = 0.25;
+    let (tw, th) = ((SCREEN_W * SCALE) as usize, (SCREEN_H * SCALE) as usize);
+    let rows = n.div_ceil(COLS_PER_ROW);
+    let (w, h) = (tw * COLS_PER_ROW.min(n.max(1)), th * rows.max(1));
+    let mut img = vec![24u8; w * h * 3];
+    let mut put = |x: i32, y: i32, c: [u8; 3]| {
+        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+            let k = (y as usize * w + x as usize) * 3;
+            img[k..k + 3].copy_from_slice(&c);
+        }
+    };
+    let mut seeds = vec![];
+    for i in 0..n {
+        let s = seed.wrapping_add(i as u64 * 7919);
+        seeds.push(s);
+        rand::srand(s);
+        let l = Layout::random();
+        let (ox, oy) = ((i % COLS_PER_ROW * tw) as i32, (i / COLS_PER_ROW * th) as i32);
+        let ground = if THEMES[l.theme].paved { [58, 78, 52] } else { [70, 62, 48] };
+        for y in 0..th as i32 {
+            for x in 0..tw as i32 {
+                let edge = x == 0 || y == 0;
+                put(ox + x, oy + y, if edge { [0, 0, 0] } else { ground });
+            }
+        }
+        let disc = |put: &mut dyn FnMut(i32, i32, [u8; 3]), c: Vec2, r: f32, col: [u8; 3]| {
+            let (cx, cy) = (c.x * SCALE, c.y * SCALE);
+            let ri = r.ceil() as i32;
+            for dy in -ri..=ri {
+                for dx in -ri..=ri {
+                    if (dx * dx + dy * dy) as f32 <= r * r {
+                        put(ox + cx as i32 + dx, oy + cy as i32 + dy, col);
+                    }
+                }
+            }
+        };
+        let r = &l.road;
+        for k in 0..r.n() {
+            let col = if r.gap[k] {
+                [220, 50, 40]
+            } else {
+                match r.surface[k] {
+                    Surface::Dirt => [190, 140, 90],
+                    Surface::Sand => [230, 205, 120],
+                    Surface::Mud => [110, 80, 50],
+                    Surface::Asphalt => [150, 155, 165],
+                    Surface::Snow => [245, 245, 250],
+                    Surface::SnowDirt => [205, 195, 185],
+                    Surface::Slush => [150, 150, 160],
+                    Surface::Ice => [170, 220, 240],
+                }
+            };
+            let lift: u8 = if r.bridge && r.span[k] > 1.0 { 40 } else { 0 };
+            let col = col.map(|v: u8| v.saturating_add(lift));
+            disc(&mut put, r.pos[k], (r.hw[k] * SCALE * 0.9).max(1.5), col);
+        }
+        disc(&mut put, r.pos[0], 3.5, [40, 220, 70]);
+    }
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut enc = png::Encoder::new(file, w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().map_err(std::io::Error::other)?;
+    writer.write_image_data(&img).map_err(std::io::Error::other)?;
+    Ok(seeds)
 }
 
 impl Track {

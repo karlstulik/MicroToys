@@ -43,7 +43,7 @@ impl Look {
 pub const SLOTS: usize = 6;
 /// Options per slot: 0 is the stock part, 1 and 2 are bought extras.
 pub const OPTIONS: usize = 3;
-/// Number of tuning dials (gearing, downforce, steering, tyre pressure, ride height, brake bias,
+/// Number of tuning dials (gearing, downforce, steering, tyre pressure, ride height, brake strength,
 /// differential).
 pub const DIALS: usize = 7;
 /// Dial positions run 0..=`DIAL_MAX`; `DIAL_MID` is the neutral setting.
@@ -154,7 +154,7 @@ pub const DIAL_NAMES: [&str; DIALS] = [
     "Steering",
     "Tyre pressure",
     "Ride height",
-    "Brake bias",
+    "Brake strength",
     "Differential",
 ];
 pub const DIAL_ENDS: [(&str, &str); DIALS] = [
@@ -163,7 +163,7 @@ pub const DIAL_ENDS: [(&str, &str); DIALS] = [
     ("Stable", "Sharp"),
     ("Low pressure", "High pressure"),
     ("Low", "High"),
-    ("Front", "Rear"),
+    ("Weak", "Strong"),
     ("Open", "Locked"),
 ];
 /// One-line explanation of each tuning dial, shown in the shop.
@@ -173,7 +173,7 @@ pub const DIAL_HINTS: [&str; DIALS] = [
     "Sharp steering turns in fast but is twitchy; stable is calmer.",
     "Soft tyres bite on loose ground; hard ones are quicker on tarmac.",
     "A high car rides bumps and jumps better but grips less.",
-    "Rear bias rotates the car into corners and helps it drift, at a cost in stability.",
+    "Strong brakes stop the car in a shorter distance, but the heavy brakes cost a little acceleration.",
     "A locked diff pulls out of slippery corners and holds a drift, but resists turning.",
 ];
 
@@ -196,8 +196,10 @@ pub struct Mods {
     /// Size of the nitro tank.
     pub nitro: f32,
     /// How readily the tail steps out (0 = neutral, below zero the car understeers). Rear brake
-    /// bias, a locked diff, hard tyres and little downforce loosen it; `drift_quality` rates it.
+    /// A locked diff, hard tyres and little downforce loosen it; `drift_quality` rates it.
     pub loose: f32,
+    /// How hard the brakes bite (1 = stock): scales the braking deceleration of drivers and AI.
+    pub brake: f32,
 }
 
 impl Default for Mods {
@@ -213,6 +215,7 @@ impl Default for Mods {
             boost: 0.0,
             nitro: 1.0,
             loose: 0.0,
+            brake: 1.0,
         }
     }
 }
@@ -493,17 +496,17 @@ impl Tune {
         m.susp += 0.8 * d(4);
         m.top *= 1.0 - 0.02 * d(4);
         m.grip *= 1.0 - 0.025 * d(4);
-        // Brake bias: a rear bias helps the car rotate into corners but costs stability.
-        m.turn *= 1.0 + 0.03 * d(5);
-        m.grip *= 1.0 - 0.025 * d(5);
+        // Brake strength: strong brakes shorten stopping distances but weigh the car down.
+        m.brake *= 1.0 + 0.06 * d(5);
+        m.accel *= 1.0 - 0.008 * d(5);
         // Differential: locked gets the power down on slippery ground but pushes wide.
         m.traction += 0.8 * d(6);
         m.accel *= 1.0 + 0.02 * d(6);
         m.turn *= 1.0 - 0.03 * d(6);
-        // Drift balance: rear bias, a locked diff, hard tyres, little downforce and sharp
-        // steering all let the tail swing out. Every dial helps, but only a car set up near
-        // `DRIFT_SWEET` holds a drift well; past it the car spins.
-        m.loose += 0.09 * d(5) + 0.07 * d(6) + 0.04 * d(3) - 0.04 * d(1) + 0.03 * d(2);
+        // Drift balance: a locked diff, hard tyres, little downforce and sharp steering all let
+        // the tail swing out. Every dial helps, but only a car set up near `DRIFT_SWEET` holds
+        // a drift well; past it the car spins.
+        m.loose += 0.16 * d(6) + 0.04 * d(3) - 0.04 * d(1) + 0.03 * d(2);
         m
     }
 
@@ -1123,7 +1126,7 @@ impl Car {
     /// Apply the brakes for one frame (no effect while airborne).
     pub fn brake(&mut self, dt: f32) {
         if !self.air {
-            self.speed = (self.speed - 400.0 * dt).max(0.0);
+            self.speed = (self.speed - 400.0 * self.mods.brake * dt).max(0.0);
         }
     }
 
@@ -1777,7 +1780,7 @@ impl Car {
         // --- Speed plan: how fast can each bend ahead be taken, and how soon must we brake? ---
         let turn = self.turn_rate();
         // Weaker drivers brake early to be safe; brave ones leave it late.
-        let decel = 400.0 * (0.55 + 0.45 * s_brake) * me.brave;
+        let decel = 400.0 * self.mods.brake * (0.55 + 0.45 * s_brake) * me.brave;
         // Experts take bends on the limit and use the full width of the road to open them out.
         let margin = (0.7 + 0.3 * s_corner) * me.brave;
         let width_use = 0.2 + 0.8 * s_corner;
@@ -3194,16 +3197,16 @@ mod tests {
         assert!(at(3, -2).traction > 0.0 && at(3, -2).top < 1.0);
         // High ride height: rides out rough ground, loses top speed.
         assert!(at(4, 2).susp > 0.0 && at(4, 2).top < 1.0);
-        // Rear brake bias turns in sharper but grips less.
-        assert!(at(5, 2).turn > 1.0 && at(5, 2).grip < 1.0);
+        // Strong brakes stop harder but cost a little acceleration.
+        assert!(at(5, 2).brake > 1.0 && at(5, 2).accel < 1.0);
+        assert!(at(5, -2).brake < 1.0);
         // Locked differential: traction up, turning down.
         assert!(at(6, 2).traction > 0.0 && at(6, 2).turn < 1.0);
     }
 
-    /// A tune with the drift dials (brake bias, differential) turned `steps` towards loose.
+    /// A tune with the drift dial (differential) turned `steps` towards loose.
     fn drift_tune(steps: i32) -> Tune {
         let mut t = Tune::default();
-        t.turn_dial(5, steps);
         t.turn_dial(6, steps);
         t
     }
@@ -3213,7 +3216,7 @@ mod tests {
         let stock = Tune::default().mods().drift_quality();
         let sweet = drift_tune(3).mods().drift_quality();
         assert!(stock < 0.1, "a stock car hardly drifts ({stock})");
-        assert!(sweet > 0.9, "rear bias and a locked diff drift well ({sweet})");
+        assert!(sweet > 0.9, "a locked diff drifts well ({sweet})");
         // Everything turned loose on a muscle car is past the sweet spot: it spins instead.
         let mut wild = drift_tune(3);
         wild.turn_dial(1, -3);

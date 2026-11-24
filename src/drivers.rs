@@ -263,7 +263,7 @@ impl Driver {
             if sharp { 4 } else { 3 },
             if paved { 4 } else { 2 },
             if paved { 2 } else { 4 },
-            3,
+            if paved { 4 } else { 3 },
             if paved { 3 } else { 5 },
         ];
         let know = (0.35 + 0.06 * self.level as f32).min(0.95);

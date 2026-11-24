@@ -783,6 +783,37 @@ pub(super) fn build_road(
             pos[i] = old[i] * 0.5 + (old[(i + n - 1) % n] + old[(i + 1) % n]) * 0.25;
         }
     }
+    // 4b. Where one shape hands over to the next the curvature jumps (a straight meets a bend
+    //     head on). Smooth harder close to each hand-over, fading out with distance, so the road
+    //     eases into its bends instead of looking stitched. Left alone near a crossing, which
+    //     must stay straight.
+    let joins: Vec<usize> = (0..n).filter(|&i| part[i] != part[(i + 1) % n]).collect();
+    let join_reach = crate::tuning::count(crate::tuning::gen_join_reach()).max(1) as f32;
+    let blend: Vec<f32> = (0..n)
+        .map(|i| {
+            let d = joins
+                .iter()
+                .map(|&j| {
+                    let g = i.abs_diff(j);
+                    g.min(n - g)
+                })
+                .min()
+                .unwrap_or(n) as f32;
+            let near_cross = cross.is_some_and(|x| pos[i].distance(x) < CROSS_CLEAR + 40.0);
+            if near_cross {
+                0.0
+            } else {
+                0.5 * ease((1.0 - d / join_reach).clamp(0.0, 1.0))
+            }
+        })
+        .collect();
+    for _ in 0..crate::tuning::count(crate::tuning::gen_join_passes()) {
+        let old = pos.clone();
+        for i in 0..n {
+            let avg = (old[(i + n - 1) % n] + old[(i + 1) % n]) * 0.5;
+            pos[i] = old[i] + (avg - old[i]) * blend[i];
+        }
+    }
     let nrm: Vec<Vec2> = (0..n)
         .map(|i| {
             let d = (pos[(i + 1) % n] - pos[(i + n - 1) % n]).normalize();
@@ -1339,10 +1370,24 @@ pub(super) fn build_road(
     let swell: Vec<f32> = {
         let mut out = vec![0.0f32; n];
         let count = rand::gen_range(1usize, 4);
+        // Where a sharp bend starts: a swell just before one makes a wide braking and overtaking
+        // zone that funnels into the corner.
+        let braking: Vec<usize> = (0..n)
+            .filter(|&i| {
+                turn[i].abs() > 0.06
+                    && turn[(i + n - 1) % n].abs() <= 0.06
+                    && part[i] != 0
+                    && !by_crossing(i)
+            })
+            .collect();
         for _ in 0..count {
-            let c = rand::gen_range(0usize, n);
+            let mut c = rand::gen_range(0usize, n);
             let core = rand::gen_range(6.0f32, 20.0);
             let reach = (core + SWELL_RAMP) as usize + 1;
+            let pick = rand::gen_range(0usize, n);
+            if !braking.is_empty() && crate::tuning::chance(crate::tuning::gen_brake_zone()) {
+                c = (braking[pick % braking.len()] + n - reach - 4) % n;
+            }
             let near = |k: usize| (0..=2 * reach).map(move |m| (k + n + m - reach) % n);
             if near(c).any(|k| turn[k].abs() > 0.02 || part[k] == 0 || by_crossing(k)) {
                 continue;

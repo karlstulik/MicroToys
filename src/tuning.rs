@@ -163,6 +163,13 @@ tunables! {
     gen_wiggle_paved_max, "Detours on tarmac, most", "Map generator/Loop", 34.0, 0.0, 80.0, true;
     gen_wiggle_other_min, "Detours elsewhere, least", "Map generator/Loop", 40.0, 0.0, 160.0, true;
     gen_wiggle_other_max, "Detours elsewhere, most", "Map generator/Loop", 79.0, 0.0, 160.0, true;
+    gen_rule_flow, "Judge the rhythm of the lap", "Map generator/Loop", 1.0, 0.0, 1.0, true;
+    gen_flow_weight, "Rhythm weight (vs shape variety)", "Map generator/Loop", 10.0, 0.0, 40.0, true;
+    gen_flow_tight_run, "Hairpins etc. in a row before it counts against", "Map generator/Loop", 2.0, 1.0, 6.0, true;
+    gen_flow_corner_run, "Plain corners in a row before it counts against", "Map generator/Loop", 3.0, 1.0, 8.0, true;
+    gen_join_passes, "Join smoothing passes (0 = off)", "Map generator/Loop", 16.0, 0.0, 60.0, true;
+    gen_join_reach, "Join smoothing reach (samples of 8 px)", "Map generator/Loop", 10.0, 2.0, 24.0, true;
+    gen_brake_zone, "Wide road before a sharp bend chance (%)", "Map generator/Loop", 60.0, 0.0, 100.0, true;
     gen_tries, "Loops tried per map", "Map generator/Loop", 100.0, 1.0, 300.0, true;
     gen_lap_length, "Lap length wanted (cells)", "Map generator/Loop", 36.0, 16.0, 56.0, true;
     gen_road_width, "Road width (% of the full width)", "Map generator/Loop", 100.0, 50.0, 100.0, true;

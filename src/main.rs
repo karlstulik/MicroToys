@@ -85,6 +85,23 @@ fn main() {
     let now = clock_seed();
     #[cfg(feature = "bench")]
     let (cli_seed, feature_name) = cli_bench_args();
+    // `cargo tune -- [seed] sheet [count]`: contact sheet of random roads, no window.
+    #[cfg(feature = "bench")]
+    if feature_name.as_deref() == Some("sheet") {
+        let count = std::env::args()
+            .skip(1)
+            .skip_while(|a| a != "sheet")
+            .nth(1)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(24);
+        let seed = cli_seed.unwrap_or(1);
+        let out = env("MICROTOYS_SHEET").unwrap_or_else(|| "sheet.png".into());
+        match track::contact_sheet(count, seed, &out) {
+            Ok(seeds) => println!("saved {out}; tile seeds: {seeds:?}"),
+            Err(e) => eprintln!("could not write {out}: {e}"),
+        }
+        return;
+    }
     #[cfg(feature = "bench")]
     let feature = match feature_name.as_deref() {
         // No name: open on puddles. The features window switches the strip after that.

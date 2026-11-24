@@ -16,8 +16,21 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ## [Unreleased]
 
+### Changed
+
+- The "Brake bias" tuning dial is now "Brake strength" (Weak to Strong): strong brakes slow the car
+  harder (AI drivers brake later too) at a small cost in acceleration. Drift looseness now comes
+  from the differential, tyre pressure, downforce and steering dials.
+
 ### Added
 
+- Better roads: the map generator now also scores the rhythm of a lap (a straight leading into a
+  heavy braking zone, no long runs of hairpins or plain corners, variety, not hugging the map edge),
+  the road eases into bends where shapes join (smoothing near each hand-over), and the road often
+  widens into a braking zone before a sharp bend. All tunable under `Map generator/Loop`
+  (`gen_rule_flow`, `gen_flow_*`, `gen_join_*`, `gen_brake_zone`).
+- `cargo tune -- [seed] sheet [count]` saves a contact sheet of random roads to `sheet.png`
+  (`MICROTOYS_SHEET=<file>` to change it) to judge generator changes at a glance.
 - Map generator tuner: the sliders in each sub-tab are grouped under collapsible headings
   (e.g. Ramps: Rules / Placement / Ramp shape; Mounds: Lump chains / Clusters / Rally fields ...).
 - Getting air off a ramp or crest now charges the nitro tank while the car is airborne

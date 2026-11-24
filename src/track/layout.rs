@@ -400,6 +400,102 @@ pub(super) fn plan(path: &[(i32, i32)], shapes: &[&str], zigzag: bool) -> (Vec<E
     (entries, score)
 }
 
+/// How a shape feels to drive, for judging the rhythm of a lap.
+#[derive(Clone, Copy, PartialEq)]
+enum Feel {
+    Straight,
+    /// Wide, flowing bend: sweepers, esses, doglegs.
+    Fast,
+    /// Plain one-cell corner.
+    Medium,
+    /// Hairpin, horseshoe or chicane: heavy braking.
+    Tight,
+}
+
+fn feel(path: &[(i32, i32)], e: &Entry) -> (Feel, usize) {
+    match *e {
+        Entry::Single(i) if is_straight(path, i) => (Feel::Straight, 1),
+        Entry::Single(_) => (Feel::Medium, 1),
+        Entry::Multi { pat, .. } => {
+            let p = &PATTERNS[pat];
+            let f = match p.name {
+                "chevron straight" | "long straight" => Feel::Straight,
+                "hairpin" | "horseshoe" | "chicane" => Feel::Tight,
+                _ => Feel::Fast,
+            };
+            (f, p.cells.len())
+        }
+    }
+}
+
+/// How good a lap is to drive, judged from the order of its shapes: a straight that leads into a
+/// heavy braking zone is rewarded; long runs of hairpins or of plain corners, a lap hugging the
+/// edge of the map and monotony are not. Roughly -6..12; see the `gen_flow_*` tunables.
+pub(super) fn flow(path: &[(i32, i32)], entries: &[Entry]) -> f32 {
+    let f: Vec<(Feel, usize)> = entries.iter().map(|e| feel(path, e)).collect();
+    let n = f.len();
+    let Some(start) = (0..n).find(|&i| f[i].0 != Feel::Straight) else {
+        return 0.0;
+    };
+    if n < 4 {
+        return 0.0;
+    }
+    let f: Vec<(Feel, usize)> = (0..n).map(|k| f[(start + k) % n]).collect();
+    let (tight_limit, corner_limit) = (
+        tuning::count(tuning::gen_flow_tight_run()),
+        tuning::count(tuning::gen_flow_corner_run()),
+    );
+    let mut s = 0.0f32;
+    // Straights: the run before each non-straight shape.
+    let mut run = 0usize;
+    for k in 0..n {
+        if f[k].0 == Feel::Straight {
+            run += f[k].1;
+            continue;
+        }
+        if run > 0 {
+            let r = run.min(4) as f32;
+            s += match f[k].0 {
+                Feel::Tight => 0.75 * r,
+                _ => 0.25 * r.min(3.0),
+            };
+            if run > 5 {
+                s -= 0.5 * (run - 5) as f32;
+            }
+        }
+        run = 0;
+    }
+    // Runs of the same kind of bend.
+    for (kind, limit, cost) in [(Feel::Tight, tight_limit, 2.0), (Feel::Medium, corner_limit, 1.5)] {
+        let mut run = 0usize;
+        for k in 0..=n {
+            if k < n && f[k].0 == kind {
+                run += 1;
+                continue;
+            }
+            if run > limit {
+                s -= cost * (run - limit) as f32;
+            }
+            run = 0;
+        }
+    }
+    // Variety: different kinds of shape, and often changing between them.
+    let kinds = [Feel::Straight, Feel::Fast, Feel::Medium, Feel::Tight]
+        .iter()
+        .filter(|&&k| f.iter().any(|x| x.0 == k))
+        .count();
+    s += 0.5 * kinds as f32;
+    let changes = (0..n).filter(|&k| f[k].0 != f[(k + 1) % n].0).count();
+    s += 3.0 * changes as f32 / n as f32;
+    // A lap that only follows the edge of the map looks like a rectangle.
+    let inner = path
+        .iter()
+        .filter(|c| c.0 >= 1 && c.1 >= 1 && c.0 < COLS as i32 - 1 && c.1 < ROWS as i32 - 1)
+        .count();
+    s += (4.0 * inner as f32 / path.len() as f32).min(2.0);
+    s
+}
+
 /// Turn one entry of the plan into a placed shape.
 pub(super) fn build_part(path: &[(i32, i32)], e: &Entry) -> Part {
     let n = path.len();
