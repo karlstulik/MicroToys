@@ -81,8 +81,11 @@ const SAVE_FILE: &str = "career.sav";
 mod store {
     use super::SAVE_FILE;
 
+    /// The save text, if there is a save this version can read (`version::check_save`).
     pub fn read() -> Option<String> {
-        std::fs::read_to_string(SAVE_FILE).ok()
+        let text = std::fs::read_to_string(SAVE_FILE).ok()?;
+        crate::version::check_save(&text)?;
+        Some(text)
     }
 
     /// The text goes to a temporary file first and is then renamed over the old save, so a crash
@@ -563,6 +566,11 @@ impl Career {
 
     /// The save file's contents: one `key=value` line per field.
     fn to_save_text(&self) -> String {
+        crate::version::save_header() + &self.fields_text()
+    }
+
+    /// The `key=value` lines after the version header.
+    fn fields_text(&self) -> String {
         let list = |v: &[u32]| {
             v.iter()
                 .map(|n| n.to_string())
@@ -609,7 +617,8 @@ impl Career {
         Career::parse(&store::read()?)
     }
 
-    /// Parse save text, clamping values into range. Unknown keys are ignored; a malformed line
+    /// Parse save text, clamping values into range. Unknown keys (`version` among them) are
+    /// ignored; a malformed line
     /// rejects the whole save.
     fn parse(text: &str) -> Option<Career> {
         let mut c = Career::new();

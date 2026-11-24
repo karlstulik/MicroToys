@@ -16,6 +16,7 @@ cargo build-tune             # compile the feature bench (`build --features dev,
 cargo test                   # unit tests (car, career, gfx, input, net, track, tuning, ui)
 cargo clippy                 # main.rs allows too_many_arguments / needless_range_loop on purpose
 cargo cmds                   # cheat sheet of the commands above (`xtask`; `cargo help` is reserved)
+cargo bump minor             # raise the version (major|minor|patch|x.y.z) in Cargo.toml and date CHANGELOG.md (`xtask`)
 ```
 
 Debug environment variables (read in `src/main.rs`):
@@ -56,6 +57,7 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 | `plugins/mapgen.rs` | Feature `bench` only, `cargo tune -- mapgen`: the full game on autopilot plus a tuner window for the `Map generator/*` rows of `tuning.rs` (crossing chances, loop detours, tries, section counts, hills/lakes/woods/rock and road-feature limits and rules: ramps, humps, pools). One tab per `Map generator/<group>`, plus Stats, Elements (per-element counts) and Theme; `gen_rule_*` rows are checkboxes and `_min`/`_max` pairs share one range slider; Live apply starts off. Same seed is rebuilt on every change; "New seed" draws another, "Sample 24" averages a batch of layouts (`track::sample_layouts`) |
 | `plugins/bench.rs` | Feature `bench` only: preview, a feature list, and a tuner window of sliders; rebuilds the map after a new feature or a track-baked slider change |
 | `track/spec.rs` | `MapSpec`: theme / crossing / per-element and feature counts (`MICROTOYS_MAP` or the feature bench). With counts set, `Layout::random` tries 600 loops instead of 30 and keeps the closest; `spec::last_counts` reports what the map really has |
+| `version.rs` | Game version: `VERSION` from `Cargo.toml` (single source), `COMMIT` short git hash from `build.rs`; `label()` shown on the title screen, main menu and window title; `--version` flag in `main.rs`; `save_header` / `check_save` tie saves to the major version |
 | `fx.rs`, `sfx.rs`, `minimap.rs`, `showroom.rs` | Particles/effects, synthesised WAV sounds, corner minimap, shop test-drive camera / garage turntable |
 
 ## Key concepts
@@ -76,4 +78,5 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 - No external assets: generate textures/sounds in code.
 - Keep game rules out of Bevy systems; put them in `game.rs` / `car.rs` so they stay unit-testable.
 - Don't commit `target/`, `career.sav`, `drivers.sav` or their `.tmp` files.
+- **Versioning**: semver, the number lives only in `Cargo.toml`. Add user-visible changes under `## [Unreleased]` in `CHANGELOG.md`. Major = breaks saves or online play with older builds (also bump `net::VERSION` for packet changes), minor = features, patch = fixes. Both save files start with `version=` (`version::save_header`) and load only within the same major (`version::check_save`); within a major the format may only gain keys (old builds ignore unknown ones), never rename, drop or reinterpret them. A format break means a major bump plus an upgrade path in `check_save`, or old saves are dropped. Release with `cargo bump`, commit, `git tag vX.Y.Z`.
 - Keep `screenshots/README.md` up to date: a list of images grouped by artifact type (surfaces, crossings, ...). Update it whenever a screenshot is added, renamed or removed.

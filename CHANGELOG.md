@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to MicroToys are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the game uses
+[semantic versioning](https://semver.org/):
+
+- **major** – breaks older saves (`career.sav`, `drivers.sav`) or online play with older builds.
+  Saves record the version that wrote them and load only in builds of the same major version, so
+  within a major the save format may only gain new keys. A major release either upgrades the
+  previous major's saves (`version::check_save`) or starts players fresh
+- **minor** – new features, tracks, cars or modes
+- **patch** – fixes and tuning
+
+Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets the new version in
+`Cargo.toml` and moves those notes under a dated heading; then commit and tag it (`git tag v1.1.0`).
+
+## [Unreleased]
+
+## [1.0.0] - 2026-11-24
+
+First versioned release.
+
+- Career mode: calendar of events, four cups, 20 AI drivers who race, learn and shop between events
+- Quick race, split screen and online play (up to 4 players over UDP)
+- Procedural tracks on five themes with crossings, jumps, bridges, puddles, mud and scenery
+- Garage and shop: six part slots, three tuning dials, paint and test drive
+- Version shown on the title screen, main menu and window title; `microtoys --version`
+- Save files record the game version and load only in builds of the same major version

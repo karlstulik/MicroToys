@@ -17,6 +17,12 @@ Requires [Rust](https://rustup.rs/).
 cargo run --release
 ```
 
+## Version
+
+Current version: see `Cargo.toml` or run `cargo run --release -- --version`; it is also shown on the
+title screen. Changes are listed in [CHANGELOG.md](CHANGELOG.md). Raise the version with
+`cargo bump <major|minor|patch>`.
+
 ## Controls
 
 | Action | Keyboard | Gamepad |

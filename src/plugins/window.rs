@@ -7,7 +7,7 @@ use bevy::prelude::*;
 pub fn window_plugin() -> WindowPlugin {
     WindowPlugin {
         primary_window: Some(Window {
-            title: "MicroToys".into(),
+            title: format!("MicroToys {}", crate::version::label()),
             resolution: env("MICROTOYS_RES")
                 .and_then(|r| {
                     let (w, h) = r.split_once('x')?;

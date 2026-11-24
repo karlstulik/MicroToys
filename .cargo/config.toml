@@ -9,3 +9,5 @@ build-dev = "build --features dev"
 build-tune = "build --features dev,bench"
 # Project cheat sheet (see xtask/). `cargo help` is reserved by Cargo.
 cmds = "run --quiet -p xtask --"
+# Raise the game version: `cargo bump <major|minor|patch|x.y.z>` (see src/version.rs).
+bump = "run --quiet -p xtask -- bump"

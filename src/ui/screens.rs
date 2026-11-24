@@ -456,10 +456,14 @@ impl Game {
                 // Title screen: the demo race, the name and a prompt.
                 title(&mut out, "MicroToys", 200.0, 110.0, YELLOW);
                 out.push(chip_center(UI_H - 120.0, "Press any key to start", 26.0, WHITE, YELLOW));
+                version_tag(&mut out);
                 return out;
             }
             out.push(Hud::Dim(0.6));
             title(&mut out, "MicroToys", 280.0, 110.0, YELLOW);
+            if self.page == Page::Main {
+                version_tag(&mut out);
+            }
             let items = self.menu_items();
             let n = items.len();
             let heading: Option<String> = match self.page {
@@ -1584,6 +1588,20 @@ const MEDALS: [Color; 3] = [
 ];
 
 /// Width of `s` in the UI font (monospaced) at `size`.
+/// The game version (`version::label`), small in the top-right corner of the title screen and the
+/// main menu.
+fn version_tag(out: &mut Vec<Hud>) {
+    let s = crate::version::label();
+    let size = 18.0;
+    out.push(Hud::Text {
+        x: UI_W - text_w(&s, size) - 14.0,
+        y: 26.0,
+        s,
+        size,
+        col: MUTED,
+    });
+}
+
 fn text_w(s: &str, size: f32) -> f32 {
     s.chars().count() as f32 * size * 0.6
 }

@@ -20,6 +20,7 @@ mod showroom;
 mod track;
 mod tuning;
 mod ui;
+mod version;
 
 use bevy::prelude::*;
 use game::Game;
@@ -73,6 +74,11 @@ fn clock_seed() -> u64 {
 }
 
 fn main() {
+    // `microtoys --version` (or `-V`) prints the version and quits without opening a window.
+    if std::env::args().skip(1).any(|a| a == "--version" || a == "-V") {
+        println!("{}", version::long());
+        return;
+    }
     // Debug helpers: MICROTOYS_SEED fixes the random map (see `plugins::debug` for the rest).
     tuning::init();
     track::spec::init(&track::element_names());

@@ -462,7 +462,7 @@ impl Drivers {
 
     /// The save text: one `key=value` line per driver of whole numbers.
     fn to_text(&self) -> String {
-        let mut s = format!("rng={}\n", self.rng.0);
+        let mut s = crate::version::save_header() + &format!("rng={}\n", self.rng.0);
         for (i, d) in self.list.iter().enumerate() {
             let mut n: Vec<u32> = vec![d.level, d.xp, d.money, d.races, d.wins, d.favourite as u32];
             n.extend(d.skills.iter().map(|v| (v * 1000.0).round() as u32));
@@ -480,7 +480,9 @@ impl Drivers {
         let mut w = Drivers::new();
         for line in text.lines() {
             let (k, v) = line.split_once('=')?;
-            if k == "rng" {
+            if k == "version" {
+                // Checked by `load` (`version::check_save`).
+            } else if k == "rng" {
                 w.rng = Rng(v.parse().ok()?);
             } else if let Some(i) = k.strip_prefix('d') {
                 let d = w.list.get_mut(i.parse::<usize>().ok()?)?;
@@ -509,7 +511,8 @@ impl Drivers {
 
     /// Read the saved world, if there is a good one.
     pub fn load() -> Option<Drivers> {
-        Drivers::parse(&std::fs::read_to_string(SAVE_FILE).ok()?)
+        let text = std::fs::read_to_string(SAVE_FILE).ok()?;
+        Drivers::parse(crate::version::check_save(&text)?)
     }
 
     /// Save the world (via a temporary file, so a crash never leaves half a save).
