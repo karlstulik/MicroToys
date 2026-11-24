@@ -283,6 +283,9 @@ type SplitCamData = (
     &'static mut Camera,
 );
 
+/// Camera zoom (1 = whole map) of the demo race behind the title screen and menu.
+const DEMO_ZOOM: f32 = 2.0;
+
 /// The main game camera, as opposed to the car showcase camera.
 type GameCamera = (With<Camera3d>, Without<ShowCam>, Without<SplitCam>);
 
@@ -417,8 +420,10 @@ fn fit_view(
     vw /= k;
     vh /= k;
     // Zoom in on the player's car in a race; the view pans after it, staying inside the base view.
-    // On the title screen (splash, demo race, menu) and any other screen, the whole map shows.
+    // The demo race behind the title screen and menu follows its car at a fixed `DEMO_ZOOM`;
+    // any other screen shows the whole map.
     let on_track = matches!(game.state, State::Race | State::Countdown(_));
+    let demo = game.menu.is_some() && on_track;
     let racing = game.menu.is_none() && on_track;
     #[cfg(feature = "bench")]
     let bench = game.bench_preview;
@@ -438,6 +443,8 @@ fn fit_view(
         1.0
     } else if racing {
         game.zoom * fit
+    } else if demo && !game.zoom_out_only {
+        DEMO_ZOOM * fit
     } else {
         1.0
     };
@@ -450,7 +457,7 @@ fn fit_view(
     let home = Vec2::new(UI_W / 2.0, UI_H / 2.0);
     // Follow while zooming in or out too, so the car never slides out of frame mid-glide.
     // On a tall (portrait) window the view always follows the car, even fully zoomed out.
-    let target = if racing && (bench || zoom > 1.01 || portrait) {
+    let target = if (racing || demo) && (bench || zoom > 1.01 || portrait) {
         game.cars
             .first()
             .map_or(home, |c| track::project3(c.pos, c.z))

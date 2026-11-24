@@ -16,6 +16,11 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ## [Unreleased]
 
+### Changed
+
+- Races start at 300% camera zoom (was 200%); the demo race behind the title screen and menu now
+  follows its car at 200% instead of showing the whole map.
+
 ### Fixed
 
 - Trees, pines and cacti no longer sit on or overlap the track barriers.

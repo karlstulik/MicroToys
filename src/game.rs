@@ -601,7 +601,7 @@ impl Game {
             zoom_out_only: false,
             #[cfg(feature = "bench")]
             solo_tunes: vec![Tune::default(); RIVALS.len() + 1],
-            zoom: 2.0, // races start zoomed in half way (range 1..=3)
+            zoom: 3.0, // races start fully zoomed in (range 1..=3)
             view_zoom: 1.0,
             zoom2: 2.0,
             view_zoom2: 1.0,
