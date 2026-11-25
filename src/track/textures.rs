@@ -399,6 +399,8 @@ pub(super) fn paint_map(
 
     // Nearest road segment for every pixel within reach of the road.
     const REACH: f32 = ROAD_HALF + BARRIER + 40.0;
+    // Samples further apart than this along the lap belong to two different roads.
+    const OTHER_ROAD: f32 = 400.0;
     let mut best = vec![(f32::MAX, 0u32, 0.0f32); w * hgt];
     let n = road.n();
     let segs = road.segment_count();
@@ -421,8 +423,12 @@ pub(super) fn paint_map(
                 // (Only where one of the two really is the deck: elsewhere, such as round a
                 // climbing hairpin, both legs can cover a pixel at different heights, and the
                 // nearest must win or kerbs and lines get painted across the road.)
+                // Nor between the deck and its own approach, which drops well below it: the
+                // deck's end would print its lines as a round bend across the approach.
+                let along_lap = i.abs_diff(cj).min(n - i.abs_diff(cj));
                 let take = if road.bridge
                     && cur.0 < f32::MAX
+                    && along_lap as f32 * STEP > OTHER_ROAD
                     && (road.span[i] > 0.0 || road.span[cj] > 0.0)
                     && d < road.hw_at(i, t) + 2.0
                     && cur.0 < road.hw_at(cj, cur.2) + 2.0

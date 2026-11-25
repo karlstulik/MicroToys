@@ -286,7 +286,6 @@ tunables! {
     gen_mud_lump_skip, "Chance a mud-road lump is dropped (%)", "Map generator/Road/Mounds", 35.0, 0.0, 100.0, true;
     gen_field_chance, "Rally field chance (%)", "Map generator/Road/Mounds", 75.0, 0.0, 100.0, true;
     gen_puddle_gap, "Space between puddles (samples)", "Map generator/Road/Hazards", 28.0, 4.0, 100.0, true;
-    gen_puddle_lump_gap, "Puddle distance from lumps (samples)", "Map generator/Road/Hazards", 24.0, 0.0, 80.0, true;
     gen_puddle_deep, "Deep puddle chance (%)", "Map generator/Road/Hazards", 30.0, 0.0, 100.0, true;
     gen_wet_meadow, "Meadow and racetrack wetness (%)", "Map generator/Road/Hazards", 170.0, 0.0, 300.0, true;
     gen_wet_desert, "Desert wetness (%)", "Map generator/Road/Hazards", 20.0, 0.0, 300.0, true;
@@ -550,7 +549,6 @@ pub fn help(name: &str) -> &'static str {
         "gen_mud_lump_skip" => "Chance (%) that a lump chain start on a mud road is thrown away, so mud gets fewer lumps than dirt.",
         "gen_field_chance" => "Chance (%) that a dirt lump chain is a rally field, with mounds across the whole road width.",
         "gen_puddle_gap" => "Least distance between two puddles.",
-        "gen_puddle_lump_gap" => "Least distance between a puddle and a lump chain.",
         "gen_wet_meadow" => "Scales the puddle and mud limits (and clear puddles on tarmac) on meadow and green racetrack maps.",
         "gen_wet_desert" => "Scales the puddle and mud limits (and clear puddles on tarmac) on desert maps: low means nearly dry.",
         "gen_wet_snow" => "Scales the puddle and mud limits on snow maps; puddles on snowy tarmac freeze.",

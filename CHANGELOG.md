@@ -97,6 +97,7 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
   where it narrows (they used to end up behind the barrier).
 - Trees, pines and cacti no longer sit on or overlap the track barriers.
 - Tyre walls no longer run over the thin set-back fence of a neighbouring stretch after a bend.
+- Bridges no longer have a round, bend-shaped line painted across the road just off the deck.
 
 ## [1.0.0] - 2026-11-24
 
