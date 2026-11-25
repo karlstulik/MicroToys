@@ -361,6 +361,10 @@ fn groups(rows: &[usize]) -> Vec<(&'static str, Vec<usize>)> {
 /// directly in the tab).
 type Tab = (&'static str, Vec<(&'static str, Vec<usize>)>);
 
+/// Sub-tabs shown in this order (others follow in table order): the road itself first, then what
+/// lies on it, then what lifts it.
+const SUB_ORDER: &[&str] = &["Shape", "Surfaces", "Hazards", "Tracks", "Ramps", "Rolling", "Mounds"];
+
 /// Folds groups named `Tab/Sub` into one tab with sub-tabs; a group without a `/` is a tab of its own.
 fn tabs_of(groups: &[(&'static str, Vec<usize>)]) -> Vec<Tab> {
     let mut tabs: Vec<Tab> = Vec::new();
@@ -370,6 +374,9 @@ fn tabs_of(groups: &[(&'static str, Vec<usize>)]) -> Vec<Tab> {
             Some((_, subs)) => subs.push((sub, rows.clone())),
             None => tabs.push((top, vec![(sub, rows.clone())])),
         }
+    }
+    for (_, subs) in &mut tabs {
+        subs.sort_by_key(|(sub, _)| SUB_ORDER.iter().position(|o| o == sub).unwrap_or(SUB_ORDER.len()));
     }
     tabs
 }
@@ -1283,7 +1290,9 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("Other lines", &["track_other", "track_cut", "track_wander"]),
     ("Line look", &["track_sep", "track_width", "track_opacity"]),
     ("Big shapes", &["rule_shapes", "rule_zigzag", "shape_chance", "zigzag"]),
-    ("Lap size", &["rule_min_length", "lap_length", "lap_slack", "road_width", "inner_radius"]),
+    ("Lap size", &["rule_min_length", "lap_length", "lap_slack"]),
+    ("Width", &["road_width", "inner_radius"]),
+    ("Bends", &["join_", "brake_zone"]),
     ("Detours", &["wiggle", "tries"]),
     ("Open land", &["rule_open", "open_", "loop_inset"]),
     ("Whether to cross", &["rule_crossings", "fig8", "rule_crossing_dirt"]),
@@ -1291,12 +1300,12 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("Sections", &["rule_sections", "sections_"]),
     ("Dirt and mud road", &["pure_dirt", "mud_share", "rule_sand", "rule_paved"]),
     ("Snow", &["rule_snow", "snow_"]),
+    ("Berms", &["berm"]),
     ("Hills and hollows", &["hills", "dips"]),
     ("Lakes", &["lakes"]),
-    ("Stones", &["stones"]),
     ("Trees and patches", &["woods", "patches", "lone"]),
     ("Boulders and rocks", &["rock", "peaks", "clumps", "rings", "singles"]),
-    ("Limits", &["=puddles", "=mud"]),
+    ("Limits", &["=puddles", "=mud", "=stones"]),
     ("Wetness", &["wet_"]),
     ("Settling", &["rule_fluid", "fluid"]),
     ("Puddles", &["puddle"]),
@@ -1357,7 +1366,7 @@ fn sections(ui: &mut egui::Ui, st: &mut GenState, rows: &[usize]) {
         }
         egui::CollapsingHeader::new(text)
             .id_salt((title, rs[0]))
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| sliders(ui, st, &rs));
     }
 }

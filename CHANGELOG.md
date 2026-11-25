@@ -24,11 +24,18 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ### Added
 
+- Dirt berms: most bends, and nearly every sharp corner, on every surface have a mound of earth,
+  snow or grit heaped along the outside, spilling out onto the road. A car sliding wide leans
+  into it and is swung along the road with its speed kept, and a drift ridden along a berm earns
+  extra nitro. A tidy line never touches it. Tunable under "Dirt berms", including their height,
+  how much of the road they take up and how their ends fade (`cargo tune -- berms`) and in the
+  map tuner (Road/Surfaces); `MICROTOYS_MAP` takes `dirt_berms=<n>`.
+
 - Better roads: the map generator now also scores the rhythm of a lap (a straight leading into a
   heavy braking zone, no long runs of hairpins or plain corners, variety, not hugging the map edge),
   the road eases into bends where shapes join (smoothing near each hand-over), and the road often
-  widens into a braking zone before a sharp bend. All tunable under `Map generator/Loop`
-  (`gen_rule_flow`, `gen_flow_*`, `gen_join_*`, `gen_brake_zone`).
+  widens into a braking zone before a sharp bend. Tunable under `Map generator/Loop`
+  (`gen_rule_flow`, `gen_flow_*`) and `Map generator/Road/Shape` (`gen_join_*`, `gen_brake_zone`).
 - Less crowded maps: circuits no longer fill the whole map. The generator favours laps that leave one
   big patch of open land, avoids thin slivers of land squeezed between roads and laps that ring all
   four map edges, and the bare loop often starts inside the map border. Laps are shorter (30 cells
@@ -48,9 +55,13 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ### Changed
 
+- Map generator tuner: everything about the road sits in one Road tab with sub-tabs: Shape, Surfaces
+  (sections and berms), Hazards (puddles, mud, stones, wetness), Tracks, Ramps, Rolling and Mounds.
+  This replaces the Surfaces, Fluids, Jumps and Starting tracks tabs. The slider headings inside a
+  sub-tab now start collapsed.
 - Map generator tuner: road width (`gen_road_width`, 50–100% of full) and the sharpest inside
-  barrier curve (`gen_inner_radius`, was a fixed 24 px) are sliders under `Map generator/Loop`,
-  next to the lap length. The road still narrows through sharp bends to keep that curve round.
+  barrier curve (`gen_inner_radius`, was a fixed 24 px) are sliders in the Road tab
+  (`Map generator/Road/Shape`), together with join smoothing and braking zones. The road still narrows through sharp bends to keep that curve round.
 - The road narrows through sharp bends so the barrier on the inside keeps a round curve (outer edge
   radius of at least 24 px) instead of closing to a point.
 - Roads are 50% wider (half-width 64 → 96 px). The grid pieces grew from 160 to 240 px (road + barrier + a 16 px gap between neighbours) with them

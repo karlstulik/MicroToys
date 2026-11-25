@@ -503,6 +503,60 @@ pub(super) fn build_road_meshes(
         }
     }
 
+    // Berms on the outside of some bends: the road's own surface banked up against the barrier,
+    // a few strips across so the curve of the bank catches the light. The loose earth at the top
+    // is a shade darker and redder than the packed racing surface; on tarmac it is dark grit, on snow
+    // a white snowbank.
+    const BERM_STRIPS: usize = 20;
+    for i in 0..segs {
+        let j = road.seg_end(i);
+        let (bi, bj) = (road.berm[i], road.berm[j]);
+        if bi * bj <= 0.0 || road.gap[i] || road.gap[j] {
+            continue; // none here, or the side flips between the two samples
+        }
+        let side = bi.signum();
+        // How much darker the loosest material at the top is, per colour channel.
+        // (A snow bank stays white, just a little blue in its own shadow.)
+        let grime = match road.surface[i] {
+            Surface::Snow | Surface::SnowDirt | Surface::Slush | Surface::Ice => (0.10, 0.07, 0.0),
+            s if s.is_paved() => (0.22, 0.22, 0.20),
+            _ => (0.08, 0.16, 0.24),
+        };
+        let tall = BERM_H * crate::tuning::berm_height();
+        let vert = |s: usize, k: usize, bv: f32| {
+            // From flat on the road up to the barrier, and on under it so no seam shows.
+            let edge = road.hw[k];
+            let strength = bv.abs().min(1.0);
+            let reach = berm_taper_reach(edge, strength);
+            let off = if s > BERM_STRIPS {
+                edge + 2.0
+            } else {
+                edge - reach + reach * s as f32 / BERM_STRIPS as f32
+            };
+            let up = strength * berm_profile(off, edge, strength);
+            // (lifted a hair off the road top so the two never fight for the same pixels)
+            (at(k, side * off, 0.05 + 0.25 * up.sqrt() + tall * up), up)
+        };
+        for s in 0..=BERM_STRIPS {
+            let ((a, ua), (b, ub)) = (vert(s, i, bi), vert(s + 1, i, bi));
+            let ((c, _), (d, _)) = (vert(s + 1, j, bj), vert(s, j, bj));
+            let q = [a, b, c, d];
+            let nrm = (q[3] - q[0]).cross(q[1] - q[0]);
+            // The slope's light and shade is exaggerated, or a mound seen from this high up
+            // reads as a flat stain; its crown also catches a little extra light.
+            let slope_lit = 1.0 + (lighting(nrm) - lighting(vec3(0.0, 0.0, 1.0))) * 1.8;
+            let loose = 0.5 * (ua + ub);
+            let lit = (slope_lit * (1.0 + 0.12 * loose * loose)).clamp(0.4, 1.3);
+            let tint = Color::new(
+                lit * (1.0 - grime.0 * loose),
+                lit * (1.0 - grime.1 * loose),
+                lit * (1.0 - grime.2 * loose),
+                1.0,
+            );
+            textured.poly(&q, tint);
+        }
+    }
+
     // A bridge casts a shadow on the road beneath it, so it reads as a deck overhead (and so cars
     // passing under it are seen to be below it, not on it).
     if let (true, Some(x)) = (road.bridge, road.cross) {
@@ -541,7 +595,7 @@ pub(super) fn build_road_meshes(
             let hgt = l.height_at(p);
             let other = road.lump_h(p) - hgt;
             (
-                vec3(p.x, p.y, road.lerp_h(seg, t) + other + hgt + 0.4),
+                vec3(p.x, p.y, road.lerp_h(seg, t) + road.berm_on(p, seg, t).0 + other + hgt + 0.4),
                 0.0f32,
             )
         };
@@ -580,7 +634,8 @@ pub(super) fn build_road_meshes(
             };
             let p = u.c + u.dir * (a.cos() * u.rx * r * wob) + side * (a.sin() * u.ry * r * wob);
             let (_, seg, t) = road.nearest(p);
-            let h = road.lerp_h(seg, t) + other_heaps(p) + u.mud_bowl_at(p) + 0.4;
+            let bank = road.berm_on(p, seg, t).0;
+            let h = road.lerp_h(seg, t) + bank + other_heaps(p) + u.mud_bowl_at(p) + 0.4;
             vec3(p.x, p.y, h)
         };
         for ring in 0..RINGS {
@@ -609,7 +664,8 @@ pub(super) fn build_road_meshes(
                 let (_, seg, t) = road.nearest(pt);
                 let d2 = Road::puddle_d2(u, pt);
                 let fill = 0.12 * u.depth * shoal(d2);
-                road.lerp_h(seg, t) + other_heaps(pt) + u.mud_bowl_at(pt) + 0.41 + fill
+                let bank = road.berm_on(pt, seg, t).0;
+                road.lerp_h(seg, t) + bank + other_heaps(pt) + u.mud_bowl_at(pt) + 0.41 + fill
             };
             let ring: Vec<Vec3> = (0..14)
                 .map(|v| {
@@ -648,7 +704,7 @@ pub(super) fn build_road_meshes(
         let side = vec2(-u.dir.y, u.dir.x);
         let surface_z = |pt: Vec2| {
             let (_, seg, t) = road.nearest(pt);
-            road.lerp_h(seg, t) + road.lump_h(pt) + 0.41
+            road.lerp_h(seg, t) + road.lump_h(pt) + road.berm_on(pt, seg, t).0 + 0.41
         };
         // The outline moulds around dirt mounds: each spoke stops where earth rises above the
         // pool's floor.
@@ -754,7 +810,7 @@ pub(super) fn build_road_meshes(
     let rock = if th.paved { (128, 126, 124) } else { th.rocks };
     for s in road.stones.iter() {
         let (_, seg, t) = road.nearest(s.c);
-        let z = road.lerp_h(seg, t) + road.lump_h(s.c) + 0.15;
+        let z = road.lerp_h(seg, t) + road.lump_h(s.c) + road.berm_on(s.c, seg, t).0 + 0.15;
         let tone = 0.8 + 0.4 * hash01(s.seed, 11);
         let base = Color::new(
             (rock.0 as f32 / 255.0 * tone).min(1.0),

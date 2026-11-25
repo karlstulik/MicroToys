@@ -3,8 +3,8 @@
 use super::*;
 use crate::gfx::rng as rand;
 use crate::track::spec::{
-    BRIDGES, BUMPS, FIELDS, ICE, JUMPS, KERBS, LUMP_CHAINS, MUD, PUDDLES, RAMPS, ROLLING, RUNOFFS,
-    STONES,
+    BERMS, BRIDGES, BUMPS, FIELDS, ICE, JUMPS, KERBS, LUMP_CHAINS, MUD, PUDDLES, RAMPS, ROLLING,
+    RUNOFFS, STONES,
 };
 
 use crate::bench::{hash01, BENCH_LANE_Y, BENCH_X0};
@@ -70,6 +70,7 @@ pub(super) fn build_bench_straight(x0: f32, x1: f32, y: f32, surfaces: &[Surface
         buckets,
         hw,
         kerb: zf(0.0),
+        berm: zf(0.0),
         puddles: vec![],
         mud: vec![],
         lumps: vec![],
@@ -239,6 +240,7 @@ fn shape_road(road: &mut Road, feature: usize) {
         BRIDGES => shape_bridges(road),
         BUMPS => shape_bumps(road),
         KERBS => shape_kerbs(road),
+        BERMS => shape_berms(road),
         RUNOFFS => shape_runoff(road),
         _ => {}
     }
@@ -308,6 +310,40 @@ fn shape_kerbs(road: &mut Road) {
         let strength = 0.5 + 0.5 * hash01(slot, 5153);
         let s = window * window * (3.0 - 2.0 * window);
         road.kerb[i] = side * strength * s;
+    }
+}
+
+/// Berms along the strip, alternating sides at random: the straight has no outside of a bend,
+/// so this is just for seeing the bank and feeling a slide caught by it.
+fn shape_berms(road: &mut Road) {
+    let fade = crate::tuning::berm_fade();
+    // Longer fades make longer berms, spaced further apart.
+    let cell = 240.0 + 2.0 * fade;
+    for i in 0..road.n() {
+        let (slot, local) = slot_of(road.pos[i].x, cell);
+        let pick = hash01(slot, 6161);
+        let side = if pick < 0.25 {
+            0.0
+        } else if pick < 0.62 {
+            1.0
+        } else {
+            -1.0
+        };
+        if side == 0.0 {
+            continue;
+        }
+        let span = 2.0 * fade + 40.0 + 150.0 * hash01(slot, 6162);
+        let edge = fade;
+        let window = if local >= span {
+            0.0
+        } else if local < edge {
+            local / edge
+        } else if local > span - edge {
+            (span - local) / edge
+        } else {
+            1.0
+        };
+        road.berm[i] = side * window * window * (3.0 - 2.0 * window);
     }
 }
 

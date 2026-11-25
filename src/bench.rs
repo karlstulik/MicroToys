@@ -213,6 +213,7 @@ pub fn parse_feature(name: &str) -> Option<usize> {
         "kerb" | "kerbs" => "raised_kerbs",
         "runoff" | "run_off" => "run_off_strips",
         "ice" | "ice_patch" => "ice_patches",
+        "berm" | "berms" | "bank" | "banks" => "dirt_berms",
         other => other,
     };
     FEATURES.iter().position(|f| f.replace(' ', "_") == key)
@@ -265,6 +266,7 @@ pub fn tuning_groups(feature: usize) -> Vec<&'static str> {
         spec::KERBS => vec!["Raised kerbs"],
         spec::RUNOFFS => vec!["Run-off"],
         spec::ICE => vec!["Puddles"],
+        spec::BERMS => vec!["Dirt berms"],
         spec::BRIDGES => vec!["Bridge crossing"],
         spec::JUMPS => vec!["Jump crossing"],
         spec::HILLS => vec!["Hills"],
@@ -310,6 +312,7 @@ mod tests {
         assert_eq!(parse_feature("kerb"), Some(spec::KERBS));
         assert_eq!(parse_feature("runoff"), Some(spec::RUNOFFS));
         assert_eq!(parse_feature("ice"), Some(spec::ICE));
+        assert_eq!(parse_feature("berm"), Some(spec::BERMS));
     }
 
     #[test]

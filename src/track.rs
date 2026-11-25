@@ -1278,7 +1278,16 @@ impl Track {
     /// Height of the road under `p`, on the stretch of road at segment `seg` (from `follow`).
     pub fn height_on(&self, p: Vec2, seg: usize) -> f32 {
         let (_, _, i, t) = self.nearest_on(p, seg);
-        self.road.lerp_h(i, t) + self.road.lump_h(p)
+        self.road.lerp_h(i, t) + self.road.lump_h(p) + self.road.berm_on(p, i, t).0
+    }
+
+    /// The dirt berm under `p` (on road segment `seg`): how far up the bank `p` is (0 = off it,
+    /// 1 = at the top, against the barrier) and the unit direction pointing out of the bend into
+    /// the bank.
+    pub fn berm_at(&self, p: Vec2, seg: usize) -> (f32, Vec2) {
+        let (_, _, i, t) = self.nearest_on(p, seg);
+        let (_, up, out) = self.road.berm_on(p, i, t);
+        (up, out)
     }
 
     /// True if `p` (on road segment `seg`) is on a jump ramp at a crossing, the only road built
@@ -1540,7 +1549,7 @@ impl Track {
     /// Height of the road under `p`, smoothly interpolated along the road.
     pub fn height_at(&self, p: Vec2) -> f32 {
         let (_, _, i, t) = self.nearest(p);
-        self.road.lerp_h(i, t) + self.road.lump_h(p)
+        self.road.lerp_h(i, t) + self.road.lump_h(p) + self.road.berm_on(p, i, t).0
     }
 
     #[cfg(test)]
@@ -1550,14 +1559,51 @@ impl Track {
     }
 
     /// Uphill slope in the direction `dir` at `p` (positive = climbing, as height per pixel).
+    /// Berms are left out: running up the bank sideways is not a climb, and must not cost the
+    /// speed the berm is there to save.
     pub fn slope_at(&self, p: Vec2, dir: Vec2) -> f32 {
-        (self.height_at(p + dir * 8.0) - self.height_at(p - dir * 8.0)) / 16.0
+        let ground = |q: Vec2| {
+            let (_, _, i, t) = self.nearest(q);
+            self.road.lerp_h(i, t) + self.road.lump_h(q)
+        };
+        (ground(p + dir * 8.0) - ground(p - dir * 8.0)) / 16.0
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Berms turn up on maps, on the outside of the bend (the
+    /// road curves away from them), as mounds that crest inside the road.
+    #[test]
+    fn berms_sit_on_the_outside_of_bends() {
+        let _guard = rand::test_lock();
+        let mut found = 0;
+        for seed in 1..=30u64 {
+            rand::srand(seed);
+            let r = &Layout::random().road;
+            let n = r.n();
+            for i in 0..n {
+                let b = r.berm[i];
+                if b.abs() < 0.9 {
+                    continue;
+                }
+                found += 1;
+                // The bend's centre lies on the far side from the berm.
+                let bend = r.pos[(i + n - 4) % n] + r.pos[(i + 4) % n] - 2.0 * r.pos[i];
+                assert!(bend.dot(r.nrm[i] * b.signum()) <= 0.0, "seed {seed} sample {i}");
+                let (h0, ..) = r.berm_on(r.pos[i], i, 0.0);
+                let crest = r.hw[i] - road::berm_reach(r.hw[i]) * (1.0 - road::BERM_CREST);
+                let at = |s: f32| r.berm_on(r.pos[i] + r.nrm[i] * b.signum() * s, i, 0.0);
+                let (h1, up, _) = at(crest);
+                // A mound: highest inside the road, lower again where it meets the barrier.
+                assert!(h0 == 0.0 && h1 > 0.0 && up > 0.8, "seed {seed} sample {i}");
+                assert!(at(r.hw[i]).1 < up, "seed {seed} sample {i}");
+            }
+        }
+        assert!(found > 0, "no berms on 30 maps");
+    }
 
     /// The outer edge of every barrier keeps moving forward along the road (it never folds back
     /// on itself in a tight bend), and no barrier reaches into another stretch's barrier.

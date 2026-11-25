@@ -318,6 +318,11 @@ pub(super) struct Road {
     /// Raised kerbs along the inside of bends on loose-surface roads: the sign says which side
     /// (+1 = the +normal side) and the size how fully it stands (0 = none), easing in and out.
     pub(super) kerb: Vec<f32>,
+    /// Banks of loose dirt and grit piled up along the outside of bends (any surface but ice): the sign says
+    /// which side (+1 = the +normal side) and the size how fully it stands (0 = none), easing in
+    /// and out. A car sliding wide leans into one and is turned along the road instead of
+    /// scrubbing off its speed.
+    pub(super) berm: Vec<f32>,
     pub(super) puddles: Vec<Puddle>,
     /// Patches of thick mud on dirt stretches (slow the cars down).
     pub(super) mud: Vec<Puddle>,
@@ -371,6 +376,50 @@ pub(super) fn kerb_profile(s: f32, edge: f32) -> f32 {
     let up = ((s - (edge - KERB_W)) / KERB_FALL).clamp(0.0, 1.0);
     let down = ((edge + KERB_FALL - s) / KERB_FALL).clamp(0.0, 1.0);
     ease(up.min(down))
+}
+
+/// Berms on the outside of bends: how tall they stand against the barrier (before the
+/// `berm_height` tuning).
+pub(super) const BERM_H: f32 = 4.0;
+
+/// How far in from the road's edge a berm's slope reaches on a road of half-width `edge`: the
+/// `berm_width` share of it, so at 100% the bank starts at the centre line.
+pub(super) fn berm_reach(edge: f32) -> f32 {
+    (edge * crate::tuning::berm_width() / 100.0).clamp(1.0, edge.max(1.0))
+}
+
+/// `berm_reach` where the berm stands at `strength` (0..1): towards its ends it also narrows,
+/// by up to the `berm_width_fade` share of its width.
+pub(super) fn berm_taper_reach(edge: f32, strength: f32) -> f32 {
+    let lost = crate::tuning::berm_width_fade() / 100.0 * (1.0 - strength.clamp(0.0, 1.0));
+    (berm_reach(edge) * (1.0 - lost)).max(1.0)
+}
+
+/// How sharply the road turns (as in `turn`, per sample) on a gentle bend and on a sharp one,
+/// for the chance of a berm, and the shortest piece of bend (samples) one is built on.
+const BERM_GENTLE: f32 = 0.045;
+const BERM_SHARP: f32 = 0.075;
+const BERM_MIN_SAMPLES: usize = 4;
+
+/// Where the berm's crest lies, as a share of the way from its inner toe to the road's edge,
+/// and how much of the crest's height is left where its back side meets the barrier.
+pub(super) const BERM_CREST: f32 = 0.65;
+pub(super) const BERM_FOOT: f32 = 0.25;
+
+/// Berm height (0..1 of full) at signed distance `s` from the centre line, towards the berm's
+/// side, where the berm stands at `strength` (0..1, less towards its ends): a rounded mound of
+/// earth lying out on the road. It starts flat `berm_taper_reach` in from the road's edge
+/// `edge`, swells to a crest still inside the road and drops away down its back
+/// towards the barrier.
+/// (The height itself is for the caller to scale by `strength`.)
+pub(super) fn berm_profile(s: f32, edge: f32, strength: f32) -> f32 {
+    let reach = berm_taper_reach(edge, strength);
+    let u = ((s - (edge - reach)) / reach).clamp(0.0, 1.0);
+    if u < BERM_CREST {
+        ease(u / BERM_CREST)
+    } else {
+        1.0 - (1.0 - BERM_FOOT) * ease((u - BERM_CREST) / (1.0 - BERM_CREST))
+    }
 }
 
 /// Distance from the centre line of the pit wall and the outer edge of the pit lane.
@@ -653,6 +702,22 @@ impl Road {
         let q = self.pos[i] + (self.pos[j] - self.pos[i]) * t;
         let s = (p - q).dot(self.lerp_nrm(i, t)) * k.signum();
         KERB_H * crate::tuning::kerb_height() * k.abs().min(1.0) * kerb_profile(s, self.hw_at(i, t).min(ROAD_HALF))
+    }
+
+    /// The dirt berm at `p`, which lies on segment `i` at `t` (from a nearest-point search):
+    /// its height there (pixels), how far up it `p` is (0 off it .. 1 at the top) and the unit
+    /// direction pointing out of the bend, into the bank. Zero height where there is none.
+    pub(super) fn berm_on(&self, p: Vec2, i: usize, t: f32) -> (f32, f32, Vec2) {
+        let j = self.seg_end(i);
+        let b = self.berm[i] + (self.berm[j] - self.berm[i]) * t;
+        if b == 0.0 {
+            return (0.0, 0.0, Vec2::ZERO);
+        }
+        let out = self.lerp_nrm(i, t) * b.signum();
+        let q = self.pos[i] + (self.pos[j] - self.pos[i]) * t;
+        let k = b.abs().min(1.0);
+        let up = k * berm_profile((p - q).dot(out), self.hw_at(i, t), k);
+        (BERM_H * crate::tuning::berm_height() * up, up, out)
     }
 
     /// True if `p` is on a dirt lump (mud bowls are dips, not launch ramps).
@@ -2322,6 +2387,105 @@ pub(super) fn build_road(
         }
     }
 
+    //    i) Berms along the outside of most bends, on any surface: earth, snow or grit thrown
+    //       wide by sliding cars. The sharper the bend, the likelier it has one. Decided once per
+    //       bend from its index (not the RNG, so the rest of the map is unchanged). Other things
+    //       on the road (puddles, mud, mounds, stones, road ramps, rolling stretches) share the
+    //       space and ride up over the bank; only a pit lane, jump or bridge keeps it away.
+    let berm_cap = spec.feature(spec::BERMS);
+    let mut berm_n = 0;
+    let berm: Vec<f32> = {
+        // Road a berm may lie on. Any surface: on tarmac it is a banked lip of grit and rubber
+        // swept wide by the cars, on snow and ice a snowbank.
+        let fits = |i: usize| {
+            part[i] != 0
+                && !by_crossing(i)
+                && pit_side[i] == 0.0
+                && !gap[i]
+                && lift[i] == 0.0
+                && span[i] == 0.0
+        };
+        let ok = |i: usize| bendy(i) && fits(i);
+        let gentle = crate::tuning::gen_berm_chance() / 100.0;
+        let tight = crate::tuning::gen_berm_sharp_chance() / 100.0;
+        let mut side = vec![0.0f32; n];
+        // The chosen bends: first sample, length and which side the berm goes.
+        let mut runs: Vec<(usize, usize, f32)> = vec![];
+        let first = (0..n).find(|&i| !ok(i)).unwrap_or(0);
+        let mut i = 0;
+        while i < n {
+            let k = (first + i) % n;
+            if ok(k) {
+                let mut len = 0;
+                while i + len < n && ok((first + i + len) % n) {
+                    len += 1;
+                }
+                let run = |m: usize| (first + i + m) % n;
+                // How sharp the bend is at its tightest: 0 a gentle sweep, 1 a tight corner.
+                let peak = (0..len).map(|m| turn[run(m)].abs()).fold(0.0f32, f32::max);
+                let sharp = ((peak - BERM_GENTLE) / (BERM_SHARP - BERM_GENTLE)).clamp(0.0, 1.0);
+                if hash01(k, 6161) < gentle + (tight - gentle) * sharp
+                    && berm_cap.is_none_or(|c| berm_n < c)
+                {
+                    // The bend in pieces: broken where it swings the other way (an S-bend's outside changes sides).
+                    let mut placed = false;
+                    let mut m = 0;
+                    while m < len {
+                        // The outside of the bend is away from the inside the turn points to.
+                        let out = -turn[run(m)].signum();
+                        let mut piece = 0;
+                        while m + piece < len && -turn[run(m + piece)].signum() == out {
+                            piece += 1;
+                        }
+                        // Long enough to slide into (less is a mere stub).
+                        if piece >= BERM_MIN_SAMPLES {
+                            for q in 0..piece {
+                                side[run(m + q)] = out;
+                            }
+                            runs.push((run(m), piece, out));
+                            placed = true;
+                        }
+                        m += piece.max(1);
+                    }
+                    berm_n += usize::from(placed);
+                }
+                i += len;
+            } else {
+                i += 1;
+            }
+        }
+        // Each end fades out over `berm_fade` pixels, height (and with it width) together. The
+        // fade runs on past the bend, so a long one makes a longer berm; where there is no room
+        // out there, the rest of it is taken from the bend itself.
+        let want = ((crate::tuning::berm_fade() / STEP).round() as usize).max(2);
+        for &(start, len, out) in &runs {
+            // Both ends: the bend's end sample, and the step along the road that leads away.
+            for (end, away) in [(start, n - 1), ((start + len - 1) % n, 1)] {
+                let at = |m: usize| (end + away * m) % n;
+                let mut room = 0;
+                while room < want {
+                    let s = at(room + 1);
+                    if side[s] != 0.0 || !fits(s) {
+                        break;
+                    }
+                    room += 1;
+                }
+                let inward = (want - room).min(len / 2);
+                let total = room + inward;
+                // `j` counts in from the outer tip.
+                for j in 0..total {
+                    let s = if j < room {
+                        at(room - j)
+                    } else {
+                        (end + (n - away) * (j - room)) % n
+                    };
+                    side[s] = out * ease((j + 1) as f32 / (total + 1) as f32);
+                }
+            }
+        }
+        side
+    };
+
     let surface = part.iter().map(|&p| parts[p].surface).collect();
     let cross_near = cross.map_or(vec![], |x| {
         (0..n).filter(|&i| pos[i].distance(x) < 200.0).collect()
@@ -2345,6 +2509,7 @@ pub(super) fn build_road(
     spec::note_feature(spec::BUMPS, saw_bump as usize);
     spec::note_feature(spec::KERBS, kerb_n);
     spec::note_feature(spec::RUNOFFS, runoff_n);
+    spec::note_feature(spec::BERMS, berm_n);
     spec::note_feature(
         spec::ICE,
         puddles.iter().filter(|u| u.kind == Liquid::Ice).count(),
@@ -2373,6 +2538,7 @@ pub(super) fn build_road(
         buckets,
         hw,
         kerb,
+        berm,
         puddles,
         mud,
         lumps,

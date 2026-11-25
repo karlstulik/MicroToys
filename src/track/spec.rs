@@ -14,7 +14,7 @@ pub const THEME_NAMES: [&str; 5] = ["Meadow", "Racetrack", "Desert", "Snow", "Au
 
 /// Other things that appear on the road, in display order. Their counts are caps on what the road
 /// generator places (space permitting), so `0` removes the feature and a big number packs it in.
-pub const FEATURES: [&str; 28] = [
+pub const FEATURES: [&str; 29] = [
     "dirt lump chains",
     "rally fields",
     "puddles",
@@ -43,9 +43,10 @@ pub const FEATURES: [&str; 28] = [
     "raised kerbs",
     "run off strips",
     "ice patches",
+    "dirt berms",
 ];
 /// (min, max) wanted count of each of `FEATURES`.
-pub const FEATURE_RANGES: [(usize, usize); 28] = [
+pub const FEATURE_RANGES: [(usize, usize); 29] = [
     (0, 20),
     (0, 10),
     (0, 60),
@@ -71,6 +72,7 @@ pub const FEATURE_RANGES: [(usize, usize); 28] = [
     (0, 1),
     (0, MAX_TYRE_LAPS),
     (0, 1),
+    (0, 40),
     (0, 40),
     (0, 40),
     (0, 40),
@@ -108,11 +110,13 @@ pub const KERBS: usize = 25;
 pub const RUNOFFS: usize = 26;
 /// Frozen puddles: glassy sheets on the road.
 pub const ICE: usize = 27;
+/// Banks of dirt, snow or grit on the outside of bends.
+pub const BERMS: usize = 28;
 /// The most laps of earlier traffic the tuner and the map spec allow.
 pub const MAX_TYRE_LAPS: usize = 8;
 
 /// One-line explanation of each of `FEATURES`.
-pub const FEATURE_HELP: [&str; 28] = [
+pub const FEATURE_HELP: [&str; 29] = [
     "Rows of dirt mounds to drive over, on long straight dirt stretches.",
     "Dense fields of mounds spread across the whole road width (they count as chains too).",
     "Pools of water, ice or muddy water lying on loose surfaces.",
@@ -141,6 +145,7 @@ pub const FEATURE_HELP: [&str; 28] = [
     "How many loose-surface bends get a raised concrete kerb on the inside. 0 removes them.",
     "How many bends open out past the usual road edge, so the barrier sits further back. 0 removes them.",
     "How many puddles are frozen into ice sheets. 0 keeps every pool liquid. Shares the puddle size and depth.",
+    "How many bends (on any surface) get a bank of dirt or grit piled up on the outside, to lean a slide into. 0 removes them.",
 ];
 
 /// One-line explanation of a road element (by its name in `track::element_names`).
@@ -171,7 +176,7 @@ pub const THEME_HELP: &str =
 pub fn feature_on_track(f: usize) -> bool {
     matches!(
         f,
-        LUMP_CHAINS..=STONES | SECTIONS | BRIDGES..=FLATS | TYRE_LAPS | BUMPS..=ICE
+        LUMP_CHAINS..=STONES | SECTIONS | BRIDGES..=FLATS | TYRE_LAPS | BUMPS..=BERMS
     )
 }
 

@@ -20,7 +20,7 @@ pub const BACK_BTN: (f32, f32, f32) = (160.0, 56.0, -270.0);
 pub const NEXT_BTN: (f32, f32, f32) = (380.0, 420.0, 60.0); // results screen button: y, w, h
 /// The shop's Hide / Show menu button (x, y, w, h), bottom right above the rivals strip. Hidden,
 /// the shop's panels go away so the next track shows undimmed behind them.
-pub const MENU_BTN: (f32, f32, f32, f32) = (UI_W - 12.0 - 150.0, 764.0, 150.0, 30.0);
+pub const MENU_BTN: (f32, f32, f32, f32) = (UI_W - 12.0 - 200.0, 764.0, 200.0, 30.0);
 
 /// Whether `p` is on the shop's Hide / Show menu button.
 pub fn on_menu_btn(p: Vec2) -> bool {

@@ -1329,6 +1329,21 @@ impl Car {
         self.set_velocity(v);
         let mut drifting = 0.0;
         if !self.air {
+            // A dirt berm on the outside of a bend: the bank takes the outward part of a slide and
+            // turns it along the road, so the car keeps its speed instead of scrubbing it off on
+            // the tyres or the barrier. Higher up the bank it catches harder; a car driven
+            // straight at it gets little help (the barrier is still there).
+            let (bank, out) = track.berm_at(self.pos, seg);
+            if bank > 0.0 {
+                let v = self.velocity();
+                let (wide, len) = (v.dot(out), v.length());
+                if wide > 0.0 && len > 1.0 {
+                    let along = (v - out * wide).length() / len;
+                    let take = (1.0 - (-crate::tuning::berm_catch() * bank.sqrt() * dt).exp()) * along;
+                    let turned = v - out * wide * take;
+                    self.set_velocity(turned.normalize_or_zero() * len);
+                }
+            }
             // Tyres scrub off sideways motion, up to their grip: past it the car slides, and a
             // sliding tyre grips less, so a slide holds until the car straightens up.
             let mut limit = crate::tuning::tyre_grip() * surf_grip * self.mods.grip;
@@ -1352,7 +1367,16 @@ impl Car {
             let v_before = self.velocity();
             self.knock = shrink(self.knock, limit * dt);
             if drift {
+                let gained = self.drift_gain;
                 drifting = self.drift_step(dt, slip, power, v_before);
+                if bank > 0.0 {
+                    // Leaning a drift on a berm pays extra nitro.
+                    let extra = ((self.drift_gain - gained) * (crate::tuning::berm_nitro() - 1.0))
+                        .min((self.nitro_capacity() - self.nitro_fuel).max(0.0))
+                        .max(0.0);
+                    self.nitro_fuel += extra;
+                    self.drift_gain += extra;
+                }
             }
         }
         self.pos += self.velocity() * dt;
@@ -1446,6 +1470,13 @@ impl Car {
                 } else {
                     rise.clamp(-120.0, 0.0)
                 }
+            } else if track.berm_at(self.pos, seg).0 > 0.0
+                && !track.on_ramp(self.pos, seg)
+                && !track.on_rolling(self.pos, seg)
+                && !track.on_lump(self.pos)
+            {
+                // Running up a berm sideways is quick but it is a bank, not a ramp: never a hop.
+                0.0
             } else if track.on_ramp(self.pos, seg) {
                 // A slow car gets a little extra lift so it still clears the jump.
                 let slow = (1.0 - self.speed / self.top_speed()).clamp(0.0, 1.0);
