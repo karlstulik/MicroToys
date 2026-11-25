@@ -1575,7 +1575,7 @@ mod tests {
     use super::*;
 
     /// Berms turn up on maps, on the outside of the bend (the
-    /// road curves away from them), as mounds that crest inside the road.
+    /// road curves away from them), rising to the road's edge.
     #[test]
     fn berms_sit_on_the_outside_of_bends() {
         let _guard = rand::test_lock();
@@ -1594,15 +1594,24 @@ mod tests {
                 let bend = r.pos[(i + n - 4) % n] + r.pos[(i + 4) % n] - 2.0 * r.pos[i];
                 assert!(bend.dot(r.nrm[i] * b.signum()) <= 0.0, "seed {seed} sample {i}");
                 let (h0, ..) = r.berm_on(r.pos[i], i, 0.0);
-                let crest = r.hw[i] - road::berm_reach(r.hw[i]) * (1.0 - road::BERM_CREST);
                 let at = |s: f32| r.berm_on(r.pos[i] + r.nrm[i] * b.signum() * s, i, 0.0);
-                let (h1, up, _) = at(crest);
-                // A mound: highest inside the road, lower again where it meets the barrier.
+                let (h1, up, _) = at(r.hw[i]);
+                // The road only runs up the near side: still climbing all the way to its edge,
+                // with the crest at or behind it.
                 assert!(h0 == 0.0 && h1 > 0.0 && up > 0.8, "seed {seed} sample {i}");
-                assert!(at(r.hw[i]).1 < up, "seed {seed} sample {i}");
+                assert!(at(r.hw[i] - 12.0).1 < up, "seed {seed} sample {i}");
             }
         }
         assert!(found > 0, "no berms on 30 maps");
+        // No water, ice or mud lies on any of them.
+        for seed in 1..=30u64 {
+            rand::srand(seed);
+            let r = &Layout::random().road;
+            assert!(
+                r.puddles.iter().chain(r.mud.iter()).all(|u| r.liquid_on_berm(u).is_none()),
+                "seed {seed}"
+            );
+        }
     }
 
     /// The outer edge of every barrier keeps moving forward along the road (it never folds back

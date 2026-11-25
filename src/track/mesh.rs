@@ -33,6 +33,11 @@ pub fn depth_z(p: Vec2, h: f32) -> f32 {
 /// Add a world point to a mesh. The mesh is in screen space: x right, y up (so screen y is negated)
 /// and z is the depth used by the depth buffer.
 pub(super) fn vertex(m: &mut GMesh, v: Vec3, col: Color) -> u32 {
+    vertex_uv(m, v, vec2(v.x, v.y), col)
+}
+
+/// `vertex`, textured as the ground at `from` is.
+fn vertex_uv(m: &mut GMesh, v: Vec3, from: Vec2, col: Color) -> u32 {
     let s = project3(vec2(v.x, v.y), v.z);
     let uv = if BAKE_ON.load(Ordering::Relaxed) {
         let x0 = f32::from_bits(BAKE_X0.load(Ordering::Relaxed));
@@ -40,13 +45,13 @@ pub(super) fn vertex(m: &mut GMesh, v: Vec3, col: Color) -> u32 {
         let w = f32::from_bits(BAKE_W.load(Ordering::Relaxed)).max(1.0);
         let h = f32::from_bits(BAKE_H.load(Ordering::Relaxed)).max(1.0);
         [
-            ((v.x - x0) / w).clamp(0.0, 0.999),
-            ((v.y - y0) / h).clamp(0.0, 0.999),
+            ((from.x - x0) / w).clamp(0.0, 0.999),
+            ((from.y - y0) / h).clamp(0.0, 0.999),
         ]
     } else {
         [
-            (v.x - LAND_ORIGIN.x) / LAND_W as f32,
-            (v.y - LAND_ORIGIN.y) / LAND_H as f32,
+            (from.x - LAND_ORIGIN.x) / LAND_W as f32,
+            (from.y - LAND_ORIGIN.y) / LAND_H as f32,
         ]
     };
     m.push([s.x, -s.y, depth_z(vec2(v.x, v.y), v.z)], uv, col)
@@ -62,6 +67,15 @@ impl Builder {
         Builder {
             mesh: GMesh::default(),
         }
+    }
+
+    /// `poly`, with each corner textured as the ground at the matching point of `from` is.
+    fn poly_from(&mut self, v: &[Vec3], from: &[Vec2], col: Color) {
+        let first = self.mesh.pos.len() as u32;
+        for (&p, &t) in v.iter().zip(from) {
+            vertex_uv(&mut self.mesh, p, t, col);
+        }
+        self.mesh.fan_from(first);
     }
 
     /// A flat polygon (3 or 4 corners, in order round the edge), all one colour.
@@ -503,11 +517,14 @@ pub(super) fn build_road_meshes(
         }
     }
 
-    // Berms on the outside of some bends: the road's own surface banked up against the barrier,
-    // a few strips across so the curve of the bank catches the light. The loose earth at the top
+    // Berms on the outside of some bends: the road's own surface heaped into a mound that runs
+    // under the barrier (the land carries on down its back), a few strips across so the curve of the bank catches the light. The loose earth at the top
     // is a shade darker and redder than the packed racing surface; on tarmac it is dark grit, on snow
     // a white snowbank.
     const BERM_STRIPS: usize = 20;
+    // Strips across the part outside the road, and the widths of the barriers there.
+    const BERM_OUT: usize = 8;
+    let widths = barrier_widths(road);
     for i in 0..segs {
         let j = road.seg_end(i);
         let (bi, bj) = (road.berm[i], road.berm[j]);
@@ -522,24 +539,47 @@ pub(super) fn build_road_meshes(
             s if s.is_paved() => (0.22, 0.22, 0.20),
             _ => (0.08, 0.16, 0.24),
         };
-        let tall = BERM_H * crate::tuning::berm_height();
+        // Each corner: where it stands, how high up the mound it is, and which spot of road
+        // lends it its texture (outside the road there is only grass underneath, so the dirt
+        // inside the edge is mirrored out).
         let vert = |s: usize, k: usize, bv: f32| {
-            // From flat on the road up to the barrier, and on under it so no seam shows.
             let edge = road.hw[k];
             let strength = bv.abs().min(1.0);
             let reach = berm_taper_reach(edge, strength);
-            let off = if s > BERM_STRIPS {
-                edge + 2.0
-            } else {
+            // Where another stretch of road squeezes the barrier, the mound stops short too.
+            let width = widths[usize::from(side > 0.0)][k];
+            // Past the barrier the banked-up land is the surface (see `Road::berm_ground`).
+            let mut spill = berm_spill_at(strength).min(BARRIER + 2.0);
+            if width < BARRIER - 0.5 {
+                spill = spill.min(width);
+            }
+            let skirt = s > BERM_STRIPS + BERM_OUT;
+            let off = if s <= BERM_STRIPS {
                 edge - reach + reach * s as f32 / BERM_STRIPS as f32
+            } else if skirt {
+                edge + spill.max(2.0) + 1.0
+            } else {
+                edge + spill.max(2.0) * (s - BERM_STRIPS) as f32 / BERM_OUT as f32
             };
             let up = strength * berm_profile(off, edge, strength);
-            // (lifted a hair off the road top so the two never fight for the same pixels)
-            (at(k, side * off, 0.05 + 0.25 * up.sqrt() + tall * up), up)
+            // (lifted a hair off the road top so the two never fight for the same pixels; the
+            // last strip turns down into the ground so no gap shows under the outer end)
+            let z = if skirt {
+                -4.0
+            } else {
+                0.05 + 0.25 * up.sqrt() + road.berm_tall(k) * up
+            };
+            let from = if off > edge {
+                (edge - 3.0 - (off - edge)).max(0.0)
+            } else {
+                off
+            };
+            let uv = road.pos[k] + road.nrm[k] * side * from;
+            (at(k, side * off, z), up, uv)
         };
-        for s in 0..=BERM_STRIPS {
-            let ((a, ua), (b, ub)) = (vert(s, i, bi), vert(s + 1, i, bi));
-            let ((c, _), (d, _)) = (vert(s + 1, j, bj), vert(s, j, bj));
+        for s in 0..=BERM_STRIPS + BERM_OUT {
+            let ((a, ua, ta), (b, ub, tb)) = (vert(s, i, bi), vert(s + 1, i, bi));
+            let ((c, _, tc), (d, _, td)) = (vert(s + 1, j, bj), vert(s, j, bj));
             let q = [a, b, c, d];
             let nrm = (q[3] - q[0]).cross(q[1] - q[0]);
             // The slope's light and shade is exaggerated, or a mound seen from this high up
@@ -553,7 +593,7 @@ pub(super) fn build_road_meshes(
                 lit * (1.0 - grime.2 * loose),
                 1.0,
             );
-            textured.poly(&q, tint);
+            textured.poly_from(&q, &[ta, tb, tc, td], tint);
         }
     }
 
@@ -906,6 +946,21 @@ pub(super) fn build_terrain(
         }
     }
 
+    // The ground behind each berm rises to form the back of the mound, before anything is stood
+    // on it.
+    let mut near = vec![];
+    for vy in 0..=GROWS {
+        for vx in 0..=GCOLS {
+            let p = LAND_ORIGIN + vec2(vx as f32 * GRID, vy as f32 * GRID);
+            if in_pit_cell(p) {
+                continue;
+            }
+            if let Some(bank) = road.berm_ground(p, &mut near) {
+                hgt[vy][vx] = hgt[vy][vx].max(bank);
+            }
+        }
+    }
+
     // Decide what stands around the circuit; this levels the ground under the big things.
     let scenery = scenery::plan(ti, road, parts, &mut hgt);
 
@@ -1075,7 +1130,7 @@ pub(super) fn build_barrier_mesh(
 ) {
     let at = |i: usize, off: f32, dh: f32| {
         let p = road.pos[i] + road.nrm[i] * off;
-        vec3(p.x, p.y, road.h[i] + dh)
+        vec3(p.x, p.y, road.h[i] + road.berm_lift(i, off.signum()) + dh)
     };
     let c = |r: u8, g: u8, b: u8| Color::from_rgba(r, g, b, 255);
     let shade = |col: Color, k: f32| {
@@ -1264,7 +1319,9 @@ pub(super) fn build_barrier_mesh(
                 let pa = road.pos[i] + road.nrm[i] * f(abi, ati, ti);
                 let pb = road.pos[j] + road.nrm[j] * f(abj, atj, tj);
                 let p = pa + (pb - pa) * u;
-                vec3(p.x, p.y, road.h[i] + (road.h[j] - road.h[i]) * u + z)
+                let (li, lj) = (road.berm_lift(i, side), road.berm_lift(j, side));
+                let lift = li + (lj - li) * u;
+                vec3(p.x, p.y, road.h[i] + (road.h[j] - road.h[i]) * u + lift + z)
             };
             // Scrapes: rubber streaks, bare scuffs and paint swapped from cars that hit it.
             let dmg = we.damage.max(wf.damage);
@@ -1367,7 +1424,9 @@ fn build_fence(
         let pi = road.pos[i] + road.nrm[i] * side * a;
         let pj = road.pos[j] + road.nrm[j] * side * b;
         let p = pi + (pj - pi) * u;
-        vec3(p.x, p.y, road.h[i] + (road.h[j] - road.h[i]) * u + dh)
+        let (li, lj) = (road.berm_lift(i, side), road.berm_lift(j, side));
+        let lift = li + (lj - li) * u;
+        vec3(p.x, p.y, road.h[i] + (road.h[j] - road.h[i]) * u + lift + dh)
     };
     // The barrier's own stripes: same theme colours, same pattern along the road.
     let s = if (i / 2) % 2 == 0 {
@@ -1534,7 +1593,7 @@ fn build_corner_stacks(road: &Road, th: &Theme, plain: &mut Builder) -> Vec<(usi
             }
             placed.push((i, s));
             for t in 0..TYRES {
-                let z0 = road.h[i] + t as f32 * H;
+                let z0 = road.h[i] + road.berm_lift(i, side) + t as f32 * H;
                 let col = if (t + i) % 2 == 0 {
                     Color::from_rgba(30, 30, 33, 255)
                 } else {

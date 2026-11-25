@@ -401,24 +401,36 @@ const BERM_GENTLE: f32 = 0.045;
 const BERM_SHARP: f32 = 0.075;
 const BERM_MIN_SAMPLES: usize = 4;
 
-/// Where the berm's crest lies, as a share of the way from its inner toe to the road's edge,
-/// and how much of the crest's height is left where its back side meets the barrier.
-pub(super) const BERM_CREST: f32 = 0.65;
-pub(super) const BERM_FOOT: f32 = 0.25;
+/// The shortest back a berm has behind its crest (px), so it never ends in a cliff.
+const BERM_MIN_BACK_SLOPE: f32 = 10.0;
+
+/// How far past the road's edge the crest of a berm lies where it stands at `strength` (0..1).
+pub(super) fn berm_crest_past(strength: f32) -> f32 {
+    crate::tuning::berm_back() * strength.clamp(0.0, 1.0)
+}
+
+/// How far past the road's edge the back of a berm runs where it stands at `strength` (0..1):
+/// under the barrier and out beyond the track. Always some way behind the crest.
+pub(super) fn berm_spill_at(strength: f32) -> f32 {
+    let k = strength.clamp(0.0, 1.0);
+    (crate::tuning::berm_spill() * k).max(berm_crest_past(k) + BERM_MIN_BACK_SLOPE)
+}
 
 /// Berm height (0..1 of full) at signed distance `s` from the centre line, towards the berm's
-/// side, where the berm stands at `strength` (0..1, less towards its ends): a rounded mound of
-/// earth lying out on the road. It starts flat `berm_taper_reach` in from the road's edge
-/// `edge`, swells to a crest still inside the road and drops away down its back
-/// towards the barrier.
-/// (The height itself is for the caller to scale by `strength`.)
+/// side, where the berm stands at `strength` (0..1, less towards its ends): a mound of earth set
+/// back from the road, so the road only runs up its near side. It starts flat `berm_taper_reach`
+/// in from the road's edge `edge`, climbs all the way to the edge and on to a crest
+/// `berm_crest_past` outside it, then falls away down its back to reach the ground
+/// `berm_spill_at` outside the edge. (The height itself is for the caller to scale by
+/// `strength`.)
 pub(super) fn berm_profile(s: f32, edge: f32, strength: f32) -> f32 {
-    let reach = berm_taper_reach(edge, strength);
-    let u = ((s - (edge - reach)) / reach).clamp(0.0, 1.0);
-    if u < BERM_CREST {
-        ease(u / BERM_CREST)
+    let toe = edge - berm_taper_reach(edge, strength);
+    let crest = edge + berm_crest_past(strength);
+    if s < crest {
+        ease(((s - toe) / (crest - toe).max(0.5)).clamp(0.0, 1.0))
     } else {
-        1.0 - (1.0 - BERM_FOOT) * ease((u - BERM_CREST) / (1.0 - BERM_CREST))
+        let end = edge + berm_spill_at(strength);
+        1.0 - ease(((s - crest) / (end - crest).max(0.5)).clamp(0.0, 1.0))
     }
 }
 
@@ -717,7 +729,158 @@ impl Road {
         let q = self.pos[i] + (self.pos[j] - self.pos[i]) * t;
         let k = b.abs().min(1.0);
         let up = k * berm_profile((p - q).dot(out), self.hw_at(i, t), k);
-        (BERM_H * crate::tuning::berm_height() * up, up, out)
+        let (a, b) = (self.berm_tall(i), self.berm_tall(j));
+        ((a + (b - a) * t) * up, up, out)
+    }
+
+    /// The height of a full berm's crest at sample `i` (pixels): taller on dirt, easing over a
+    /// few samples where the surface changes so the crest never steps.
+    pub(super) fn berm_tall(&self, i: usize) -> f32 {
+        const BLEND: usize = 4;
+        let n = self.n();
+        let at = |k: usize| {
+            let j = i + n + k - BLEND;
+            // (the bench's open strip does not wrap round)
+            if self.open {
+                (j.saturating_sub(n)).min(n - 1)
+            } else {
+                j % n
+            }
+        };
+        let dirt = (0..=2 * BLEND)
+            .filter(|&k| self.surface[at(k)] == Surface::Dirt)
+            .count() as f32
+            / (2 * BLEND + 1) as f32;
+        let boost = 1.0 + (crate::tuning::berm_dirt_height() - 1.0) * dirt;
+        BERM_H * crate::tuning::berm_height() * boost
+    }
+
+    /// How high the berm lifts the barrier at sample `i` on `side` (+1 = the +normal side): the
+    /// barrier and fence stand on top of the mound that runs under them.
+    pub(super) fn berm_lift(&self, i: usize, side: f32) -> f32 {
+        let b = self.berm[i] * side;
+        if b <= 0.0 {
+            return 0.0;
+        }
+        let k = b.min(1.0);
+        let edge = self.hw[i];
+        self.berm_tall(i) * k * berm_profile(edge, edge, k)
+    }
+
+    /// How high the open ground at `p` is banked up to form the back of a berm: `None` unless
+    /// `p` lies outside the road's edge behind one. The land itself rises into the mound, so its
+    /// verge and grass run up the back with no seam. It eases off towards any other stretch of
+    /// road, which must never be buried.
+    pub(super) fn berm_ground(&self, p: Vec2, near: &mut Vec<usize>) -> Option<f32> {
+        /// How far under the berm's own surface the ground is kept, where both are drawn.
+        const UNDER: f32 = 0.7;
+        /// Distance over which the bank fades out short of another road's barrier.
+        const ROOM: f32 = 28.0;
+        let (_, i, t) = self.nearest(p);
+        let (height, _, out) = self.berm_on(p, i, t);
+        if height <= UNDER {
+            return None;
+        }
+        let j = self.seg_end(i);
+        let q = self.pos[i] + (self.pos[j] - self.pos[i]) * t;
+        if (p - q).dot(out) < self.hw_at(i, t) + 1.0 {
+            return None; // on the road itself, which has its own surface
+        }
+        let n = self.n();
+        let mut fade = 1.0f32;
+        self.buckets.near(p, HALF_MAX.max(PAVED_MAX) + BARRIER + ROOM, near);
+        for &k in near.iter() {
+            let apart = (k + n - i) % n;
+            if apart.min(n - apart) > 30 {
+                let gap = self.seg_dist(p, k).0 - self.hw[k] - BARRIER;
+                fade = fade.min((gap / ROOM).clamp(0.0, 1.0));
+            }
+        }
+        (fade > 0.0).then(|| self.lerp_h(i, t) + (height - UNDER) * ease(fade))
+    }
+
+    /// How far (px) the pool or mud patch `u` reaches up onto a berm, with the direction out of
+    /// the bend there. `None` if it is clear of every berm.
+    pub(super) fn liquid_on_berm(&self, u: &Puddle) -> Option<(f32, Vec2)> {
+        /// Share of a berm's full height below which its toe is as good as flat road.
+        const FLAT: f32 = 0.03;
+        /// The drawn outline wobbles a little outside the patch's radii.
+        const WOBBLE: f32 = 1.15;
+        const SPOKES: usize = 24;
+        let side = vec2(-u.dir.y, u.dir.x);
+        let mut worst: Option<(f32, Vec2)> = None;
+        // Points round the outline and part way in, and the middle.
+        for ring in [0.0, 0.5, 1.0] {
+            for k in 0..SPOKES {
+                let a = k as f32 * std::f32::consts::TAU / SPOKES as f32;
+                let r = ring * WOBBLE;
+                let p = u.c + u.dir * (a.cos() * u.rx * r) + side * (a.sin() * u.ry * r);
+                let (_, i, t) = self.nearest(p);
+                let (_, up, out) = self.berm_on(p, i, t);
+                if up <= FLAT {
+                    continue;
+                }
+                let q = self.pos[i] + (self.pos[self.seg_end(i)] - self.pos[i]) * t;
+                let edge = self.hw_at(i, t);
+                let k = (self.berm[i].abs()).min(1.0);
+                let depth = ((p - q).dot(out) - (edge - berm_taper_reach(edge, k))).max(1.0);
+                if worst.is_none_or(|(d, _)| depth > d) {
+                    worst = Some((depth, out));
+                }
+            }
+        }
+        worst
+    }
+
+    /// No puddle, ice or mud lies on a berm: one that reaches onto a bank is slid back towards
+    /// the inside of the bend, or taken away if the road has no room for it there. The stones on
+    /// a deep pool's bed go where their pool goes.
+    fn clear_liquid_off_berms(&mut self) {
+        let mut puddles = std::mem::take(&mut self.puddles);
+        let mut mud = std::mem::take(&mut self.mud);
+        let mut stones = std::mem::take(&mut self.stones);
+        // The bed stones of each pool (the only stones with a cap on their height).
+        let bed = |u: &Puddle, s: &Stone| s.cap.is_finite() && s.c.distance(u.c) < u.rx.max(u.ry);
+        puddles.retain_mut(|u| {
+            let old = u.c;
+            let mine: Vec<usize> = (0..stones.len()).filter(|&k| bed(u, &stones[k])).collect();
+            match self.slide_off_berm(u) {
+                true => {
+                    for k in mine {
+                        stones[k].c += u.c - old;
+                    }
+                    true
+                }
+                false => {
+                    for k in mine.into_iter().rev() {
+                        stones.remove(k);
+                    }
+                    false
+                }
+            }
+        });
+        mud.retain_mut(|u| self.slide_off_berm(u));
+        self.puddles = puddles;
+        self.mud = mud;
+        self.stones = stones;
+    }
+
+    /// Slides `u` inwards until it is clear of every berm. False if it cannot be, without
+    /// leaving the road.
+    fn slide_off_berm(&self, u: &mut Puddle) -> bool {
+        for _ in 0..4 {
+            let Some((depth, out)) = self.liquid_on_berm(u) else {
+                return true;
+            };
+            u.c -= out * (depth + 2.0);
+            let (d, i, t) = self.nearest(u.c);
+            let side = vec2(-u.dir.y, u.dir.x);
+            let across = (u.dir.dot(out) * u.rx).hypot(side.dot(out) * u.ry);
+            if d + across > self.hw_at(i, t) - 2.0 {
+                return false;
+            }
+        }
+        self.liquid_on_berm(u).is_none()
     }
 
     /// True if `p` is on a dirt lump (mud bowls are dips, not launch ramps).
@@ -2390,8 +2553,9 @@ pub(super) fn build_road(
     //    i) Berms along the outside of most bends, on any surface: earth, snow or grit thrown
     //       wide by sliding cars. The sharper the bend, the likelier it has one. Decided once per
     //       bend from its index (not the RNG, so the rest of the map is unchanged). Other things
-    //       on the road (puddles, mud, mounds, stones, road ramps, rolling stretches) share the
-    //       space and ride up over the bank; only a pit lane, jump or bridge keeps it away.
+    //       on the road (mounds, stones, road ramps, rolling stretches) share the space and ride
+    //       up over the bank; only a pit lane, jump or bridge keeps it away. Liquids are cleared
+    //       off it afterwards (`Road::clear_liquid_off_berms`).
     let berm_cap = spec.feature(spec::BERMS);
     let mut berm_n = 0;
     let berm: Vec<f32> = {
@@ -2545,6 +2709,13 @@ pub(super) fn build_road(
         stones,
     };
     road.open_edge = super::mesh::cut_corners(&road);
+    road.clear_liquid_off_berms();
+    spec::note_feature(spec::PUDDLES, road.puddles.len());
+    spec::note_feature(spec::MUD, road.mud.len());
+    spec::note_feature(
+        spec::ICE,
+        road.puddles.iter().filter(|u| u.kind == Liquid::Ice).count(),
+    );
     road
 }
 
