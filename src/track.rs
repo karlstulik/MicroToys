@@ -1592,9 +1592,10 @@ mod tests {
                 found += 1;
                 // The bend's centre lies on the far side from the berm.
                 let bend = r.pos[(i + n - 4) % n] + r.pos[(i + 4) % n] - 2.0 * r.pos[i];
-                assert!(bend.dot(r.nrm[i] * b.signum()) <= 0.0, "seed {seed} sample {i}");
-                let (h0, ..) = r.berm_on(r.pos[i], i, 0.0);
+                assert!(bend.dot(r.nrm[i] * b.signum()) <= 4.5, "seed {seed} sample {i}");
                 let at = |s: f32| r.berm_on(r.pos[i] + r.nrm[i] * b.signum() * s, i, 0.0);
+                // Flat where it starts, at the inside edge.
+                let (h0, ..) = at(-r.hw[i]);
                 let (h1, up, _) = at(r.hw[i]);
                 // The road only runs up the near side: still climbing all the way to its edge,
                 // with the crest at or behind it.

@@ -2,6 +2,10 @@ use crate::gfx::{rng as rand, Color, GMesh, BLUE, GREEN, ORANGE, RED, WHITE, YEL
 use crate::track::{draw_poly, draw_poly_shaded, Surface, Track, GRAVITY};
 use bevy::math::{vec2, vec3, Vec2, Vec3};
 
+/// How far up a berm (0..1 of its crest) a car has to be to count as riding it: the foot of
+/// the bank reaches right across the road.
+const BERM_RIDING: f32 = 0.5;
+
 pub const LAPS: u32 = 4;
 pub const WAYPOINT_RADIUS: f32 = 45.0;
 
@@ -1339,7 +1343,7 @@ impl Car {
                 let (wide, len) = (v.dot(out), v.length());
                 if wide > 0.0 && len > 1.0 {
                     let along = (v - out * wide).length() / len;
-                    let take = (1.0 - (-crate::tuning::berm_catch() * bank.sqrt() * dt).exp()) * along;
+                    let take = (1.0 - (-crate::tuning::berm_catch() * bank * bank * dt).exp()) * along;
                     let turned = v - out * wide * take;
                     self.set_velocity(turned.normalize_or_zero() * len);
                 }
@@ -1369,7 +1373,7 @@ impl Car {
             if drift {
                 let gained = self.drift_gain;
                 drifting = self.drift_step(dt, slip, power, v_before);
-                if bank > 0.0 {
+                if bank > BERM_RIDING {
                     // Leaning a drift on a berm pays extra nitro.
                     let extra = ((self.drift_gain - gained) * (crate::tuning::berm_nitro() - 1.0))
                         .min((self.nitro_capacity() - self.nitro_fuel).max(0.0))

@@ -383,9 +383,10 @@ pub(super) fn kerb_profile(s: f32, edge: f32) -> f32 {
 pub(super) const BERM_H: f32 = 4.0;
 
 /// How far in from the road's edge a berm's slope reaches on a road of half-width `edge`: the
-/// `berm_width` share of it, so at 100% the bank starts at the centre line.
+/// `berm_width` share of the whole road, so at 100% the bank starts at the inside edge.
 pub(super) fn berm_reach(edge: f32) -> f32 {
-    (edge * crate::tuning::berm_width() / 100.0).clamp(1.0, edge.max(1.0))
+    let road = 2.0 * edge;
+    (road * crate::tuning::berm_width() / 100.0).clamp(1.0, road.max(1.0))
 }
 
 /// `berm_reach` where the berm stands at `strength` (0..1): towards its ends it also narrows,
@@ -2618,13 +2619,30 @@ pub(super) fn build_road(
                 i += 1;
             }
         }
+        // On the way out of a corner, where cars drift wide, the bank carries on at full height
+        // for `berm_exit` pixels before its end begins to fade.
+        let extra = (crate::tuning::berm_exit() / STEP).round() as usize;
         // Each end fades out over `berm_fade` pixels, height (and with it width) together. The
         // fade runs on past the bend, so a long one makes a longer berm; where there is no room
         // out there, the rest of it is taken from the bend itself.
         let want = ((crate::tuning::berm_fade() / STEP).round() as usize).max(2);
         for &(start, len, out) in &runs {
             // Both ends: the bend's end sample, and the step along the road that leads away.
-            for (end, away) in [(start, n - 1), ((start + len - 1) % n, 1)] {
+            for (mut end, away) in [(start, n - 1), ((start + len - 1) % n, 1)] {
+                let mut len = len;
+                if away == 1 {
+                    // (not on into a bend the other way, where this side is the inside)
+                    for _ in 0..extra {
+                        let s = (end + 1) % n;
+                        let swings_back = bendy(s) && -turn[s].signum() != out;
+                        if side[s] != 0.0 || !fits(s) || swings_back {
+                            break;
+                        }
+                        side[s] = out;
+                        end = s;
+                        len += 1;
+                    }
+                }
                 let at = |m: usize| (end + away * m) % n;
                 let mut room = 0;
                 while room < want {

@@ -25,7 +25,7 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 ### Added
 
 - Dirt berms: most bends, and nearly every sharp corner, on every surface have a mound of earth,
-  snow or grit heaped along the outside: the road runs up its near side, and its peak and back lie under the barrier and past the track's edge, where the ground itself slopes away behind it. Puddles, ice and mud never lie on a berm. On dirt they stand much taller. A car sliding wide leans
+  snow or grit heaped along the outside: the road banks up to it all the way across, and its peak and back lie under the barrier and past the track's edge, where the ground itself slopes away behind it. Puddles, ice and mud never lie on a berm. Berms carry on a little further on the way out of a corner. On dirt they stand much taller. A car sliding wide leans
   into it and is swung along the road with its speed kept, and a drift ridden along a berm earns
   extra nitro. A tidy line never touches it. Tunable under "Dirt berms", including their height,
   how much of the road they take up and how their ends fade (`cargo tune -- berms`) and in the

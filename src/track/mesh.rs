@@ -521,7 +521,7 @@ pub(super) fn build_road_meshes(
     // under the barrier (the land carries on down its back), a few strips across so the curve of the bank catches the light. The loose earth at the top
     // is a shade darker and redder than the packed racing surface; on tarmac it is dark grit, on snow
     // a white snowbank.
-    const BERM_STRIPS: usize = 20;
+    const BERM_STRIPS: usize = 32;
     // Strips across the part outside the road, and the widths of the barriers there.
     const BERM_OUT: usize = 8;
     let widths = barrier_widths(road);

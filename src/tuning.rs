@@ -111,7 +111,8 @@ tunables! {
     runoff_width, "Run-off width", "Run-off", 1.0, 0.0, 2.5, true;
     berm_height, "Berm height", "Dirt berms", 1.8, 0.0, 6.0, true;
     berm_dirt_height, "Berm height on dirt (x)", "Dirt berms", 3.5, 1.0, 6.0, true;
-    berm_width, "Berm width (% of half the road)", "Dirt berms", 75.0, 10.0, 100.0, true;
+    berm_width, "Berm width (% of the road)", "Dirt berms", 100.0, 10.0, 100.0, true;
+    berm_exit, "Berm extra length on corner exit (px)", "Dirt berms", 64.0, 0.0, 300.0, true;
     berm_fade, "Berm fade length (px)", "Dirt berms", 96.0, 16.0, 400.0, true;
     berm_width_fade, "Berm width fade at the ends (%)", "Dirt berms", 60.0, 0.0, 100.0, true;
     berm_back, "Berm crest behind the edge (px)", "Dirt berms", 8.0, 0.0, 40.0, true;
@@ -372,12 +373,13 @@ pub fn help(name: &str) -> &'static str {
         "bump_height" => "How tall the small undulation on loose roads is (1 = usual, 0 = smooth).",
         "kerb_height" => "How tall the raised kerbs on loose-surface bends stand (1 = usual, 0 = flat).",
         "berm_height" => "How tall the crest of the mound making up a berm stands (1 = usual, 0 = flat).",
-        "berm_width" => "How far a berm reaches in from the road's edge, as a share of half the road: 100 starts the bank at the centre line.",
+        "berm_width" => "How far a berm reaches in from the road's outer edge, as a share of the whole road: 100 banks it all the way across, from the inside edge.",
         "berm_fade" => "How long each end of a berm takes to fade away (px). A longer fade runs further past the bend, making a longer berm.",
         "berm_width_fade" => "How much a berm narrows as it fades: 0 keeps its full width to the ends, 100 tapers it to a point.",
         "berm_spill" => "How far the back of a berm runs past the road's edge, under the barrier and out beyond the track (px). 0 ends it at the edge.",
         "berm_dirt_height" => "How many times taller berms stand on dirt than on other surfaces.",
         "berm_back" => "How far past the road's edge the peak of a berm sits (px). 0 puts it right on the edge, so the road only ever runs up its near side.",
+        "berm_exit" => "How much further a berm carries on at full height past the way out of its corner, before it fades (px). Not shown on the bench strip, which has no corners.",
         "berm_catch" => "How quickly a berm turns a car's outward slide along the road (per second, at the top of the bank). The speed is kept, not scrubbed off.",
         "berm_nitro" => "Nitro earned by a drift is multiplied by this while the car rides a berm.",
         "gen_berm_chance" => "Chance, in percent, that a gentle bend gets a berm on the outside. Bends in between get a chance in between.",
