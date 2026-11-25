@@ -1,9 +1,10 @@
 //! What each screen shows, as a list of `Hud` items.
 
+use super::widgets::*;
 use super::*;
 use crate::car::*;
 use crate::career::CUPS;
-use crate::game::{Game, Mode, Page, State};
+use crate::game::{Game, Mode, Page, Purchase, State};
 use crate::gfx::{Color, LIGHTGRAY, WHITE, YELLOW};
 use crate::track::{UI_H, UI_W};
 
@@ -176,17 +177,8 @@ impl Game {
         } else if !self.dash_msg.is_empty() {
             lines.extend(wrap(&self.dash_msg, 42).into_iter().map(|l| (l, 18.0, YELLOW)));
         }
-        out.push(Hud::Rect {
-            x: (UI_W - PREVIEW.1) / 2.0,
-            y: PREVIEW.0,
-            w: PREVIEW.1,
-            h: PREVIEW.2,
-            fill: Color::new(0.06, 0.07, 0.10, 0.92),
-            border: Some((Color::new(0.3, 0.32, 0.4, 1.0), 3.0)),
-            radius: 14.0,
-            align: 0,
-            lines,
-        });
+        let rect = ((UI_W - PREVIEW.1) / 2.0, PREVIEW.0, PREVIEW.1, PREVIEW.2);
+        out.push(panel(rect, GARAGE_EDGE, 0, lines));
     }
 
     /// Whether `car` is driven by a person on this machine (split screen has two).
@@ -621,7 +613,6 @@ impl Game {
             self.state,
             State::Results
                 | State::Shop
-                | State::Garage
                 | State::SplitSelect
                 | State::CupSelect
                 | State::CupResults
@@ -901,32 +892,6 @@ impl Game {
                     y: CUP_BTN_Y + NEXT_BTN.2 + 34.0,
                     size: 20.0,
                     col: MUTED,
-                });
-            }
-            State::Garage => {
-                out.push(Hud::Preview {
-                    y: PREVIEW.0,
-                    w: PREVIEW.1,
-                    h: PREVIEW.2,
-                    caption: None,
-                });
-                let (x, top) = GARAGE_PANEL;
-                let sel = Some(self.garage_sel);
-                livery_panel(
-                    &mut out,
-                    x,
-                    top,
-                    "CHOOSE YOUR CAR",
-                    self.car_colors()[0],
-                    &self.livery,
-                    sel,
-                    ("CONTINUE", Color::new(0.1, 0.65, 0.25, 1.0)),
-                );
-                out.push(Hud::CenterAt {
-                    s: "Up/Down: choose   Left/Right or click: change   Enter: continue".into(),
-                    y: top + LIVERY_PANEL.1 * (LIVERY_ROWS + 1) as f32 + 40.0,
-                    size: 22.0,
-                    col: LIGHTGRAY,
                 });
             }
             State::SplitSelect => self.split_select_hud(&mut out),
@@ -1697,46 +1662,8 @@ fn event_color(e: &crate::career::Event) -> Color {
 }
 
 /// A colour scaled towards black.
-fn shade(c: Color, k: f32) -> Color {
+pub(super) fn shade(c: Color, k: f32) -> Color {
     Color::new(c.r * k, c.g * k, c.b * k, 1.0)
-}
-
-/// A box with no text.
-fn boxed(
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    fill: Color,
-    border: Option<(Color, f32)>,
-    radius: f32,
-) -> Hud {
-    Hud::Rect {
-        x,
-        y,
-        w,
-        h,
-        fill,
-        border,
-        radius,
-        align: 0,
-        lines: vec![],
-    }
-}
-
-/// Text with no box behind it, in a `w` x `h` cell whose top-left corner is `x`,`y`.
-fn label(x: f32, y: f32, w: f32, h: f32, align: i32, s: &str, size: f32, col: Color) -> Hud {
-    Hud::Rect {
-        x,
-        y,
-        w,
-        h,
-        fill: Color::new(0.0, 0.0, 0.0, 0.0),
-        border: None,
-        radius: 0.0,
-        align,
-        lines: vec![(s.to_string(), size, col)],
-    }
 }
 
 /// A small picture of part slot `slot` in a square of side `sz` at `x`,`y`, built from rounded
@@ -1845,6 +1772,47 @@ fn wrap(s: &str, n: usize) -> Vec<String> {
 }
 
 impl Game {
+    /// The dialog asking whether to buy `item`, over the shaded shop; `yes` is whether Buy is the
+    /// highlighted button.
+    fn buy_dialog_hud(&self, out: &mut Vec<Hud>, item: Purchase, yes: bool) {
+        let (x, y, w, h) = BUY_DLG;
+        let accent = Color::new(0.45, 0.8, 1.0, 1.0);
+        let shade_all = Color::new(0.0, 0.0, 0.0, 0.7);
+        out.push(boxed(-2000.0, 0.0, UI_W + 4000.0, UI_H, shade_all, None, 0.0));
+        let panel = Color::new(0.05, 0.06, 0.10, 1.0);
+        out.push(boxed(x, y, w, h, panel, Some((accent, 4.0)), 18.0));
+        let (title, price, cost) = match item {
+            Purchase::Car(kind) => {
+                let price = CAR_PRICES[kind];
+                (format!("Buy the {}?", KIND_NAMES[kind]), price, format!("It costs ${price}"))
+            }
+            Purchase::Part(slot, option) => {
+                let price = self.part_price(slot, option);
+                let title = format!("Buy {}?", PARTS[slot][option].name);
+                (title, price, format!("{} upgrade: ${price}", SLOT_NAMES[slot]))
+            }
+        };
+        out.push(label(x, y + 24.0, w, 40.0, 0, &title, 30.0, accent));
+        out.push(label(x, y + 74.0, w, 28.0, 0, &cost, 22.0, YELLOW));
+        let left = format!("Cash after buying: ${}", self.money.saturating_sub(price));
+        out.push(label(x, y + 106.0, w, 28.0, 0, &left, 18.0, LIGHTGRAY));
+        let (bw, bh, by, dx) = BUY_BTN;
+        for (off, text, col, selected) in [
+            (-dx, "BUY", Color::new(0.1, 0.65, 0.25, 1.0), yes),
+            (dx, "CANCEL", Color::new(0.45, 0.45, 0.55, 1.0), !yes),
+        ] {
+            out.push(Hud::Button {
+                dx: off,
+                y: by,
+                w: bw,
+                h: bh,
+                label: text.into(),
+                col,
+                selected,
+            });
+        }
+    }
+
     /// The shop: the car on its turntable between a bar chart of its stats and a description of
     /// what the cursor is on, a carousel of categories with the options (or the
     /// tuning sliders) of the chosen one below it, and the Race button.
@@ -1877,8 +1845,7 @@ impl Game {
         }
         let green = Color::new(0.45, 0.95, 0.5, 1.0);
         let red = Color::new(0.95, 0.4, 0.35, 1.0);
-        let grey = Color::new(0.3, 0.32, 0.4, 1.0);
-        let panel = Color::new(0.07, 0.08, 0.12, 0.96);
+        let grey = GARAGE_EDGE;
         let sel = self.shop_sel;
 
         // The car, with a caption naming the part just fitted.
@@ -1907,7 +1874,7 @@ impl Game {
 
         // Stat bars: what the car is like now, and how the part under the cursor would change it.
         let kind = self.livery.kind;
-        let (now, next) = if self.shop_tab == 2 && self.mode == Mode::Career {
+        let (now, next) = if self.shop_tab == 2 {
             // Browsing cars: the design under the cursor (the car you own, or a stock one) beside
             // the one you drive.
             let k = self.shop_car;
@@ -1920,15 +1887,7 @@ impl Game {
             (self.tune.mods_for(kind).stats(), self.preview_tune().mods_for(kind).stats())
         };
         let (bx, bw) = (136.0, 124.0);
-        out.push(boxed(
-            12.0,
-            PREVIEW.0,
-            260.0,
-            PREVIEW.2,
-            panel,
-            Some((grey, 2.0)),
-            12.0,
-        ));
+        out.push(panel((12.0, PREVIEW.0, 260.0, PREVIEW.2), grey, 0, vec![]));
         for (i, name) in STAT_NAMES.iter().enumerate() {
             let y = PREVIEW.0 + 6.0 + 24.0 * i as f32;
             out.push(label(22.0, y - 3.0, 108.0, 24.0, -1, name, 15.0, LIGHTGRAY));
@@ -2014,51 +1973,34 @@ impl Game {
                 LIGHTGRAY,
             ));
         }
-        out.push(Hud::Rect {
-            x: UI_W - 12.0 - 244.0,
-            y: PREVIEW.0,
-            w: 244.0,
-            h: PREVIEW.2,
-            fill: panel,
-            border: Some((shade(accent, 0.8), 2.0)),
-            radius: 12.0,
-            align: -1,
-            lines,
-        });
+        let info = (UI_W - 12.0 - 244.0, PREVIEW.0, 244.0, PREVIEW.2);
+        out.push(panel(info, shade(accent, 0.8), -1, lines));
 
         // The parent selector: Upgrades (carousel and options) or Tuning (dials), over one card
         // that holds the chosen tab's content.
         let orange = Color::new(1.0, 0.65, 0.2, 1.0);
         let ups = self.shop_tab == 0;
         let tab_cols = [YELLOW, orange, Color::new(0.45, 0.8, 1.0, 1.0), Color::new(1.0, 0.5, 0.75, 1.0)];
-        let ntabs = tab_count();
         // (On the car carousel the tabs show once the car in the middle is one you own.)
-        let tabs_shown = self.shop_tab != 2 || self.owns_design(self.shop_car);
+        let tabs_shown = self.shop_tab != 2 || self.carousel_has_tabs();
         for (slot, t) in SHOWN_TABS.into_iter().enumerate().filter(|_| tabs_shown) {
-            let (x, y, w, h) = tab_rect(slot, ntabs);
+            let (x, y, w, h) = tab_rect(slot);
             let col = tab_cols[t];
             let on = t == self.shop_tab;
-            let border = if on && self.shop_row == 0 {
-                (WHITE, 4.0)
-            } else if on {
-                (shade(col, 0.9), 3.0)
-            } else {
-                (grey, 2.0)
-            };
-            out.push(Hud::Rect {
-                x,
-                y,
-                w,
-                h,
-                fill: if on { shade(col, 0.28) } else { panel },
-                border: Some(border),
-                radius: 12.0,
-                align: 0,
-                lines: vec![(TABS[t].to_string(), 24.0, if on { col } else { shade(col, 0.55) })],
-            });
+            let text = if on { col } else { shade(col, 0.55) };
+            out.push(card(
+                (x, y, w, h),
+                col,
+                CardLook::of(on && self.shop_row == 0, on),
+                if on { shade(col, 0.28) } else { GARAGE_FILL },
+                0,
+                vec![(TABS[t].to_string(), 24.0, text)],
+            ));
             let ic = if on { col } else { shade(col, 0.55) };
             if t == 0 {
                 slot_icon(out, 0, x + 16.0, y + (h - 32.0) / 2.0, 32.0, ic);
+            } else if t == 2 {
+                slot_icon(out, 4, x + 16.0, y + (h - 32.0) / 2.0, 32.0, ic);
             } else if t == 3 {
                 slot_icon(out, 3, x + 16.0, y + (h - 32.0) / 2.0, 32.0, ic);
             } else {
@@ -2092,35 +2034,22 @@ impl Game {
             } else {
                 vec![(SLOT_NAMES[c].to_string(), 22.0, shade(col, 0.6))]
             };
-            let border = if mid && self.shop_row == 1 {
-                (WHITE, 4.0)
-            } else if mid {
-                (shade(col, 0.9), 3.0)
-            } else {
-                (grey, 2.0)
-            };
-            out.push(Hud::Rect {
-                x,
-                y,
-                w,
-                h,
-                fill: if mid { shade(col, 0.2) } else { panel },
-                border: Some(border),
-                radius: 14.0,
-                align: if mid { 0 } else { 1 },
+            out.push(card(
+                (x, y, w, h),
+                col,
+                CardLook::of(mid && self.shop_row == 1, mid),
+                if mid { shade(col, 0.2) } else { GARAGE_FILL },
+                if mid { 0 } else { 1 },
                 lines,
-            });
+            ));
             if mid {
                 slot_icon(out, c, x + 18.0, y + (h - 52.0) / 2.0, 52.0, col);
             } else {
                 slot_icon(out, c, x + 14.0, y + (h - 38.0) / 2.0, 38.0, shade(col, 0.6));
             }
         }
-        for c in (0..CATS).filter(|_| ups) {
-            let (d, gap) = (10.0, 22.0);
-            let x = (UI_W - gap * (CATS - 1) as f32) / 2.0 + gap * c as f32 - d / 2.0;
-            let col = if c == cat { SLOT_COLORS[c] } else { grey };
-            out.push(boxed(x, DOTS_Y, d, d, col, None, d / 2.0));
+        if ups {
+            carousel_nav(out, 0, self.mouse, (cat, CATS, SLOT_COLORS[cat]), DOTS_Y);
         }
 
         if ups {
@@ -2138,13 +2067,6 @@ impl Game {
                     Color::new(0.15, 0.16, 0.21, 1.0)
                 } else {
                     Color::new(0.09, 0.10, 0.13, 1.0)
-                };
-                let border = if cursor {
-                    (WHITE, 4.0)
-                } else if fitted {
-                    (col, 3.0)
-                } else {
-                    (grey, 2.0)
                 };
                 let (status, scol) = if fitted {
                     ("INSTALLED".to_string(), green)
@@ -2169,17 +2091,14 @@ impl Game {
                 for l in wrap(part.hint, 34) {
                     lines.push((l, 15.0, LIGHTGRAY));
                 }
-                out.push(Hud::Rect {
-                    x: c.x,
-                    y: c.y,
-                    w: OPTION_CARD.0,
-                    h: CONTENT_H,
+                out.push(card(
+                    (c.x, c.y, OPTION_CARD.0, CONTENT_H),
+                    col,
+                    CardLook::of(cursor, fitted),
                     fill,
-                    border: Some(border),
-                    radius: 14.0,
-                    align: 0,
+                    0,
                     lines,
-                });
+                ));
                 slot_icon(out, cat, c.x + (OPTION_CARD.0 - 54.0) / 2.0, c.y + 14.0, 54.0, col);
                 // Tier pips: how far up the range this option is.
                 for k in 0..OPTIONS {
@@ -2207,24 +2126,14 @@ impl Game {
                 let k = (sel_kind as i32 + off).rem_euclid(KINDS as i32) as usize;
                 let mid = off == 0;
                 let have = self.owns_design(k);
-                let border = if mid && self.shop_row == 6 {
-                    (WHITE, 4.0)
-                } else if mid {
-                    (shade(car_col, 0.9), 3.0)
-                } else {
-                    (grey, 2.0)
-                };
-                out.push(Hud::Rect {
-                    x,
-                    y,
-                    w,
-                    h,
-                    fill: if mid { shade(car_col, 0.2) } else { panel },
-                    border: Some(border),
-                    radius: 14.0,
-                    align: 0,
-                    lines: vec![],
-                });
+                out.push(card(
+                    (x, y, w, h),
+                    car_col,
+                    CardLook::of(mid && self.shop_row == 6, mid),
+                    if mid { shade(car_col, 0.2) } else { GARAGE_FILL },
+                    0,
+                    vec![],
+                ));
                 // This card's third of the showroom picture, cropped to the card's shape.
                 let slice_w = tw / 3.0;
                 let slice_h = slice_w / CAR_PIC_ASPECT;
@@ -2250,18 +2159,20 @@ impl Game {
                 } else {
                     vec![(KIND_NAMES[k].to_string(), 18.0, shade(car_col, 0.7)), (sub.0, 14.0, sub.1)]
                 };
+                let clear = Color::new(0.0, 0.0, 0.0, 0.0);
                 out.push(Hud::Rect {
                     x: x + 4.0,
                     y: y + 4.0 + pic,
                     w: w - 8.0,
                     h: strip,
-                    fill: Color::new(0.0, 0.0, 0.0, 0.0),
+                    fill: clear,
                     border: None,
                     radius: 0.0,
                     align: 0,
                     lines,
                 });
             }
+            carousel_nav(out, 2, self.mouse, (sel_kind, KINDS, car_col), CAR_DOTS_Y);
         }
         if self.shop_tab == 3 {
             // The car's colours and decals, one row each.
@@ -2269,18 +2180,7 @@ impl Game {
             for r in 0..PAINT_ROWS {
                 let y = dial_y(r);
                 let here = self.shop_row == 7 && self.shop_paint == r;
-                if here {
-                    out.push(boxed(
-                        16.0,
-                        y - 2.0,
-                        UI_W - 32.0,
-                        DIAL_Y.2 + 4.0,
-                        Color::new(1.0, 1.0, 1.0, 0.07),
-                        Some((WHITE, 2.0)),
-                        10.0,
-                    ));
-                }
-                out.push(label(28.0, y, 200.0, DIAL_Y.2, -1, PAINT_LABELS[r], 22.0, if here { WHITE } else { LIGHTGRAY }));
+                setting_row(out, r, PAINT_LABELS[r], here);
                 let value = a[r + 1] as usize;
                 if matches!(r, 0 | 2 | 4) {
                     for (j, (_, c)) in PAINTS.iter().enumerate() {
@@ -2292,18 +2192,8 @@ impl Game {
                     }
                 } else {
                     let name = if r == 1 { STRIPES[value].0 } else { LOGOS[value] };
-                    let arrow = Color::new(0.25, 0.3, 0.5, 1.0);
-                    out.push(Hud::Rect {
-                        x: PAINT_X.0,
-                        y,
-                        w: 36.0,
-                        h: DIAL_Y.2,
-                        fill: arrow,
-                        border: None,
-                        radius: 8.0,
-                        align: 0,
-                        lines: vec![("<".to_string(), 24.0, WHITE)],
-                    });
+                    let side = DIAL_Y.2;
+                    out.push(arrow_button((PAINT_X.0, y, side, side), -1, self.mouse));
                     out.push(Hud::Rect {
                         x: PAINT_X.0 + 44.0,
                         y,
@@ -2315,17 +2205,7 @@ impl Game {
                         align: 0,
                         lines: vec![(name.to_string(), 22.0, WHITE)],
                     });
-                    out.push(Hud::Rect {
-                        x: PAINT_X.0 + 272.0,
-                        y,
-                        w: 36.0,
-                        h: DIAL_Y.2,
-                        fill: arrow,
-                        border: None,
-                        radius: 8.0,
-                        align: 0,
-                        lines: vec![(">".to_string(), 24.0, WHITE)],
-                    });
+                    out.push(arrow_button((PAINT_X.0 + 272.0, y, side, side), 1, self.mouse));
                 }
             }
         }
@@ -2335,29 +2215,9 @@ impl Game {
                 let y = dial_y(d);
                 let here = self.shop_row == 3 && self.shop_dial == d;
                 let v = self.tune.dial[d];
-                if here {
-                    out.push(boxed(
-                        16.0,
-                        y - 2.0,
-                        UI_W - 32.0,
-                        DIAL_Y.2 + 4.0,
-                        Color::new(1.0, 1.0, 1.0, 0.07),
-                        Some((WHITE, 2.0)),
-                        10.0,
-                    ));
-                }
+                setting_row(out, d, DIAL_NAMES[d], here);
                 let (lo, hi) = DIAL_ENDS[d];
                 let ty = y + (DIAL_Y.2 - 8.0) / 2.0;
-                out.push(label(
-                    28.0,
-                    y,
-                    190.0,
-                    DIAL_Y.2,
-                    -1,
-                    DIAL_NAMES[d],
-                    22.0,
-                    if here { WHITE } else { LIGHTGRAY },
-                ));
                 out.push(label(
                     DIAL_X.0 - 156.0,
                     y,
@@ -2438,8 +2298,8 @@ impl Game {
             y: RACE_BTN_Y,
             w: RACE_BTN.0,
             h: RACE_BTN.1,
-            label: if self.shop_garage { "DONE" } else { "START RACE" }.into(),
-            col: Color::new(0.1, 0.65, 0.25, 1.0),
+            label: if self.shop_garage { "BACK" } else { "START RACE" }.into(),
+            col: if self.shop_garage { BTN_BACK } else { Color::new(0.1, 0.65, 0.25, 1.0) },
             selected: sel == TUNE_ROWS,
         });
         if self.shop_can_go_back() {
@@ -2466,6 +2326,9 @@ impl Game {
         ));
         if self.mode == Mode::Career && !self.shop_garage {
             self.rivals_strip(out);
+        }
+        if let Some((item, yes)) = self.buy_ask {
+            self.buy_dialog_hud(out, item, yes);
         }
     }
 }

@@ -60,12 +60,13 @@ pub fn showroom(
 ) {
     let in_shop = matches!(game.state, State::Shop) && game.menu.is_none();
     // The Cars tab shows the design under the cursor on a turntable instead of the test drive.
-    let cars_tab = in_shop && game.mode == Mode::Career && game.shop_tab == 2;
+    let cars_tab =
+        in_shop && matches!(game.mode, Mode::Career | Mode::Quick) && game.shop_tab == 2;
     let shop = in_shop && !cars_tab;
     let open = in_shop
         || (matches!(
             game.state,
-            State::Garage | State::SplitSelect | State::Lobby
+            State::SplitSelect | State::Lobby
         ) && game.menu.is_none());
     // Online lobby with more than two cars: zoom out so the stands can be spaced further apart.
     let zoom = if cars_tab {

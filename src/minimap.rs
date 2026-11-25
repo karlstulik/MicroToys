@@ -126,6 +126,11 @@ pub fn minimap(
         let Some(car) = game.cars.get(dot.0) else {
             continue;
         };
+        if game.choosing_car() {
+            node.width = Val::Px(0.0);
+            node.height = Val::Px(0.0);
+            continue;
+        }
         let r = if car.is_player { 7.0 } else { 5.5 };
         let p = (car.pos - MINI_LO) * scale;
         node.left = Val::Px(p.x - r);

@@ -24,6 +24,20 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 - A career cup now keeps the same three rivals for all its races (they are drawn once, before the
   first race), so every race of a cup is against the same tier. A garage visit during a race no
   longer swaps the rivals either.
+- Quick play opens the same garage as a career: a carousel of every car (all free), each with its
+  own free upgrades, tuning and paint; Back returns to the carousel to switch cars, also from the
+  Tab garage during a race. The old "Choose your car" screen is gone. While you browse the
+  carousel the cars spin on turntables and none drives on the track until you pick one.
+- The car carousel has left and right arrow buttons, and buying a car or an upgrade asks for
+  confirmation first.
+- The garage has a Cars tab beside Upgrades, Tuning and Paint, to get to the car carousel
+  and buy or switch cars.
+- The garage tabs share one look: the same panels, cards and arrow buttons, with arrows and
+  dots on both the car and part carousels. The tab buttons stay put while you browse cars.
+- The shop before a career race, between the races of a cup too, has the same Cars tab as the
+  garage, so you can buy or switch cars during a tournament.
+- In a career, the garage has a Back button on every tab that returns to the career screen (it
+  replaces Done).
 
 ### Added
 
@@ -77,6 +91,7 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ### Fixed
 
+- Starting a quick race no longer overwrites the career save.
 - Trees, rocks, bushes, grass and boulders no longer spawn on the road, kerb or barrier.
 - Raised kerbs follow the road's own edge, so they lie on the road just inside the barrier
   where it narrows (they used to end up behind the barrier).
