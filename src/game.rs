@@ -1148,13 +1148,16 @@ impl Game {
         career::tier_of_rank(stronger, self.drivers.list.len() + 1)
     }
 
-    /// Draw the rivals of the coming race from the tier the running event sets for it.
+    /// Draw the rivals of the coming race from the tier the running event sets for it. A cup
+    /// draws them once, before its first race, and keeps the same three drivers to the end.
     fn set_race_field(&mut self) {
         let Some(e) = self.career.events.iter().find(|e| e.started).copied() else {
             return;
         };
-        let k = if e.cup.is_some() { self.career.race } else { 0 };
-        let window = career::tier_window(e.race_tier(k));
+        if e.cup.is_some() && self.career.race > 0 {
+            return;
+        }
+        let window = career::tier_window(e.race_tier(0));
         let me = self.player_strength();
         self.career.field = self.drivers.pick_field(window, Some(me)).map(|d| d as u32);
     }
@@ -2115,7 +2118,8 @@ impl Game {
         if new_track {
             self.saved_race = None;
         }
-        if self.mode == Mode::Career {
+        // (A garage visit mid-race keeps the rivals already on the grid.)
+        if self.mode == Mode::Career && new_track {
             self.set_race_field();
         }
         self.state = State::Shop;

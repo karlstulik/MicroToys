@@ -298,14 +298,14 @@ impl Event {
         }
     }
 
-    /// The tier of the rivals in race `k` of the event (0-based); each race can differ.
-    pub fn race_tier(&self, k: u32) -> usize {
-        let k = if self.cup.is_some() { k } else { 0 };
+    /// The tier of the rivals in race `k` of the event (0-based). A cup keeps the same three
+    /// drivers for all its races, so every race of an event has the same tier.
+    pub fn race_tier(&self, _k: u32) -> usize {
         let (lo, hi) = self.entry();
-        // Rivals are never far from the entry class, and the later races of a cup lean harder.
+        // Rivals are never far from the entry class, and the harder cups lean harder.
         let spread = (hi - lo + 1).max(2);
         let bias = self.cup.map_or(0, |c| c / 2);
-        (lo + self.mix(k as u64) as usize % spread + bias).min(3)
+        (lo + self.mix(0) as usize % spread + bias).min(3)
     }
 
     /// Cash for finishing race `k` (0-based) in `place` (1-based).

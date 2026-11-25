@@ -21,6 +21,9 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 - The "Brake bias" tuning dial is now "Brake strength" (Weak to Strong): strong brakes slow the car
   harder (AI drivers brake later too) at a small cost in acceleration. Drift looseness now comes
   from the differential, tyre pressure, downforce and steering dials.
+- A career cup now keeps the same three rivals for all its races (they are drawn once, before the
+  first race), so every race of a cup is against the same tier. A garage visit during a race no
+  longer swaps the rivals either.
 
 ### Added
 
