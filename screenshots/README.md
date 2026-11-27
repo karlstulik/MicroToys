@@ -2,6 +2,12 @@
 
 Reference images grouped by artifact type. Keep this list in sync whenever a screenshot is added, renamed or removed. "missing" means no image exists yet.
 
+## Showcase
+
+| Type | Image |
+| --- | --- |
+| Animated gameplay showcase (960x400, top of the main README) | [showcase.webp](showcase.webp) |
+
 ## Road hazards & terrain features
 
 | Type | Image |
