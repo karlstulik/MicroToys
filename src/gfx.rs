@@ -4,9 +4,10 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::Mesh;
+use std::sync::LazyLock;
 
 /// Plain sRGB colour with components in 0..=1.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
     pub r: f32,
     pub g: f32,
@@ -35,14 +36,33 @@ impl Color {
 
     /// Vertex colours are linear in Bevy; ours are sRGB, so convert to keep the look unchanged.
     fn linear(self) -> [f32; 4] {
+        // This runs for every vertex of every frame, where `powf` is far too slow for older
+        // computers, so it reads a table and blends between the two nearest entries.
+        static TABLE: LazyLock<[f32; LINEAR_STEPS + 2]> =
+            LazyLock::new(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / LINEAR_STEPS as f32)));
+        let table = &*TABLE;
         let f = |c: f32| {
-            if c <= 0.04045 {
-                c / 12.92
+            if (0.0..=1.0).contains(&c) {
+                let x = c * LINEAR_STEPS as f32;
+                let i = x as usize;
+                table[i] + (table[i + 1] - table[i]) * (x - i as f32)
             } else {
-                ((c + 0.055) / 1.055).powf(2.4)
+                srgb_to_linear(c)
             }
         };
         [f(self.r), f(self.g), f(self.b), self.a]
+    }
+}
+
+/// Entries per unit of colour in `Color::linear`'s table.
+const LINEAR_STEPS: usize = 1024;
+
+/// The exact sRGB to linear curve.
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
     }
 }
 

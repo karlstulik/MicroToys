@@ -168,6 +168,10 @@ pub struct Fx {
     marks: VecDeque<Mark>,
     /// Tracks already on the road when the race starts (they never fade or get recycled).
     old: Vec<Mark>,
+    /// Counts the times `old` was replaced, and the times cars wore it, so the scene redraws
+    /// its mesh only then (see `old_revision`).
+    old_laid: u32,
+    old_worn: u32,
     /// Material piled around each car on soft ground, rebuilt every update.
     ploughs: Vec<Plough>,
     /// Running time, to animate the lumps.
@@ -383,6 +387,8 @@ impl Fx {
             puffs: vec![],
             marks: VecDeque::new(),
             old: vec![],
+            old_laid: 0,
+            old_worn: 0,
             ploughs: vec![],
             clock: 0.0,
             drops: vec![],
@@ -405,6 +411,7 @@ impl Fx {
     /// each present for part of the lap). More laps wear the road further, up to the maximum.
     pub fn lay_old_tracks(&mut self, track: &Track, laps: usize) {
         self.old.clear();
+        self.old_laid = self.old_laid.wrapping_add(1);
         if laps == 0 {
             return;
         }
@@ -501,6 +508,7 @@ impl Fx {
         self.puffs.clear();
         self.marks.clear();
         self.old.clear();
+        self.old_laid = self.old_laid.wrapping_add(1);
         self.ploughs.clear();
         self.drops.clear();
         self.ripples.clear();
@@ -649,6 +657,7 @@ impl Fx {
                     let mid = (m.a + m.b) * 0.5;
                     if (mid - c.pos).length_squared() < WEAR_REACH * WEAR_REACH {
                         m.wear -= rub;
+                        self.old_worn = self.old_worn.wrapping_add(1);
                     }
                 }
             }
@@ -1596,6 +1605,19 @@ impl Fx {
         }
     }
 
+    /// Changes whenever the pre-race tracks do: (times replaced, times worn).
+    pub fn old_revision(&self) -> (u32, u32) {
+        (self.old_laid, self.old_worn)
+    }
+
+    /// The tracks from before the race. There are thousands and they change little, so they are
+    /// drawn into a mesh of their own, only when `old_revision` changes.
+    pub fn draw_old_marks(&self, out: &mut GMesh) {
+        for m in &self.old {
+            draw_mark(out, m, m.wear.clamp(0.0, 1.0));
+        }
+    }
+
     /// Tracks are drawn flat on the road before the cars, dust as round puffs after them. Both are
     /// called while the scene's depth buffer is on.
     pub fn draw_marks(&self, out: &mut GMesh) {
@@ -1632,70 +1654,8 @@ impl Fx {
             let t = ((cap - newer) / fade_n).clamp(0.0, 1.0);
             (m, t * t * (3.0 - 2.0 * t)) // smoothstep: eases out instead of a sudden cut-off
         });
-        for (m, edge) in self.old.iter().map(|m| (m, m.wear.clamp(0.0, 1.0))).chain(recent) {
-            if edge < 0.02 {
-                continue; // invisible: skip the geometry
-            }
-            let d = m.b - m.a;
-            let dir = d.normalize_or_zero();
-            let nrm = vec2(-dir.y, dir.x);
-            let fade = (m.life / MARK_FADE).min(1.0) * edge;
-            let col = Color::new(m.col.r, m.col.g, m.col.b, m.col.a * fade);
-            if m.soft < 0.05 {
-                // Hard ground: a thin, crisp line.
-                let n = nrm * m.width;
-                draw_poly(
-                    out,
-                    &[
-                        vec3(m.a.x - n.x, m.a.y - n.y, m.za),
-                        vec3(m.a.x + n.x, m.a.y + n.y, m.za),
-                        vec3(m.b.x + n.x, m.b.y + n.y, m.zb),
-                        vec3(m.b.x - n.x, m.b.y - n.y, m.zb),
-                    ],
-                    col,
-                );
-                continue;
-            }
-            // Soft ground: the tyre presses a trench and shoves the material up into a ridge along
-            // each side. One cross-section across the track, (across, height, tint, alpha, ridge
-            // material?): feathered clear at the outer feet, a lit and a shadowed wall either side
-            // of a dark floor, so the rut reads as moulded ground, wider and denser the softer it is.
-            let half = 1.3 + 3.2 * m.soft;
-            let lit = nrm.dot(SUN_XY);
-            let b = 1.8 * m.soft;
-            let ridge_a = 0.55 + 0.35 * m.soft;
-            let prof: [(f32, f32, f32, f32, bool); 8] = [
-                (-2.0, 0.0, 1.0 - 0.3 * lit, 0.0, true),
-                (-1.45, b, 1.05, ridge_a, true),
-                (-1.0, 0.0, 0.85 + 0.4 * lit, 0.9, true),
-                (-0.55, -0.0, 0.7, 1.0, false),
-                (0.55, 0.0, 0.7, 1.0, false),
-                (1.0, 0.0, 0.85 - 0.4 * lit, 0.9, true),
-                (1.45, b, 1.05, ridge_a, true),
-                (2.0, 0.0, 1.0 + 0.3 * lit, 0.0, true),
-            ];
-            let pts: Vec<(Vec3, Vec3, Color)> = prof
-                .iter()
-                .map(|&(sx, dz, tint, al, ridge)| {
-                    let base = if ridge { m.heap } else { col };
-                    let c = Color::new(
-                        (base.r * tint).min(1.0),
-                        (base.g * tint).min(1.0),
-                        (base.b * tint).min(1.0),
-                        (col.a * al.max(0.0)).clamp(0.0, 1.0),
-                    );
-                    let o = nrm * (half * sx);
-                    (
-                        vec3(m.a.x + o.x, m.a.y + o.y, m.za + dz + 0.05),
-                        vec3(m.b.x + o.x, m.b.y + o.y, m.zb + dz + 0.05),
-                        c,
-                    )
-                })
-                .collect();
-            for k in 0..pts.len() - 1 {
-                let (p, q) = (&pts[k], &pts[k + 1]);
-                draw_poly_shaded(out, &[p.0, q.0, q.1, p.1], &[p.2, q.2, q.2, p.2]);
-            }
+        for (m, edge) in recent {
+            draw_mark(out, m, edge);
         }
 
         // Puddles stirred up by passing cars: a brown cloud over the water that fades as it settles.
@@ -1937,5 +1897,70 @@ impl Fx {
                 .collect();
             draw_poly(out, &hi, lit(1.35, alpha * 0.45));
         }
+    }
+}
+
+/// One segment of tyre track, `edge` 0..1 being how much of it is left.
+fn draw_mark(out: &mut GMesh, m: &Mark, edge: f32) {
+    if edge < 0.02 {
+        return; // invisible: skip the geometry
+    }
+    let d = m.b - m.a;
+    let dir = d.normalize_or_zero();
+    let nrm = vec2(-dir.y, dir.x);
+    let fade = (m.life / MARK_FADE).min(1.0) * edge;
+    let col = Color::new(m.col.r, m.col.g, m.col.b, m.col.a * fade);
+    if m.soft < 0.05 {
+        // Hard ground: a thin, crisp line.
+        let n = nrm * m.width;
+        draw_poly(
+            out,
+            &[
+                vec3(m.a.x - n.x, m.a.y - n.y, m.za),
+                vec3(m.a.x + n.x, m.a.y + n.y, m.za),
+                vec3(m.b.x + n.x, m.b.y + n.y, m.zb),
+                vec3(m.b.x - n.x, m.b.y - n.y, m.zb),
+            ],
+            col,
+        );
+        return;
+    }
+    // Soft ground: the tyre presses a trench and shoves the material up into a ridge along
+    // each side. One cross-section across the track, (across, height, tint, alpha, ridge
+    // material?): feathered clear at the outer feet, a lit and a shadowed wall either side
+    // of a dark floor, so the rut reads as moulded ground, wider and denser the softer it is.
+    let half = 1.3 + 3.2 * m.soft;
+    let lit = nrm.dot(SUN_XY);
+    let b = 1.8 * m.soft;
+    let ridge_a = 0.55 + 0.35 * m.soft;
+    let prof: [(f32, f32, f32, f32, bool); 8] = [
+        (-2.0, 0.0, 1.0 - 0.3 * lit, 0.0, true),
+        (-1.45, b, 1.05, ridge_a, true),
+        (-1.0, 0.0, 0.85 + 0.4 * lit, 0.9, true),
+        (-0.55, -0.0, 0.7, 1.0, false),
+        (0.55, 0.0, 0.7, 1.0, false),
+        (1.0, 0.0, 0.85 - 0.4 * lit, 0.9, true),
+        (1.45, b, 1.05, ridge_a, true),
+        (2.0, 0.0, 1.0 + 0.3 * lit, 0.0, true),
+    ];
+    // (An array, not a `Vec`: thousands of segments are drawn, with no room for allocations.)
+    let pts: [(Vec3, Vec3, Color); 8] = prof.map(|(sx, dz, tint, al, ridge)| {
+        let base = if ridge { m.heap } else { col };
+        let c = Color::new(
+            (base.r * tint).min(1.0),
+            (base.g * tint).min(1.0),
+            (base.b * tint).min(1.0),
+            (col.a * al.max(0.0)).clamp(0.0, 1.0),
+        );
+        let o = nrm * (half * sx);
+        (
+            vec3(m.a.x + o.x, m.a.y + o.y, m.za + dz + 0.05),
+            vec3(m.b.x + o.x, m.b.y + o.y, m.zb + dz + 0.05),
+            c,
+        )
+    });
+    for k in 0..pts.len() - 1 {
+        let (p, q) = (&pts[k], &pts[k + 1]);
+        draw_poly_shaded(out, &[p.0, q.0, q.1, p.1], &[p.2, q.2, q.2, p.2]);
     }
 }

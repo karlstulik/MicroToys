@@ -11,6 +11,7 @@ mod drivers;
 mod fx;
 mod game;
 mod gfx;
+mod graphics;
 mod input;
 mod minimap;
 mod net;
@@ -126,6 +127,12 @@ fn main() {
 
     paths::adopt_old_saves(&[career::SAVE_FILE, drivers::SAVE_FILE]);
     let mut game = Game::new();
+    // The saved graphics settings, or a test of the computer on the first run. Screenshot runs
+    // and the tuner keep the standard ones, so their pictures can be compared.
+    if !cfg!(feature = "bench") && env("MICROTOYS_SHOT").is_none() && env("MICROTOYS_AA").is_none()
+    {
+        game.load_graphics();
+    }
     apply_debug_start(&mut game);
     let mut app = App::new();
     let logs = bevy::log::LogPlugin {

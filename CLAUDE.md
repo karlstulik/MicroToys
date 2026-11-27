@@ -1,6 +1,6 @@
 # MicroToys – AI reference
 
-Top-down toy-car racing game. Rust 2021, Bevy 0.20 (`wav` feature only). Binary crate `microtoys`, plus a tiny `xtask` package that prints `cargo cmds`. ~11k lines, no asset files (textures and audio are generated at runtime).
+Top-down toy-car racing game. Rust 2021, Bevy 0.20 (`wav` feature only). Binary crate `microtoys`, plus a tiny `xtask` package that prints `cargo cmds`. ~11k lines, no asset files apart from the menu theme (textures and sound effects are generated at runtime).
 
 ## Commands
 
@@ -54,6 +54,7 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 | `input.rs` | Merges WASD + gamepad into the arrow/Enter/Esc keyboard input the logic reads – add new bindings here, not in game code |
 | `gfx.rs` | `Color`, `GMesh` (CPU triangle mesh uploaded to Bevy), tiny RNG (`gfx::rng`, seeded via `srand`) |
 | `net.rs` | Online play over UDP (std sockets, no extra crate): wire format, `Host`, `Client`, loopback test. Plain Rust, no Bevy. The `online_*`/`net_*` methods at the end of `game.rs` connect it to the race |
+| `graphics.rs` | Automatic and saved graphics settings: the first-run test (`FrameWatch`, `AUTO_LEVELS`, run with v-sync off), the later step-down when frames stay slow, and `settings.sav` in the data folder (skipped with `MICROTOYS_SHOT` / `MICROTOYS_AA` and in the tuner) |
 | `tuning.rs` | Table of live-tunable numbers (ramps, bridges, jump and grip physics): one `tunables!` row each, read as `tuning::ramp_h()`. Overrides come from `tuning.txt` (gitignored) then `MICROTOYS_TUNE`. Add new tweakable numbers here, not as `const`s |
 | `bench.rs` | CLI feature names, minimal `MapSpec` per feature, which `tuning.rs` rows appear in the bench window |
 | `plugins/mapgen.rs` | Feature `bench` only, `cargo tune -- mapgen`: the full game on autopilot plus a tuner window for the `Map generator/*` rows of `tuning.rs` (crossing chances, loop detours, tries, section counts, hills/lakes/woods/rock and road-feature limits and rules: ramps, humps, pools). One tab per `Map generator/<group>`, plus Stats, Elements (per-element counts) and Theme; `gen_rule_*` rows are checkboxes and `_min`/`_max` pairs share one range slider; Live apply starts off. Same seed is rebuilt on every change; "New seed" draws another, "Sample 24" averages a batch of layouts (`track::sample_layouts`) |
@@ -79,7 +80,7 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 
 - Module and public items have `///` / `//!` doc comments explaining intent; match that style.
 - Prefer small helper functions over wide parameter lists only when it helps readability (the lint allow is intentional).
-- No external assets: generate textures/sounds in code.
+- No external assets: generate textures/sounds in code. The one exception is the menu theme: composed in LMMS (`music/menu.mmp`), its render `music/menu.wav` (32 bars at 150 bpm, 32 kHz stereo) is built into the binary by `plugins/music.rs`. A new render must loop seamlessly: cut the second pass of the song repeated (not a single pass) and crossfade its last 10 ms into the end of the first pass, because synth phases differ between passes.
 - Keep game rules out of Bevy systems; put them in `game.rs` / `car.rs` so they stay unit-testable.
 - Don't commit `target/`, `career.sav`, `drivers.sav` or their `.tmp` files.
 - **Versioning**: semver, the number lives only in `Cargo.toml`. Add user-visible changes under `## [Unreleased]` in `CHANGELOG.md`. Major = breaks saves or online play with older builds (also bump `net::VERSION` for packet changes), minor = features, patch = fixes. Both save files start with `version=` (`version::save_header`) and load only within the same major (`version::check_save`); within a major the format may only gain keys (old builds ignore unknown ones), never rename, drop or reinterpret them. A format break means a major bump plus an upgrade path in `check_save`, or old saves are dropped. Release with `cargo bump`, commit, `git tag vX.Y.Z`.

@@ -39,7 +39,9 @@ fn game_update(
             *m = msaa;
         }
     }
-    let present = if game.vsync {
+    // The first-run graphics test times frames without v-sync, which would hide how fast the
+    // computer really is.
+    let present = if game.vsync && !game.testing_graphics() {
         PresentMode::AutoVsync
     } else {
         PresentMode::AutoNoVsync
@@ -86,7 +88,10 @@ fn game_update(
     merged.split = game.mode == Mode::Split;
     merged.update(&keys, pads.iter(), racing, &game.binds);
     game.keys2 = merged.p2.clone();
+    let focus = windows.iter().any(|w| w.focused);
+    game.watch_frame(time.delta_secs(), focus);
     if game.update(time.delta_secs().min(0.05), &merged.keys) {
         exit.write(AppExit::Success);
     }
+    game.save_graphics_if_changed();
 }

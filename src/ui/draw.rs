@@ -13,25 +13,48 @@ pub struct HudItem;
 #[derive(Resource)]
 pub struct SplashImage(pub Handle<Image>);
 
-/// Rebuild the on-screen text each frame; it is only a handful of items.
+/// One `Hud` item on screen: what it shows, the stacking layer before and after it, and its
+/// root entity.
+pub struct Shown {
+    item: Hud,
+    before: i32,
+    after: i32,
+    entity: Entity,
+}
+
+/// Bring the on-screen text up to date. Laying out text and boxes is slow on older computers, so
+/// only the items that changed since the last frame are rebuilt.
 pub fn hud(
     mut commands: Commands,
     game: Res<Game>,
     show: Res<Showroom>,
     splash: Res<SplashImage>,
-    old: Query<Entity, With<HudItem>>,
+    mut shown: Local<Vec<Shown>>,
 ) {
-    for e in &old {
-        commands.entity(e).despawn();
-    }
     #[cfg(feature = "bench")]
     if game.bench_preview {
+        for s in shown.drain(..) {
+            commands.entity(s.entity).despawn();
+        }
         return;
     }
     // Boxes can overlap, and root nodes do not stack in spawn order, so each gets its own layer.
     let mut layer = 0;
-    for item in game.hud() {
-        match item {
+    let items = game.hud();
+    let keep = items.len().min(shown.len());
+    for s in shown.drain(keep..) {
+        commands.entity(s.entity).despawn();
+    }
+    for (i, item) in items.into_iter().enumerate() {
+        if let Some(s) = shown.get(i) {
+            if s.before == layer && s.item == item {
+                layer = s.after;
+                continue;
+            }
+            commands.entity(s.entity).despawn();
+        }
+        let (kept, before) = (item.clone(), layer);
+        let entity = match item {
             Hud::Dim(a) => {
                 commands.spawn((
                     HudItem,
@@ -43,7 +66,8 @@ pub fn hud(
                         ..default()
                     },
                     BackgroundColor(Color::new(0.0, 0.0, 0.0, a).bevy()),
-                ));
+                ))
+                    .id()
             }
             Hud::Splash => {
                 commands
@@ -65,7 +89,8 @@ pub fn hud(
                             height: Val::Px(384.0),
                             ..default()
                         },
-                    ));
+                    ))
+                    .id()
             }
             Hud::CenterAt { s, y, size, col } => {
                 // Stacked in push order too, so a title pushed after a panel is drawn above it.
@@ -89,7 +114,8 @@ pub fn hud(
                             ..default()
                         },
                         TextColor(col.bevy()),
-                    ));
+                    ))
+                    .id()
             }
             Hud::Text { s, x, y, size, col } => {
                 layer += 1;
@@ -108,7 +134,8 @@ pub fn hud(
                         top: Val::Px(y - size * 0.8),
                         ..default()
                     },
-                ));
+                ))
+                    .id()
             }
             Hud::Button {
                 dx,
@@ -157,7 +184,8 @@ pub fn hud(
                             ..default()
                         },
                         TextColor(fade(if selected { YELLOW } else { WHITE }).bevy()),
-                    ));
+                    ))
+                    .id()
             }
             Hud::PreviewSlice { x, y, w, h, src } => {
                 let mut image = ImageNode::new(show.image.clone());
@@ -177,7 +205,8 @@ pub fn hud(
                         border_radius: BorderRadius::all(Val::Px(10.0)),
                         ..default()
                     },
-                ));
+                ))
+                    .id()
             }
             Hud::Preview { y, w, h, caption } => {
                 commands
@@ -224,7 +253,8 @@ pub fn hud(
                                 TextColor(col.bevy()),
                             ));
                         }
-                    });
+                    })
+                    .id()
             }
             Hud::Rect {
                 x,
@@ -279,7 +309,8 @@ pub fn hud(
                                 TextColor(col.bevy()),
                             ));
                         }
-                    });
+                    })
+                    .id()
             }
             Hud::Gauges {
                 speed,
@@ -454,8 +485,19 @@ pub fn hud(
                                 ));
                             }
                         });
-                    });
+                    })
+                    .id()
             }
+        };
+        let new = Shown {
+            item: kept,
+            before,
+            after: layer,
+            entity,
+        };
+        match shown.get_mut(i) {
+            Some(s) => *s = new,
+            None => shown.push(new),
         }
     }
 }

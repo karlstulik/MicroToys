@@ -3,6 +3,7 @@
 use crate::car::*;
 use crate::career::{Career, CUPS};
 use crate::drivers::Drivers;
+use crate::graphics;
 use crate::gfx::{Color, GMesh};
 use crate::input::{self, key_name, Bindings, ACTIONS, SETS};
 use crate::net::{self, Net};
@@ -282,14 +283,12 @@ pub struct Game {
     pub aa: usize,
     /// How many particles (spray, dust, splats) are kept (index into `EFFECT_LEVELS`).
     pub effects: usize,
-    /// Graphics are automatic (Options > Graphics > Preset: Auto): `auto_tune` lowers the preset
-    /// `auto_level` (index into `PRESETS`) when the frame rate is poor.
+    /// Graphics are automatic (Options > Graphics > Preset: Auto), looked after by `watch`
+    /// (see `graphics.rs`).
     pub auto_quality: bool,
-    pub auto_level: usize,
-    /// Frame-rate watch for `auto_tune`: start-up grace time, and the time and frames sampled.
-    perf_warm: f32,
-    perf_time: f32,
-    perf_frames: u32,
+    pub watch: graphics::FrameWatch,
+    /// The graphics settings changed and are waiting to be saved.
+    pub settings_dirty: bool,
     /// V-sync: frames wait for the display refresh (Options > Graphics), applied by `game_update`.
     pub vsync: bool,
     /// Keyboard keys for the driving actions (Options > Controls).
@@ -480,11 +479,7 @@ impl Game {
             ],
             Page::Controls => vec!["Keyboard".into(), "Back".into()],
             Page::Graphics => vec![
-                if self.auto_quality {
-                    format!("Preset: Auto ({})", PRESETS[self.auto_level])
-                } else {
-                    format!("Preset: {}", self.preset().map_or("Custom", |p| PRESETS[p]))
-                },
+                self.preset_label(),
                 format!("Effects: {}", EFFECT_LEVELS[self.effects]),
                 format!("Tyre track distance: {}", self.track_dist),
                 format!("Anti-aliasing: {}", AA_MODES[self.aa]),
@@ -570,10 +565,8 @@ impl Game {
             aa: 0,
             effects: 0,
             auto_quality: true,
-            auto_level: 0,
-            perf_warm: 0.0,
-            perf_time: 0.0,
-            perf_frames: 0,
+            watch: graphics::FrameWatch::default(),
+            settings_dirty: false,
             vsync: true,
             binds: Bindings::default(),
             key_set: 0,
@@ -647,7 +640,7 @@ impl Game {
             net_end_t: 0.0,
             net_over: false,
         };
-        // Graphics start automatic: the platform's usual level, lowered if the frame rate is poor.
+        // Graphics start automatic; `main` then loads the saved settings or tests the computer.
         g.start_auto();
         g.start_race();
         g
@@ -1456,44 +1449,6 @@ impl Game {
         false
     }
 
-    /// Automatic graphics: watch the frame rate and, when it stays low, drop to the next lighter
-    /// preset (never back up, so the settings do not flip-flop). Does nothing once the player has
-    /// picked a preset or changed a graphics option by hand.
-    fn auto_tune(&mut self, dt: f32) {
-        if !self.auto_quality || self.auto_level + 1 >= PRESETS.len() {
-            return;
-        }
-        // Let start-up (map generation, loading) settle, and ignore hitches such as a hidden tab.
-        if self.perf_warm < AUTO_WARMUP {
-            self.perf_warm += dt;
-            return;
-        }
-        if dt > 0.2 {
-            return;
-        }
-        self.perf_time += dt;
-        self.perf_frames += 1;
-        if self.perf_time >= AUTO_WINDOW {
-            let avg = self.perf_time / self.perf_frames as f32;
-            self.perf_time = 0.0;
-            self.perf_frames = 0;
-            if avg > AUTO_SLOW_FRAME {
-                self.auto_level += 1;
-                self.apply_preset(self.auto_level);
-            }
-        }
-    }
-
-    /// Start automatic graphics from the heaviest preset.
-    fn start_auto(&mut self) {
-        self.auto_quality = true;
-        self.auto_level = 0;
-        self.perf_warm = 0.0;
-        self.perf_time = 0.0;
-        self.perf_frames = 0;
-        self.apply_preset(self.auto_level);
-    }
-
     /// Which graphics preset the settings match (index into `PRESETS`), or None when customised.
     pub fn preset(&self) -> Option<usize> {
         PRESET_VALUES
@@ -1517,6 +1472,7 @@ impl Game {
 
     /// Step Options > Graphics row `row` by `dir` (+1 / -1), wrapping round.
     fn step_graphics(&mut self, row: usize, dir: i32) {
+        self.settings_dirty = true;
         match row {
             0 => {
                 // Auto, then the fixed presets. From a customised state either direction lands on one.
@@ -1530,8 +1486,12 @@ impl Game {
                     (c as i32 + dir).rem_euclid(n) as usize
                 });
                 if next == 0 {
-                    self.start_auto();
+                    self.start_test();
                 } else {
+                    // (the fixed presets leave anti-aliasing alone, but not what Auto chose)
+                    if self.auto_quality {
+                        self.aa = 0;
+                    }
                     self.auto_quality = false;
                     self.apply_preset(next - 1);
                 }
@@ -1885,7 +1845,6 @@ impl Game {
 
     /// Returns true when the game should quit.
     pub fn update(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
-        self.auto_tune(dt);
         self.net_tick(dt);
         if self.net.is_some() && self.paused && self.menu.is_none() {
             // Other people are still driving, so the race goes on behind the pause screen

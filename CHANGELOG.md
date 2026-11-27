@@ -16,10 +16,25 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ## [Unreleased]
 
+### Added
+
+- Theme music on the title screen and in the menus.
+- The first time the game runs, it tests the computer behind the title screen and picks the
+  graphics settings that run smoothly, with anti-aliasing on fast computers. Options > Graphics >
+  Preset: Auto runs the test again.
+- Graphics settings are now saved.
+
+### Changed
+
+- The game does less work each frame, to run more smoothly on slower computers: older tyre tracks
+  are redrawn only when they change, as are on-screen text and boxes.
+
 ### Fixed
 
 - On the home screen the camera now stays with the car it follows at any window size, instead of
   stopping at the edge of the circuit in a window that isn't maximized.
+- A lap no longer counts before your car reaches the finish line, so the race no longer ends just
+  short of it.
 
 ## [1.1.0] - 2026-11-27
 

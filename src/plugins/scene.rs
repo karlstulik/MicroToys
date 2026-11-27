@@ -24,7 +24,7 @@ impl Plugin for ScenePlugin {
             (
                 fit_view.in_set(Frame::View),
                 (sync_track, sync_barrier).chain().in_set(Frame::Track),
-                render_dynamic.in_set(Frame::Dynamic),
+                (render_dynamic, sync_old_marks).in_set(Frame::Dynamic),
             ),
         );
     }
@@ -88,6 +88,44 @@ fn sync_barrier(
         *wait = 0.2;
         for m in &part {
             let _ = meshes.insert(m.0.id(), game.track.barrier.to_bevy());
+        }
+    }
+}
+
+/// The mesh of the tyre tracks from before the race.
+#[derive(Component)]
+struct OldMarksPart;
+
+/// Redraw the pre-race tyre tracks when there are new ones, and shortly after cars have worn
+/// them (batched like the barriers). Drawing thousands of them every frame is far too slow.
+fn sync_old_marks(
+    game: Res<Game>,
+    time: Res<Time>,
+    mut wait: Local<f32>,
+    mut drawn: Local<Option<(u32, u32)>>,
+    mut part: Query<(&Mesh3d, &mut Visibility), With<OldMarksPart>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut scratch: Local<GMesh>,
+) {
+    *wait -= time.delta_secs();
+    let now = game.fx.old_revision();
+    let replaced = drawn.is_none_or(|d| d.0 != now.0);
+    if !replaced && (*drawn == Some(now) || *wait > 0.0) {
+        return;
+    }
+    *drawn = Some(now);
+    *wait = 0.2;
+    scratch.clear();
+    game.fx.draw_old_marks(&mut scratch);
+    for (m, mut vis) in &mut part {
+        // As in `render_dynamic`, an empty mesh is hidden and not uploaded.
+        if scratch.idx.is_empty() {
+            *vis = Visibility::Hidden;
+        } else {
+            *vis = Visibility::Inherited;
+            if let Some(mut mesh) = meshes.get_mut(&m.0) {
+                scratch.write(&mut mesh);
+            }
         }
     }
 }
@@ -189,6 +227,15 @@ fn setup(
         DynamicPart { alpha: true },
     ));
     commands.insert_resource(Dynamic { opaque, alpha });
+    // Hidden until `sync_old_marks` draws into it. The negative bias draws it before the other
+    // see-through things, so fresh tracks and dust lie on top of the old tracks.
+    commands.spawn((
+        Mesh3d(meshes.add(GMesh::default().to_bevy())),
+        MeshMaterial3d(mats.add(unlit(None, true, -4.0, WHITE))),
+        NoFrustumCulling,
+        Visibility::Hidden,
+        OldMarksPart,
+    ));
 }
 
 /// Upload the land, road, barriers and water whenever a new track was generated.

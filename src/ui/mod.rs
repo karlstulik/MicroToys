@@ -556,15 +556,11 @@ pub const EFFECT_DETAIL: [f32; 3] = [1.0, 0.4, 0.1];
 /// Graphics presets for slower devices, and what each sets: (tyre track distance, effects level).
 pub const PRESETS: [&str; 3] = ["Normal", "Fast", "Fastest"];
 pub const PRESET_VALUES: [(u32, usize); 3] = [(TRACK_DIST_DEFAULT, 0), (4000, 1), (0, 2)];
-/// Automatic graphics: seconds ignored after start-up, the length of each frame-rate sample, and
-/// the average frame time (seconds) above which the next lighter preset is applied (under 40 fps).
-pub const AUTO_WARMUP: f32 = 3.0;
-pub const AUTO_WINDOW: f32 = 3.0;
-pub const AUTO_SLOW_FRAME: f32 = 1.0 / 40.0;
 pub const AA_MODES: [&str; 3] = ["Off", "2x", "4x"];
 pub const DISPLAY_MODES: [&str; 3] = ["Windowed", "Borderless Fullscreen", "Exclusive Fullscreen"];
 
 /// What to show on top of the scene.
+#[derive(Clone, PartialEq)]
 pub enum Hud {
     Dim(f32),
     /// The game icon, big in the middle of the window (start-up splash).

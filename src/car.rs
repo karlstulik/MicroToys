@@ -1647,9 +1647,11 @@ impl Car {
         let finish_dir = (track.points[1] - track.points[0]).normalize_or_zero();
         for k in 0..look {
             let wp = (self.next_wp + k) % n;
-            // (and only when driving the right way over it: a wrong-way car never finishes a lap)
+            // (and only when driving the right way over it: a wrong-way car never finishes a lap).
+            // That goes for later waypoints too when reaching them would skip over the line.
             let heading = vec2(self.angle.cos(), self.angle.sin());
-            let past_line = wp != 0
+            let over_line = (n - self.next_wp) % n <= k;
+            let past_line = !over_line
                 || ((self.pos - track.points[0]).dot(finish_dir) >= 0.0
                     && heading.dot(finish_dir) > 0.0);
             let d = self.pos.distance(track.points[wp]);
@@ -3725,6 +3727,29 @@ mod tests {
             ok.update(1.0 / 60.0, 1.0, 0.0, &track);
         }
         assert!(!ok.wrong_way());
+    }
+
+    /// Looking ahead to waypoints beyond the finish line must not count the lap early.
+    #[test]
+    fn lap_counts_only_once_past_the_line() {
+        let _guard = rand::test_lock();
+        rand::srand(2);
+        let track = Track::generate();
+        let n = track.points.len();
+        let p0 = track.points[0];
+        let dir = (track.points[1] - p0).normalize();
+        let mut c = car_at(p0 - dir * 60.0, dir.y.atan2(dir.x));
+        c.is_player = true;
+        c.speed = 150.0;
+        c.next_wp = n - 3;
+        for _ in 0..60 {
+            c.update(1.0 / 60.0, 1.0, 0.0, &track);
+            if c.lap > 0 {
+                break;
+            }
+        }
+        assert_eq!(c.lap, 1, "crossing the line counts the lap");
+        assert!((c.pos - p0).dot(dir) >= 0.0, "lap counted before the line");
     }
 
     #[test]

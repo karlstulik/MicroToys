@@ -13,6 +13,7 @@ mod logic;
 #[cfg(feature = "bench")]
 mod mapgen;
 mod minimap;
+mod music;
 mod scene;
 mod showroom;
 mod window;
@@ -51,6 +52,7 @@ impl PluginGroup for MicroToysPlugins {
             .add(hud::HudPlugin)
             .add(minimap::MinimapPlugin)
             .add(audio::AudioPlugin)
+            .add(music::MusicPlugin)
             .add(debug::DebugPlugin);
         // Feature ramp bench (`cargo tune`): preview, feature list, and tuner window.
         // `cargo tune -- mapgen` swaps the strip for the whole-map generator tuner.
