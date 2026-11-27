@@ -23,7 +23,8 @@ pub const DRIVERS: usize = 20;
 const RESERVE: u32 = 100;
 /// The best a skill can get.
 const MAX_SKILL: f32 = 0.97;
-const SAVE_FILE: &str = "drivers.sav";
+/// The drivers' file in the data folder (`paths`).
+pub const SAVE_FILE: &str = "drivers.sav";
 
 /// Name, driving style and favourite paint (an index into `car::PAINTS`) of each driver.
 pub const ROSTER: [(&str, Personality, usize); DRIVERS] = [
@@ -511,15 +512,13 @@ impl Drivers {
 
     /// Read the saved world, if there is a good one.
     pub fn load() -> Option<Drivers> {
-        let text = std::fs::read_to_string(SAVE_FILE).ok()?;
+        let text = crate::paths::read(SAVE_FILE)?;
         Drivers::parse(crate::version::check_save(&text)?)
     }
 
-    /// Save the world (via a temporary file, so a crash never leaves half a save).
+    /// Save the world, never leaving half a save (`paths::write`).
     pub fn save(&self) -> std::io::Result<()> {
-        let tmp = format!("{SAVE_FILE}.tmp");
-        std::fs::write(&tmp, self.to_text())?;
-        std::fs::rename(&tmp, SAVE_FILE)
+        crate::paths::write(SAVE_FILE, &self.to_text())
     }
 }
 

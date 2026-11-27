@@ -16,7 +16,18 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-27
+
+### Added
+
+- Downloadable builds from GitHub Releases for Windows, plus experimental ones for Linux and Apple
+  Silicon Macs.
+
 ### Changed
+
+- Saves are now kept in your user data folder (Windows: `%APPDATA%\MicroToys`) instead of the
+  folder the game is started from. Older saves found there, or next to the game, are copied over
+  the first time; the originals are left alone.
 
 - Cars bounce more on their springs, each design in its own way: the pickup and muscle car heave
   slowly, the hatchback hops about, the open-wheeler barely moves. Suspension, tyre, aero and body

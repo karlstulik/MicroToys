@@ -14,6 +14,7 @@ mod gfx;
 mod input;
 mod minimap;
 mod net;
+mod paths;
 mod plugins;
 mod sfx;
 mod showroom;
@@ -123,6 +124,7 @@ fn main() {
         .unwrap_or(now);
     rand::srand(seed);
 
+    paths::adopt_old_saves(&[career::SAVE_FILE, drivers::SAVE_FILE]);
     let mut game = Game::new();
     apply_debug_start(&mut game);
     let mut app = App::new();

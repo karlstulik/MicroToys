@@ -75,25 +75,23 @@ pub const CUPS: [Cup; 4] = [
 /// Championship points by finishing place.
 pub const POINTS: [u32; 4] = [10, 6, 3, 1];
 
-const SAVE_FILE: &str = "career.sav";
+/// The career's file in the data folder (`paths`).
+pub const SAVE_FILE: &str = "career.sav";
 
-/// Where the save text lives: a file next to the game.
+/// Where the save text lives: a file in the user's data folder.
 mod store {
     use super::SAVE_FILE;
 
     /// The save text, if there is a save this version can read (`version::check_save`).
     pub fn read() -> Option<String> {
-        let text = std::fs::read_to_string(SAVE_FILE).ok()?;
+        let text = crate::paths::read(SAVE_FILE)?;
         crate::version::check_save(&text)?;
         Some(text)
     }
 
-    /// The text goes to a temporary file first and is then renamed over the old save, so a crash
-    /// mid-write never leaves a half-written save.
+    /// Replaces the save, never leaving a half-written one (`paths::write`).
     pub fn write(text: &str) -> std::io::Result<()> {
-        let tmp = format!("{SAVE_FILE}.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, SAVE_FILE)
+        crate::paths::write(SAVE_FILE, text)
     }
 }
 
