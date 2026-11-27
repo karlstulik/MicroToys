@@ -302,6 +302,7 @@ tunables! {
     slide_turn, "Extra turn on slippery ground", "Car", 0.5, 0.0, 2.0, false;
     reverse_max, "Reverse top speed", "Car", 90.0, 20.0, 300.0, false;
     wall_bounce, "Wall bounce", "Car", 0.3, 0.0, 1.0, false;
+    body_bounce, "Body bounce", "Car", 1.0, 0.0, 2.0, false;
     wall_drag, "Wall scrape drag", "Car", 0.15, 0.0, 1.0, false;
     takeoff_min_vz, "Min rise to take off", "Car", 30.0, 0.0, 120.0, false;
     drift_min_speed, "Slowest drift", "Car/Drift", 90.0, 20.0, 250.0, false;
@@ -349,6 +350,7 @@ pub fn help(name: &str) -> &'static str {
         "drift_flick" => "Spin (rad/s) a fresh stab of the brake while steering gives the car, to start a drift.",
         "air_nitro" => "Seconds of nitro a car earns for each second it spends airborne off a ramp.",
         "drift_nitro" =>"Seconds of nitro a full-angle, top-speed, perfectly set-up drift earns per second.",
+        "body_bounce" => "How much every car's body bounces on its springs (0 = rigid, 1 = usual); each design, part and dial scales it further.",
         "wall_bounce" => "Share of the speed into a wall that comes back out of it.",
         "wall_drag" => "Share of the speed into a wall that is also lost scraping along it.",
         "crest_height" => "How tall the road-ramp crests are (1 = usual).",

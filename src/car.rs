@@ -204,6 +204,44 @@ pub struct Mods {
     pub loose: f32,
     /// How hard the brakes bite (1 = stock): scales the braking deceleration of drivers and AI.
     pub brake: f32,
+    /// Multipliers on the design's own springs (see `Car::springs`): how fast the body bobs
+    /// (stiffer or lighter is quicker), how soon the bobbing dies away, and how far it moves.
+    pub spring_rate: f32,
+    pub damping: f32,
+    pub bounce: f32,
+}
+
+/// How a car's body rides on its springs.
+#[derive(Clone, Copy, Debug)]
+pub struct Springs {
+    /// Natural frequency (rad/s).
+    pub rate: f32,
+    /// Damping ratio: lower keeps bouncing for longer.
+    pub damping: f32,
+    /// How hard bumps kick the body and how far it can move (1 = a plain car).
+    pub travel: f32,
+}
+
+/// Each design's own springs, in `KIND_NAMES` order.
+const KIND_SPRINGS: [Springs; KINDS] = [
+    // Coupe: a lively all-rounder.
+    springs(19.0, 0.16, 1.2),
+    // Pickup: long, soft leaf springs that heave slowly and keep on wallowing.
+    springs(15.0, 0.13, 1.6),
+    // Hatchback: short and perky, it hops about.
+    springs(22.0, 0.13, 1.4),
+    // Open-wheel: rock hard, only a quick tight shiver.
+    springs(28.0, 0.32, 0.6),
+    // Muscle: soft and heavy, it floats.
+    springs(16.5, 0.15, 1.35),
+];
+
+const fn springs(rate: f32, damping: f32, travel: f32) -> Springs {
+    Springs {
+        rate,
+        damping,
+        travel,
+    }
 }
 
 impl Default for Mods {
@@ -220,6 +258,9 @@ impl Default for Mods {
             nitro: 1.0,
             loose: 0.0,
             brake: 1.0,
+            spring_rate: 1.0,
+            damping: 1.0,
+            bounce: 1.0,
         }
     }
 }
@@ -511,7 +552,45 @@ impl Tune {
         // the tail swing out. Every dial helps, but only a car set up near `DRIFT_SWEET` holds
         // a drift well; past it the car spins.
         m.loose += 0.16 * d(6) + 0.04 * d(3) - 0.04 * d(1) + 0.03 * d(2);
+        self.tune_springs(&mut m);
         m
+    }
+
+    /// What the parts and dials do to how the body bounces.
+    fn tune_springs(&self, m: &mut Mods) {
+        // (spring rate, damping, bounce) multipliers.
+        let mut fit = |(rate, damping, bounce): (f32, f32, f32)| {
+            m.spring_rate *= rate;
+            m.damping *= damping;
+            m.bounce *= bounce;
+        };
+        match self.fitted[1] {
+            1 => fit((0.95, 0.90, 1.12)), // Off-road: tall, springy tyres
+            2 => fit((1.06, 1.05, 0.90)), // Slicks
+            _ => {}
+        }
+        match self.fitted[2] {
+            1 => fit((0.84, 1.15, 1.35)), // Rally: long, soft travel
+            2 => fit((1.28, 1.60, 0.65)), // Sport: stiff and well damped
+            _ => {}
+        }
+        match self.fitted[3] {
+            1 => fit((1.02, 1.05, 0.95)), // Spoiler: the air presses the body down
+            2 => fit((1.05, 1.12, 0.86)), // Big Wing
+            _ => {}
+        }
+        match self.fitted[4] {
+            1 => fit((1.12, 0.85, 1.12)), // Lightweight: little weight to settle it
+            2 => fit((0.90, 1.00, 0.92)), // Roll Cage: heavy and slow to move
+            _ => {}
+        }
+        let d = |i: usize| self.dial[i] as f32 - DIAL_MID as f32;
+        // Downforce holds the body down.
+        fit((1.0 + 0.01 * d(1), 1.0 + 0.04 * d(1), 1.0 - 0.04 * d(1)));
+        // Hard tyres pass every bump on to the body.
+        fit((1.0 + 0.025 * d(3), 1.0 - 0.03 * d(3), 1.0 + 0.035 * d(3)));
+        // A high car has soft, long travel; a low one is stiff and tied down.
+        fit((1.0 - 0.05 * d(4), 1.0 - 0.06 * d(4), 1.0 + 0.10 * d(4)));
     }
 
     /// The add-ons the fitted parts show on the car.
@@ -1013,6 +1092,15 @@ impl Car {
     fn armor_level(&self) -> f32 {
         self.mods.armor.clamp(-3.0, 6.0)
     }
+    /// How this car's body rides: its design's springs as changed by the parts and dials.
+    pub fn springs(&self) -> Springs {
+        let base = KIND_SPRINGS[self.kind % KINDS];
+        Springs {
+            rate: (base.rate * self.mods.spring_rate).clamp(11.0, 40.0),
+            damping: (base.damping * self.mods.damping).clamp(0.08, 0.6),
+            travel: (base.travel * self.mods.bounce).clamp(0.2, 2.4) * crate::tuning::body_bounce(),
+        }
+    }
     /// Suspension levels. Below zero (lowered sport springs) rough ground slows the car more.
     fn susp_level(&self) -> f32 {
         self.mods.susp.clamp(-2.0, 8.0)
@@ -1092,7 +1180,7 @@ impl Car {
         let r = at - self.pos;
         self.spin = (self.spin + (r.x * dv.y - r.y * dv.x) * 0.04).clamp(-3.0, 3.0);
         // A knock jolts the body on its springs: it dips and rocks away from the hit.
-        let hit = dv.length();
+        let hit = dv.length() * self.springs().travel;
         let side = vec2(-f.y, f.x);
         let dir = r.normalize_or_zero();
         self.bounce_v -= hit * 0.12;
@@ -1625,7 +1713,8 @@ impl Car {
 
     /// Bounce the body on its springs over the wheels. The road kicks it when its height changes
     /// suddenly (bumps, crests, landings), rough ground shakes it, and the body squats and dives as
-    /// the car speeds up and slows down and leans out of corners. Better suspension damps it.
+    /// the car speeds up and slows down and leans out of corners. How much and how long it bounces
+    /// depends on the car (`Car::springs`).
     fn suspension(
         &mut self,
         dt: f32,
@@ -1639,8 +1728,11 @@ impl Car {
             return;
         }
         let soft = self.mods.susp.max(0.0);
-        let w = 19.0; // natural frequency (rad/s): a few bounces a second
-        let zeta = 0.2 + 0.06 * soft; // a lively bounce that upgrades settle faster
+        let Springs {
+            rate: w,
+            damping: zeta,
+            travel,
+        } = self.springs();
 
         let (mut pitch_rest, mut roll_rest) = (0.0, 0.0);
         let mut rest = 0.0;
@@ -1651,32 +1743,32 @@ impl Car {
         self.stone_h = stone;
         if up > 0.0 && !self.air && !self.landed {
             let fast = (self.speed.abs() / 200.0).min(1.5);
-            self.bounce_v += up * 32.0 * fast;
-            self.bob_pitch_v -= up * 0.2 * fast;
-            self.bob_roll_v += rand::gen_range(-1.0, 1.0) * up * 0.25 * fast;
+            self.bounce_v += up * 32.0 * fast * travel;
+            self.bob_pitch_v -= up * 0.2 * fast * travel;
+            self.bob_roll_v += rand::gen_range(-1.0, 1.0) * up * 0.25 * fast * travel;
             // A hard knock: it slows the car and skews it off line a little.
             self.speed *= 1.0 - (up * 0.03).min(0.22);
             self.angle += rand::gen_range(-1.0, 1.0) * up * 0.012 * fast;
         }
         if self.air {
             // The wheels hang down in the air, so the body sits a little high on them.
-            rest = 1.2;
+            rest = 1.2 * travel;
         } else if self.landed {
             // Touchdown: the springs take the fall and the body rocks with it.
             let fall = (-vz_before).max(0.0);
-            self.bounce_v -= fall * 0.3;
-            self.bob_pitch_v -= self.pitch * 4.0 + 0.012 * fall;
-            self.bob_roll_v += rand::gen_range(-1.0, 1.0) * fall * 0.004;
+            self.bounce_v -= fall * 0.3 * travel;
+            self.bob_pitch_v -= (self.pitch * 4.0 + 0.012 * fall) * travel;
+            self.bob_roll_v += rand::gen_range(-1.0, 1.0) * fall * 0.004 * travel;
         } else if !was_air {
             // The road surging up or dropping away under the wheels: the body lags behind it.
             let dvz = self.vz - vz_before;
-            self.bounce_v -= dvz * 0.3;
-            self.bob_pitch_v -= dvz * 0.0025;
+            self.bounce_v -= dvz * 0.3 * travel;
+            self.bob_pitch_v -= dvz * 0.0025 * travel;
 
             // Rough ground rattles the car more the faster it goes (scaled so the shake is the
             // same at any frame rate).
             let mut rough: f32 = match track.surface_at(self.pos) {
-                Surface::Asphalt => 0.08,
+                Surface::Asphalt => 0.16,
                 Surface::Dirt => 0.35,
                 Surface::Sand => 0.5,
                 Surface::Mud => 0.6,
@@ -1694,14 +1786,14 @@ impl Car {
                 rough = rough.max(0.5);
             }
             let rough = rough * (1.0 - 0.08 * soft) * (self.speed / 200.0).min(1.5);
-            let shake = rough * dt.sqrt();
+            let shake = rough * dt.sqrt() * travel;
             self.bounce_v += rand::gen_range(-1.0, 1.0) * 95.0 * shake;
             self.bob_pitch_v += rand::gen_range(-1.0, 1.0) * 2.4 * shake;
             self.bob_roll_v += rand::gen_range(-1.0, 1.0) * 3.0 * shake;
 
             // Squat when accelerating, dive under braking, lean out of turns.
             let accel = (self.speed - speed_before) / dt;
-            pitch_rest = (accel * 0.00022).clamp(-0.06, 0.05);
+            pitch_rest = (accel * 0.00022).clamp(-0.06, 0.05) * travel;
             let mut turn = self.angle - angle_before;
             while turn > std::f32::consts::PI {
                 turn -= std::f32::consts::TAU;
@@ -1709,7 +1801,7 @@ impl Car {
             while turn < -std::f32::consts::PI {
                 turn += std::f32::consts::TAU;
             }
-            roll_rest = (self.speed * turn / dt * 0.00011).clamp(-0.07, 0.07);
+            roll_rest = (self.speed * turn / dt * 0.00011).clamp(-0.07, 0.07) * travel;
         }
 
         // Damped springs, stepped semi-implicitly so they stay stable at low frame rates.
@@ -1728,9 +1820,14 @@ impl Car {
                 *v *= -0.3;
             }
         };
-        stop(&mut self.bounce, &mut self.bounce_v, -2.2, 2.6);
-        stop(&mut self.bob_pitch, &mut self.bob_pitch_v, -0.12, 0.12);
-        stop(&mut self.bob_roll, &mut self.bob_roll_v, -0.12, 0.12);
+        // (A bouncier car has more room to move, but never so much that the body swallows
+        // the wheels or visibly leaves them.)
+        let low = (2.2 * travel.sqrt()).min(2.8);
+        let high = (2.6 * travel).min(4.2);
+        let tip = (0.11 * travel.sqrt()).min(0.15);
+        stop(&mut self.bounce, &mut self.bounce_v, -low, high);
+        stop(&mut self.bob_pitch, &mut self.bob_pitch_v, -tip, tip);
+        stop(&mut self.bob_roll, &mut self.bob_roll_v, -tip, tip);
     }
 
     /// Steering grip of the ground at `p` for this car (the same sums as `update`).
@@ -2093,7 +2190,8 @@ impl Car {
             } else {
                 wheel_z.get()
             };
-            origin + f3 * l + s3 * w + up * (h * 1.3 + travel) + lift
+            // (Travel is drawn at the same height scale as the car, so it shows from above.)
+            origin + f3 * l + s3 * w + up * ((h + travel) * 1.3) + lift
         };
         // Mud stains the paintwork brown (and clear water washes it back to the car's own colour).
         let stain = (self.dirt * 0.6).clamp(0.0, 0.6);
@@ -3371,6 +3469,39 @@ mod tests {
         assert!(cars[0].pos.distance(cars[1].pos) > before);
         assert!(cars[1].speed > 0.0, "the car in front is shoved forwards");
         assert!(cars[0].speed < 100.0, "the car behind loses speed");
+    }
+
+    #[test]
+    fn bounce_depends_on_design_parts_and_dials() {
+        let springs = |kind: usize, tune: Tune| {
+            let mut car = car_at(Vec2::ZERO, 0.0);
+            car.kind = kind;
+            tune.apply(&mut car);
+            car.springs()
+        };
+        let stock = Tune::default();
+        // Every design rides differently; the pickup heaves most and the open-wheeler least.
+        let travel: Vec<f32> = (0..KINDS).map(|k| springs(k, stock).travel).collect();
+        assert!(travel.iter().all(|&t| t <= travel[1] && t >= travel[3]));
+        for a in 0..KINDS {
+            for b in a + 1..KINDS {
+                assert_ne!(travel[a], travel[b]);
+            }
+        }
+        let with = |slot: usize, option: usize| {
+            let mut t = stock;
+            t.buy(slot, option);
+            springs(0, t)
+        };
+        let plain = springs(0, stock);
+        let (rally, sport) = (with(2, 1), with(2, 2));
+        assert!(rally.travel > plain.travel && rally.rate < plain.rate);
+        assert!(sport.travel < plain.travel && sport.rate > plain.rate);
+        assert!(sport.damping > plain.damping);
+        // Raising the ride height makes it bouncier.
+        let mut high = stock;
+        high.turn_dial(4, 3);
+        assert!(springs(0, high).travel > plain.travel);
     }
 
     #[test]

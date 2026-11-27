@@ -18,6 +18,9 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ### Changed
 
+- Cars bounce more on their springs, each design in its own way: the pickup and muscle car heave
+  slowly, the hatchback hops about, the open-wheeler barely moves. Suspension, tyre, aero and body
+  parts and the downforce, tyre pressure and ride height dials change the bounce too.
 - The "Brake bias" tuning dial is now "Brake strength" (Weak to Strong): strong brakes slow the car
   harder (AI drivers brake later too) at a small cost in acceleration. Drift looseness now comes
   from the differential, tyre pressure, downforce and steering dials.
