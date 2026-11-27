@@ -62,6 +62,10 @@ pub enum Sfx {
         vol: f32,
         pitch: f32,
     },
+    /// Start-light beep: one for each number of the countdown, and a higher, longer one on `go`.
+    Beep {
+        go: bool,
+    },
 }
 
 #[derive(Resource)]
@@ -78,6 +82,8 @@ pub struct Sounds {
     tap: Handle<AudioSource>,
     nitro: Handle<AudioSource>,
     land: Handle<AudioSource>,
+    beep: Handle<AudioSource>,
+    go_beep: Handle<AudioSource>,
     whine: Handle<AudioSource>,
     growl: Handle<AudioSource>,
     tread: Handle<AudioSource>,
@@ -660,6 +666,21 @@ fn rolls() -> [AudioSource; SURFACES.len()] {
     ]
 }
 
+/// An electronic start beep: a steady tone of `freq` Hz lasting `secs`, kept warm with only a
+/// little second harmonic to cut through the engines. Soft fades at both ends round off its edges.
+fn beep(freq: f32, secs: f32) -> AudioSource {
+    let n = (RATE as f32 * secs) as usize;
+    let s: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let tone = (TAU * freq * t).sin() + 0.12 * (TAU * 2.0 * freq * t).sin();
+            let env = (t / 0.015).min(1.0) * ((secs - t) / 0.07).clamp(0.0, 1.0);
+            tone * env * 0.7
+        })
+        .collect();
+    wav(&s)
+}
+
 /// A soft low thud for touching down after a jump.
 fn land() -> AudioSource {
     let n = (RATE as f32 * 0.22) as usize;
@@ -688,6 +709,8 @@ pub fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, c
         tap: sources.add(tap()),
         nitro: sources.add(nitro()),
         land: sources.add(land()),
+        beep: sources.add(beep(440.0, 0.2)),
+        go_beep: sources.add(beep(880.0, 0.7)),
         whine: sources.add(whine()),
         growl: sources.add(growl()),
         tread: sources.add(tread()),
@@ -779,6 +802,10 @@ pub fn play(commands: &mut Commands, sounds: &Sounds, events: Vec<Sfx>, master: 
             } => (&sounds.backfires[variant % BACKFIRES], 0.18 * vol * vol, pitch),
             Sfx::SplashIn { vol, pitch } => (&sounds.splash_in, 0.2 * vol, pitch),
             Sfx::SplashOut { vol, pitch } => (&sounds.splash_out, 0.1 * vol, pitch),
+            Sfx::Beep { go } => {
+                let src = if go { &sounds.go_beep } else { &sounds.beep };
+                (src, 0.06, 1.0)
+            }
         };
         let vol = vol * master;
         if vol > 0.01 {

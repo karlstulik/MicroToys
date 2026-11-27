@@ -1,6 +1,6 @@
 [package]
 name = "microtoys"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 
 # `xtask` only prints `cargo cmds`. The game package stays the default for `cargo run` / `cargo test`.

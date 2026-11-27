@@ -396,6 +396,8 @@ pub struct Game {
     pub cam: Vec2,
     /// Sounds queued by the game logic, played by `play_sfx`.
     pub sfx: Vec<sfx::Sfx>,
+    /// The last start-light number beeped (0 once "go" has sounded), None outside a start.
+    beeped: Option<i32>,
     /// How loudly cars are currently scraping each other (0..=1, decays); drives the scrape loop.
     pub scrape: f32,
     /// How loudly cars are rubbing along barriers (0..=1, decays); drives the wall-scuff loop.
@@ -637,6 +639,7 @@ impl Game {
             view_zoom2: 1.0,
             cam: Vec2::new(UI_W / 2.0, UI_H / 2.0),
             sfx: vec![],
+            beeped: None,
             scrape: 0.0,
             wall_scrape: 0.0,
             wall_cd: 0.0,
@@ -1697,6 +1700,7 @@ impl Game {
             self.track = self.generate_track_map();
         }
         self.track_dirty = true;
+        self.beeped = None; // a restart counts down from the top again
         #[cfg(feature = "bench")]
         if self.bench_preview {
             self.refresh_bench_loop();
@@ -1899,8 +1903,34 @@ impl Game {
         self.solo_cars = self.cars.len();
     }
 
+    /// Queue the start-light beeps: one as each countdown number appears and another on "go".
+    fn count_beeps(&mut self) {
+        let count = match self.state {
+            State::Countdown(t) if self.menu.is_none() => Some(t.ceil() as i32),
+            // "Go" only follows a countdown, not a race that is merely resumed.
+            State::Race if self.menu.is_none() && self.beeped.is_some() => Some(0),
+            _ => None,
+        };
+        // Only downwards: an online guest's timer may be nudged back up by the host.
+        if let Some(n) = count {
+            if self.beeped.is_none_or(|last| n < last) {
+                self.beeped = Some(n);
+                self.sfx.push(sfx::Sfx::Beep { go: n == 0 });
+            }
+        } else {
+            self.beeped = None;
+        }
+    }
+
     /// Returns true when the game should quit.
     pub fn update(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
+        let quit = self.update_frame(dt, keys);
+        self.count_beeps();
+        quit
+    }
+
+    /// One frame of `update`, without the start beeps.
+    fn update_frame(&mut self, dt: f32, keys: &ButtonInput<KeyCode>) -> bool {
         self.net_tick(dt);
         if self.net.is_some() && self.paused && self.menu.is_none() {
             // Other people are still driving, so the race goes on behind the pause screen

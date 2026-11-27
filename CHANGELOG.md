@@ -18,6 +18,13 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ### Added
 
+- Start beeps during the race countdown: one for each of 3, 2, 1 and a higher, longer one at the
+  start.
+
+## [1.2.0] - 2026-11-27
+
+### Added
+
 - Theme music on the title screen and in the menus.
 - Music during races: seven songs that take turns, one per race.
 - Music for the garage, career calendar, race results, cup results, split-screen car select and
