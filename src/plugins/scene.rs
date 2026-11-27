@@ -470,9 +470,10 @@ fn fit_view(
     let (bw, bh) = (vw, vh);
     vw /= zoom;
     vh /= zoom;
-    // Normally the view stays inside the base view. When racing on a portrait window it may pan out
-    // to the edge of the drawn land, so the car can get close to the screen edge on big circuits.
-    let (lim_w, lim_h) = if portrait && racing {
+    // Normally the view stays inside the base view. The zoomed demo, and a race on a portrait
+    // window, may pan out to the edge of the drawn land, so the camera can stay with the car all
+    // the way round the circuit.
+    let (lim_w, lim_h) = if (demo && !game.zoom_out_only) || (portrait && racing) {
         (land_w, land_h)
     } else {
         (bw, bh)

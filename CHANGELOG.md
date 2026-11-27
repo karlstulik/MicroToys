@@ -16,6 +16,11 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 ## [Unreleased]
 
+### Fixed
+
+- On the home screen the camera now stays with the car it follows at any window size, instead of
+  stopping at the edge of the circuit in a window that isn't maximized.
+
 ## [1.1.0] - 2026-11-27
 
 ### Added
