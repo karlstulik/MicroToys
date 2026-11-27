@@ -61,8 +61,8 @@ fn play_sfx(
     >,
     mut wet_before: Local<Vec<bool>>,
 ) {
-    // Quiet behind the menu; silent in the shop and results screens.
-    let master = if game.menu.is_some() { 0.4 } else { 1.0 };
+    // Quiet behind the menu; silent in the shop and results screens. Options > Sound scales it all.
+    let master = if game.menu.is_some() { 0.4 } else { 1.0 } * game.sfx_gain();
     let racing = matches!(game.state, State::Countdown(_) | State::Race) && !game.paused;
     let events = std::mem::take(&mut game.sfx);
     if racing {

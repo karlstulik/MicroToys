@@ -5,10 +5,10 @@
 
 use crate::game::{Game, State};
 use crate::paths;
-use crate::ui::{AA_MODES, EFFECT_LEVELS, PRESETS, TRACK_DIST_MAX};
+use crate::ui::{AA_MODES, EFFECT_LEVELS, PRESETS, TRACK_DIST_MAX, VOLUME_STEPS};
 use crate::version;
 
-/// The saved graphics settings, next to the other saves.
+/// The saved settings (graphics, and the volumes of Options > Sound), next to the other saves.
 pub const SETTINGS_FILE: &str = "settings.sav";
 
 /// One step of the automatic settings: a graphics preset plus anti-aliasing.
@@ -167,7 +167,8 @@ impl Game {
     /// The graphics settings as the text of the settings file.
     fn graphics_text(&self) -> String {
         format!(
-            "{}auto={}\nauto_level={}\neffects={}\ntrack_dist={}\naa={}\nvsync={}\n",
+            "{}auto={}\nauto_level={}\neffects={}\ntrack_dist={}\naa={}\nvsync={}\n\
+             music_volume={}\nsfx_volume={}\n",
             version::save_header(),
             self.auto_quality as u8,
             self.watch.chosen,
@@ -175,6 +176,8 @@ impl Game {
             self.track_dist,
             self.aa,
             self.vsync as u8,
+            self.music_volume,
+            self.sfx_volume,
         )
     }
 
@@ -194,6 +197,12 @@ impl Game {
         };
         if let Some(v) = get("vsync") {
             self.vsync = v != 0;
+        }
+        if let Some(v) = get("music_volume") {
+            self.music_volume = v.min(VOLUME_STEPS);
+        }
+        if let Some(v) = get("sfx_volume") {
+            self.sfx_volume = v.min(VOLUME_STEPS);
         }
         if auto != 0 {
             self.start_auto();
@@ -304,10 +313,13 @@ mod tests {
         game.track_dist = 3000;
         game.aa = 1;
         game.vsync = false;
+        game.music_volume = 3;
+        game.sfx_volume = 0;
         let text = game.graphics_text();
         let mut other = testing_game();
         assert!(other.use_graphics_text(&text));
         assert!(!other.auto_quality && !other.vsync);
+        assert_eq!((other.music_volume, other.sfx_volume), (3, 0));
         assert_eq!((other.effects, other.track_dist, other.aa), (2, 3000, 1));
         assert!(!other.use_graphics_text("auto=1\n"), "no version line");
     }

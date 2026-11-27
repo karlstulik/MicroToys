@@ -19,6 +19,10 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 ### Added
 
 - Theme music on the title screen and in the menus.
+- Music during races: seven songs that take turns, one per race.
+- Music for the garage, career calendar, race results, cup results, split-screen car select and
+  online lobby.
+- Options > Sound: separate volume settings for music and for sound effects, saved between runs.
 - The first time the game runs, it tests the computer behind the title screen and picks the
   graphics settings that run smoothly, with anti-aliasing on fast computers. Options > Graphics >
   Preset: Auto runs the test again.
@@ -33,8 +37,8 @@ Add notes under `[Unreleased]` as you go. `cargo bump <major|minor|patch>` sets 
 
 - On the home screen the camera now stays with the car it follows at any window size, instead of
   stopping at the edge of the circuit in a window that isn't maximized.
-- A lap no longer counts before your car reaches the finish line, so the race no longer ends just
-  short of it.
+- Laps and the end of the race now count at the chequered finish line. They counted at a point
+  before it, so the race ended before your car got there.
 
 ## [1.1.0] - 2026-11-27
 

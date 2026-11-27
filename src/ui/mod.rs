@@ -550,6 +550,17 @@ pub const TRACK_DIST_DEFAULT: u32 = 12000;
 /// Options > Graphics: the adjustable rows (preset, effects, tyre tracks, anti-aliasing, v-sync);
 /// "Back" follows them.
 pub const GRAPHICS_ROWS: usize = 5;
+/// Options > Sound: the adjustable rows (music, effects); "Back" follows them.
+pub const SOUND_ROWS: usize = 2;
+/// Options > Sound: each volume runs from 0 to this many steps.
+pub const VOLUME_STEPS: u32 = 10;
+
+/// The loudness factor of a volume setting. Squared, so the steps sound evenly spaced to the ear.
+pub fn volume_gain(steps: u32) -> f32 {
+    let v = steps.min(VOLUME_STEPS) as f32 / VOLUME_STEPS as f32;
+    v * v
+}
+
 /// How many particles to keep (spray, dust, splats, smears), and the share of the full amount.
 pub const EFFECT_LEVELS: [&str; 3] = ["Full", "Reduced", "Minimal"];
 pub const EFFECT_DETAIL: [f32; 3] = [1.0, 0.4, 0.1];

@@ -463,6 +463,7 @@ impl Game {
                 Page::Options => Some("Options".into()),
                 Page::Display => Some("Display".into()),
                 Page::Controls => Some("Controls".into()),
+                Page::Sound => Some("Sound".into()),
                 Page::Keyboard => Some("Keyboard".into()),
                 Page::Graphics => Some("Graphics".into()),
                 Page::Difficulty => Some("Difficulty".into()),
@@ -504,6 +505,9 @@ impl Game {
                 Page::Graphics => {
                     note(&mut out, "Left / Right to change. Tyre tracks: pixels of driving (0 = none)", 800.0, MUTED);
                 }
+                Page::Sound => {
+                    note(&mut out, "Left / Right to change", 800.0, MUTED);
+                }
                 Page::Multiplayer => {
                     note(&mut out, "Split screen: Player 1 arrows + Right Shift nitro", 700.0, WHITE);
                     note(&mut out, "Player 2 WASD + Left Shift nitro", 728.0, WHITE);
@@ -532,7 +536,7 @@ impl Game {
             }
             // Rows that change with Left / Right show arrows when chosen.
             let adjustable = |i: usize| match self.page {
-                Page::Graphics => i + 1 < n,
+                Page::Graphics | Page::Sound => i + 1 < n,
                 Page::Keyboard => i == 0,
                 _ => false,
             };

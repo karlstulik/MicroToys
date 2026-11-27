@@ -172,6 +172,8 @@ pub enum Page {
     Options,
     /// Options > Display: window mode.
     Display,
+    /// Options > Sound: music and effects volume.
+    Sound,
     /// Options > Graphics: settings for slower computers.
     Graphics,
     /// Options > Controls: hub (currently just the Keyboard page).
@@ -291,6 +293,10 @@ pub struct Game {
     pub settings_dirty: bool,
     /// V-sync: frames wait for the display refresh (Options > Graphics), applied by `game_update`.
     pub vsync: bool,
+    /// Music volume, 0 to `VOLUME_STEPS` (Options > Sound).
+    pub music_volume: u32,
+    /// Sound effects and engine volume, 0 to `VOLUME_STEPS` (Options > Sound).
+    pub sfx_volume: u32,
     /// Keyboard keys for the driving actions (Options > Controls).
     pub binds: Bindings,
     /// Controls page: which key set (0 player 1, 1 player 2) the rows show and change.
@@ -475,6 +481,12 @@ impl Game {
                 "Display".into(),
                 "Graphics".into(),
                 "Controls".into(),
+                "Sound".into(),
+                "Back".into(),
+            ],
+            Page::Sound => vec![
+                format!("Music volume: {}%", self.music_volume * 100 / VOLUME_STEPS),
+                format!("Effects volume: {}%", self.sfx_volume * 100 / VOLUME_STEPS),
                 "Back".into(),
             ],
             Page::Controls => vec!["Keyboard".into(), "Back".into()],
@@ -568,6 +580,8 @@ impl Game {
             watch: graphics::FrameWatch::default(),
             settings_dirty: false,
             vsync: true,
+            music_volume: VOLUME_STEPS,
+            sfx_volume: VOLUME_STEPS,
             binds: Bindings::default(),
             key_set: 0,
             rebinding: None,
@@ -1223,12 +1237,16 @@ impl Game {
                 sel = (sel + n - 1) % n;
             }
             chosen |= keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
-            if self.page == Page::Graphics && sel < GRAPHICS_ROWS {
-                let dir = keys.just_pressed(KeyCode::ArrowRight) as i32
-                    - keys.just_pressed(KeyCode::ArrowLeft) as i32;
-                if dir != 0 {
-                    self.step_graphics(sel, dir);
-                }
+            let dir = keys.just_pressed(KeyCode::ArrowRight) as i32
+                - keys.just_pressed(KeyCode::ArrowLeft) as i32;
+            if self.page == Page::Graphics && sel < GRAPHICS_ROWS && dir != 0 {
+                self.step_graphics(sel, dir);
+            }
+            if self.page == Page::Sound && sel < SOUND_ROWS && dir != 0 {
+                // Left / Right stop at either end, so holding one never jumps from silent to full.
+                let v = self.volume_mut(sel);
+                *v = v.saturating_add_signed(dir).min(VOLUME_STEPS);
+                self.settings_dirty = true;
             }
             if keys.just_pressed(KeyCode::Escape) {
                 match self.page {
@@ -1259,6 +1277,10 @@ impl Game {
                     Page::Keyboard => {
                         self.page = Page::Controls;
                         sel = 0;
+                    }
+                    Page::Sound => {
+                        self.page = Page::Options;
+                        sel = 3;
                     }
                     Page::Difficulty if self.career_pick => {
                         self.career_pick = false;
@@ -1300,11 +1322,26 @@ impl Game {
                         self.page = Page::Controls;
                         self.menu = Some(0);
                     }
+                    3 => {
+                        self.page = Page::Sound;
+                        self.menu = Some(0);
+                    }
                     _ => {
                         self.page = Page::Main;
                         self.menu = Some(3);
                     }
                 },
+                Page::Sound => {
+                    if sel < SOUND_ROWS {
+                        // Enter or a click adds a step, wrapping from full back to silent.
+                        let v = self.volume_mut(sel);
+                        *v = (*v + 1) % (VOLUME_STEPS + 1);
+                        self.settings_dirty = true;
+                    } else {
+                        self.page = Page::Options;
+                        self.menu = Some(3);
+                    }
+                }
                 Page::Display => {
                     if sel < DISPLAY_MODES.len() {
                         self.display = sel;
@@ -1447,6 +1484,25 @@ impl Game {
             _ => self.update_race(dt, &ButtonInput::default()),
         }
         false
+    }
+
+    /// The volume changed by row `row` of Options > Sound.
+    fn volume_mut(&mut self, row: usize) -> &mut u32 {
+        if row == 0 {
+            &mut self.music_volume
+        } else {
+            &mut self.sfx_volume
+        }
+    }
+
+    /// What the music's loudness is multiplied by.
+    pub fn music_gain(&self) -> f32 {
+        volume_gain(self.music_volume)
+    }
+
+    /// What the loudness of sound effects and engines is multiplied by.
+    pub fn sfx_gain(&self) -> f32 {
+        volume_gain(self.sfx_volume)
     }
 
     /// Which graphics preset the settings match (index into `PRESETS`), or None when customised.

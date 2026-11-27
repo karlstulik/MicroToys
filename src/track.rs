@@ -1101,9 +1101,13 @@ impl Track {
         spec::set_last(counts);
         let th = &THEMES[ti];
 
-        // Waypoints for the AI and lap counting: every 40px along the road from the start line.
+        // Waypoints for the AI and lap counting: every 40px along the road from the start line,
+        // which is across the middle of the start straight (where the strip and gantry are).
         let every = (40.0 / STEP) as usize;
-        let points: Vec<Vec2> = (0..road.n() / every).map(|k| road.pos[k * every]).collect();
+        let line = road.nearest(parts[0].line[1]).1;
+        let points: Vec<Vec2> = (0..road.n() / every)
+            .map(|k| road.pos[(line + k * every) % road.n()])
+            .collect();
 
         let map = paint_map(&parts, &road, th, &owner);
 
@@ -1711,9 +1715,11 @@ mod tests {
                 "seed {seed}: map picture size"
             );
             assert!(t.points.len() > 10, "seed {seed}: too few waypoints");
-            assert_eq!(
-                t.points[0], t.road.pos[0],
-                "seed {seed}: waypoints start at the line"
+            // (sample 0 is where the start straight begins; the line is across its middle)
+            let along = t.points[0].distance(t.road.pos[0]);
+            assert!(
+                (along - PIECE as f32 / 2.0).abs() <= road::STEP,
+                "seed {seed}: waypoints start at the line ({along})"
             );
         }
     }

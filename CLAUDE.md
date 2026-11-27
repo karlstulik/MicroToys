@@ -1,6 +1,6 @@
 # MicroToys – AI reference
 
-Top-down toy-car racing game. Rust 2021, Bevy 0.20 (`wav` feature only). Binary crate `microtoys`, plus a tiny `xtask` package that prints `cargo cmds`. ~11k lines, no asset files apart from the menu theme (textures and sound effects are generated at runtime).
+Top-down toy-car racing game. Rust 2021, Bevy 0.20 (`wav` feature only). Binary crate `microtoys`, plus a tiny `xtask` package that prints `cargo cmds`. ~11k lines, no asset files apart from the music (textures and sound effects are generated at runtime).
 
 ## Commands
 
@@ -80,8 +80,7 @@ Game logic is plain Rust in a `Game` resource; Bevy is glue, organised as plugin
 
 - Module and public items have `///` / `//!` doc comments explaining intent; match that style.
 - Prefer small helper functions over wide parameter lists only when it helps readability (the lint allow is intentional).
-- No external assets: generate textures/sounds in code. The one exception is the menu theme: composed in LMMS (`music/menu.mmp`), its render `music/menu.wav` (32 bars at 150 bpm, 32 kHz stereo) is built into the binary by `plugins/music.rs`. A new render must loop seamlessly: cut the second pass of the song repeated (not a single pass) and crossfade its last 10 ms into the end of the first pass, because synth phases differ between passes.
-- Keep game rules out of Bevy systems; put them in `game.rs` / `car.rs` so they stay unit-testable.
+- No external assets: generate textures/sounds in code. The one exception is the music: each tune is composed in LMMS (`music/<name>.mmp`) and its render `music/<name>.wav` (a whole number of bars, 32 kHz stereo) is built into the binary by `plugins/music.rs`: `menu` (32 bars at 150 bpm) for the title screen and menus, `garage` (also split-screen car select), `career` (also the online lobby), `results` and `champion` (cup results) for the screens between races, and the race playlist `green-flag`, `outlaw-run`, `pit-lane`, `victory-lap`, `thunder-oval`, `last-lap`, `iron-mile`. Volumes for music and effects are set in Options > Sound and saved with the graphics settings. A new render must loop seamlessly: cut the second pass of the song repeated (not a single pass) and crossfade its last 10 ms into the end of the first pass, because synth phases differ between passes.- Keep game rules out of Bevy systems; put them in `game.rs` / `car.rs` so they stay unit-testable.
 - Don't commit `target/`, `career.sav`, `drivers.sav` or their `.tmp` files.
 - **Versioning**: semver, the number lives only in `Cargo.toml`. Add user-visible changes under `## [Unreleased]` in `CHANGELOG.md`. Major = breaks saves or online play with older builds (also bump `net::VERSION` for packet changes), minor = features, patch = fixes. Both save files start with `version=` (`version::save_header`) and load only within the same major (`version::check_save`); within a major the format may only gain keys (old builds ignore unknown ones), never rename, drop or reinterpret them. A format break means a major bump plus an upgrade path in `check_save`, or old saves are dropped. Release with `cargo bump`, commit, `git tag vX.Y.Z`.
 - Keep `screenshots/README.md` up to date: a list of images grouped by artifact type (surfaces, crossings, ...). Update it whenever a screenshot is added, renamed or removed.
