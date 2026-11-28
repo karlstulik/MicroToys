@@ -1,5 +1,7 @@
 # MicroToys
 
+![MicroToys gameplay showcase: races on several track themes, jumps, the garage and the game modes](screenshots/showcase.gif)
+
 A top-down toy-car racing game written in Rust with [Bevy](https://bevyengine.org/).
 
 ## Features
