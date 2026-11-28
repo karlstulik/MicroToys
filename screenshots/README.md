@@ -6,7 +6,7 @@ Reference images grouped by artifact type. Keep this list in sync whenever a scr
 
 | Type | Image |
 | --- | --- |
-| Animated gameplay showcase (960x400, top of the main README) | [showcase.webp](showcase.webp) |
+| Animated gameplay showcase (720x300 GIF, top of the main README) | [showcase.gif](showcase.gif) |
 
 ## Road hazards & terrain features
 
